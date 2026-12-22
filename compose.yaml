@@ -36,12 +36,14 @@ services:
     command: stock
     environment:
       OTLP_ENDPOINT: http://alloy:4317
+      ENGINES_URL: http://engine:8080
 
   shop:
     <<: *app
     command: shop
     environment:
       OTLP_ENDPOINT: http://alloy:4317
+      ENGINES_URL: http://engine:8080
       STOCK_URL: http://stock:3001
     ports: ["3000:3000"]
 

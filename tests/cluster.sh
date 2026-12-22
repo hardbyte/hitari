@@ -101,6 +101,23 @@ done
 boost much ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $plain, \"keep\": 100}"
 eventually 20 'Failed: would keep *over the limit*' phase much
 
+step "A boost raises the level of a service that runs"
+shop() { kubectl get --raw "/api/v1/namespaces/$ns/services/shop:3000/proxy/orders/1" 2>/dev/null; }
+extra() { shop >/dev/null; arrived | jq .extra_logs; }
+eventually 30 'order 1 is ready' shop
+sleep 8 # What it logged so far is decided, exported and counted.
+eventually 1 0 extra
+boost loud ana '{"allowanceRef": {"name": "look-closer"}, "decides": "logs",
+    "match": {"service": "shop"}, "keep": 100, "level": "trace", "targets": ["shop"],
+    "duration": "40s"}'
+eventually 40 '[1-9]*' extra
+eventually 60 'Ended: *' phase loud
+sleep 12 # The same, and the service goes back within 5 seconds.
+before=$(extra)
+sleep 12
+[ "$(extra)" = "$before" ] || fail "the shop still sends more than usual"
+echo "ok: $before extra log records, and no more after its end"
+
 step "Only the right people ask and approve"
 allowance='"allowanceRef": {"name": "incident"}'
 refused 'dan may not use' boost x dan "{$allowance, $customer}"

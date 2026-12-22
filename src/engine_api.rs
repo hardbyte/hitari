@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::engine::{Engine, Preview, Recovered, Version};
-use crate::policy::{Baseline, PolicySet};
+use crate::policy::{Baseline, PolicySet, now};
 use crate::setting;
 
 #[derive(Deserialize)]
@@ -71,17 +71,23 @@ pub fn router(engine: Arc<Engine>, file: PathBuf) -> Router {
         before_trial: Mutex::default(),
         started: started.map_or(0, |elapsed| elapsed.as_millis() as u64),
     };
+    let app = Arc::new(app);
+    // Services ask this, and have no token. It says nothing about who asked, or why.
+    let levels = Router::new()
+        .route("/levels", get(levels))
+        .with_state(app.clone());
     Router::new()
         .route("/status", get(status))
         .route("/version", put(apply))
         .route("/preview", post(preview))
         .route("/look-back", post(look_back))
-        .with_state(Arc::new(app))
+        .with_state(app)
         .layer(middleware::from_fn(check_token))
         .route("/ready", get(async || "ready"))
+        .merge(levels)
 }
 
-/// With `API_TOKEN` set, everything but `/ready` asks for it.
+/// With `API_TOKEN` set, everything but `/ready` and `/levels` asks for it.
 async fn check_token(headers: HeaderMap, request: Request, next: Next) -> Response {
     static TOKEN: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("API_TOKEN").ok());
     let given = headers.get(AUTHORIZATION).map(HeaderValue::as_bytes);
@@ -109,6 +115,20 @@ fn describe(app: &App) -> Json<Value> {
 
 async fn status(State(app): Shared) -> Json<Value> {
     describe(&app)
+}
+
+#[derive(Deserialize)]
+struct Asking {
+    service: String,
+}
+
+/// What boosts ask of a service itself. A trial doesn't show here, because the service would
+/// get another answer from each engine.
+async fn levels(State(app): Shared, Query(Asking { service }): Query<Asking>) -> Json<Value> {
+    let before_trial = app.before_trial.lock().unwrap();
+    let current = app.engine.current.load();
+    let version = before_trial.as_ref().unwrap_or(&current);
+    Json(json!(version.set.raises(&service, now())))
 }
 
 /// Replies with the status right after the change, for a canary to be measured from.

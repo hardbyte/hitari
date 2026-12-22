@@ -11,6 +11,8 @@ change through an API, in seconds, without a deploy or a new collector config.
   dropped.
 - **Preview.** Each change is first tried on recently dropped data. One that would keep too
   much is refused.
+- **Turn a service up.** A boost can also raise the log and trace level inside a running
+  service, for as long as it lasts.
 - **Trial and rollback.** A change runs on one engine first, and is undone if that engine
   gets into trouble.
 
@@ -58,7 +60,7 @@ No images are published yet. Build them from the `Dockerfile`, and set `images` 
 | --- | --- |
 | `SamplingGateway` | which engines run, where they send what they keep, and the baseline |
 | `SamplingPolicy` | a lasting policy |
-| `SamplingAllowance` | what boosts may do: services, the highest percentage, duration, and whether someone must approve |
+| `SamplingAllowance` | what boosts may do: services, the highest percentage and level, duration, and whether someone must approve |
 | `SamplingBoost` | more detail for a while, within an allowance |
 
 `kubectl explain samplinggateway.spec` describes the fields, and `examples/` has one of each. The
@@ -154,6 +156,40 @@ remembers what it drops. Two engines are built on them:
 service. It compares each engine's version with the one it
 should have, once a second, so an engine that restarts or joins catches up by itself.
 
+## Turn a service up
+
+By default a boost keeps more of what services send already. With `level`, it also raises the
+service itself, without a restart:
+
+    spec:
+      allowanceRef: {name: look-closer}
+      requestedBy: ana
+      reason: prices look wrong for customer 42
+      match: {service: shop, attributes: {customer.id: "42"}}
+      keep: 100
+      level: trace
+      targets: [shop]
+
+Here the shop logs at trace level for everyone, but the engines keep only what belongs to
+customer 42's traces, and to the few that are kept anyway. Without `targets`, all of the
+service is raised, except for the libraries that send its telemetry. The allowance sets the
+most detailed level with `maxLevel`, and without it no level can be raised.
+
+The service needs `hitari-tracing`, a small library for Rust services that use `tracing`. It
+is in `tracing/`, and `src/demo.rs` shows how to set it up. It asks the engines every 5
+seconds, and works like this:
+
+- **It ends by itself.** Each boost comes with its end, so the service goes back on time even
+  when no engine answers.
+- **It never sends less than usual.** A boost can only add.
+- **It has a limit.** A filter lets through at most 1,000 events and spans a second beyond the
+  usual, and says how many it skipped.
+- **The console stays as it is,** unless its layer uses the filter too.
+
+In the HTTP API, a policy can have `level` and `targets` too, if it has `"boost": true`,
+`expiresAt` and `match.service`. Services ask at `GET /levels?service=NAME` on the engines'
+port 8080. It needs no token, and doesn't say who asked for a boost, or why.
+
 ## When something fails
 
 Nothing below needs tuning. `MEMORY_MIB`, or `memoryMib` of a `SamplingGateway`, is the one
@@ -181,6 +217,8 @@ on a real cluster and counts what arrives.
 
 ## Limits
 
+- Only Rust services can be raised so far. Nothing says yet that a boost asked for a level of a
+  service that doesn't use the library. `match` limits what is kept, not what the service does.
 - An engine holds what is undecided in memory only.
 - Log records wait for their trace, for up to 30 seconds, unless they are kept anyway.
 - Reaching back covers what fits in a quarter of an engine's memory.

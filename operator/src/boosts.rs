@@ -10,7 +10,10 @@ use crate::crd::{
     ApprovalMode, Phase, SamplingAllowanceSpec, SamplingBoostSpec, SamplingBoostStatus,
 };
 
-pub fn policy(spec: &SamplingBoostSpec, expires_at: Option<&Time>) -> Policy {
+/// Stands for the end of a boost that has none yet.
+pub const SOME_DAY: Time = Time(Timestamp::MAX);
+
+pub fn policy(spec: &SamplingBoostSpec, expires_at: &Time) -> Policy {
     Policy {
         owner: spec.requested_by.clone(),
         reason: spec.reason.clone(),
@@ -18,20 +21,29 @@ pub fn policy(spec: &SamplingBoostSpec, expires_at: Option<&Time>) -> Policy {
         r#match: spec.r#match.clone(),
         keep: spec.keep,
         boost: true,
-        expires_at: expires_at.map(|at| at.0.as_second() as u64),
+        level: spec.level,
+        targets: spec.targets.clone(),
+        expires_at: Some(expires_at.0.as_second() as u64),
     }
 }
 
 /// Returns how long the boost lasts, or why it is not allowed.
 fn check(spec: &SamplingBoostSpec, allowance: &SamplingAllowanceSpec) -> Result<Duration, String> {
     let allowed = &spec.allowance_ref.name;
-    policy(spec, None).validate()?;
+    policy(spec, &SOME_DAY).validate()?;
     if !allowance.decides.contains(&spec.decides) {
         return Err(format!("{allowed} does not allow boosts for these signals"));
     }
     let max = allowance.max_keep;
     if spec.keep > max {
         return Err(format!("{allowed} allows to keep at most {max}%"));
+    }
+    if let Some(level) = spec.level
+        && allowance
+            .max_level
+            .is_none_or(|max| (level as i32) < max as i32)
+    {
+        return Err(format!("{allowed} does not allow this level"));
     }
     let service = spec.r#match.service.as_ref();
     if !allowance.services.is_empty() && !service.is_some_and(|s| allowance.services.contains(s)) {
@@ -193,6 +205,11 @@ mod tests {
         assert_eq!(status.expires_at, Some(Time(at(1000 + 3600))));
         let status = admitted(json!({ "duration": "90m" }), json!({}));
         assert_eq!(status.expires_at, Some(Time(at(1000 + 5400))));
+        let debug = json!({ "maxLevel": "debug" });
+        let status = admitted(json!({ "level": "debug" }), debug.clone());
+        assert_eq!(status.phase, Phase::Trial);
+        let status = admitted(json!({ "level": "trace" }), debug);
+        assert_eq!(status.phase, Phase::Denied);
     }
 
     #[test]
@@ -209,6 +226,8 @@ mod tests {
                 "only the services shop",
             ),
             (json!({ "match": {} }), "matches everything"),
+            (json!({ "level": "debug" }), "this level"),
+            (json!({ "targets": ["shop"] }), "without a level"),
             (json!({ "lookBack": true }), "lookBack"),
             (json!({ "skipTrial": true }), "skipTrial"),
             (json!({ "duration": "5h" }), "at most 4h"),

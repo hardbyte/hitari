@@ -14,6 +14,7 @@ use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, Span};
 use serde::{Deserialize, Serialize};
 
 use crate::setting;
+use hitari_tracing::EXTRA;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -84,6 +85,13 @@ pub struct Policy {
     /// policy that matches also replaces the baseline with a lower share.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub boost: bool,
+    /// Raises the services that match to this level, if they use `hitari-tracing`. It needs
+    /// `boost`, `match.service` and `expiresAt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Severity>,
+    /// Which parts of the service to raise, such as `shop::checkout`. All when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
     /// Unix seconds. The policy stops matching at this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
@@ -126,6 +134,15 @@ pub enum Severity {
     Fatal = 21,
 }
 
+/// What a boost asks of a service itself.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Raise<'a> {
+    pub level: Severity,
+    pub targets: &'a [String],
+    pub expires_at: u64,
+}
+
 /// How much is kept of something, and why.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Share<'a> {
@@ -153,24 +170,48 @@ impl PolicySet {
         logs: impl Iterator<Item = &'a ResourceLogs> + Clone,
         now: u64,
     ) -> Share<'_> {
-        self.share(Decides::Traces, now, |m| {
+        self.share(Decides::Traces, now, false, |m| {
             m.matches_trace(spans, logs.clone())
         })
     }
 
-    /// A log record's own share, without regard to its trace.
+    /// A log record's own share, without regard to its trace. One that is only there because
+    /// of a boost has none, except by a boost, so raising a service's level for one customer
+    /// doesn't also keep what it logs about the others.
     pub fn log_share(
         &self,
         resource: Option<&Resource>,
         record: &LogRecord,
         now: u64,
     ) -> Share<'_> {
-        self.share(Decides::Logs, now, |m| {
+        let is_extra = record.attributes.iter().any(|a| a.key == EXTRA);
+        self.share(Decides::Logs, now, is_extra, |m| {
             m.is_service(resource) && m.matches_record(record)
         })
     }
 
-    fn share(&self, decides: Decides, now: u64, matches: impl Fn(&Match) -> bool) -> Share<'_> {
+    /// What boosts ask of a service itself.
+    pub fn raises(&self, service: &str, now: u64) -> Vec<Raise<'_>> {
+        let policies = self.policies.values();
+        policies
+            .filter(|policy| policy.r#match.service.as_deref() == Some(service))
+            .filter_map(|policy| {
+                Some(Raise {
+                    level: policy.level?,
+                    targets: &policy.targets,
+                    expires_at: policy.expires_at.filter(|at| now < *at)?,
+                })
+            })
+            .collect()
+    }
+
+    fn share(
+        &self,
+        decides: Decides,
+        now: u64,
+        only_boosts: bool,
+        matches: impl Fn(&Match) -> bool,
+    ) -> Share<'_> {
         let highest = |boost: bool| {
             self.policies
                 .iter()
@@ -183,8 +224,10 @@ impl PolicySet {
                 })
                 .max_by(|a, b| a.percentage.total_cmp(&b.percentage))
         };
-        let share = highest(false).unwrap_or(Share {
+        let lasting = if only_boosts { None } else { highest(false) };
+        let share = lasting.unwrap_or(Share {
             percentage: match decides {
+                _ if only_boosts => 0.0,
                 Decides::Traces => self.baseline.traces,
                 Decides::Logs => self.baseline.logs,
             },
@@ -208,6 +251,13 @@ impl Policy {
             && (m.span_name.is_some() || m.error.is_some() || m.min_duration_ms.is_some())
         {
             return Err("it decides logs, so it can't match on spans".into());
+        }
+        if self.level.is_some() && !(self.boost && m.service.is_some() && self.expires_at.is_some())
+        {
+            return Err("only a boost for one service, with an end, can raise a level".into());
+        }
+        if self.level.is_none() && !self.targets.is_empty() {
+            return Err("targets are of no use without a level".into());
         }
         Ok(())
     }
@@ -479,6 +529,52 @@ mod tests {
             let share = |name| set.trace_share(&trace(name, 0), [].iter(), 0).percentage;
             assert_eq!(share("x"), expected);
             assert_eq!(share("y"), 90.0);
+        }
+    }
+
+    #[test]
+    fn what_a_boost_adds_is_only_kept_by_a_boost() {
+        let set = set(r#"{"policies": {
+            "all": {"owner": "a", "decides": "logs", "match": {"minSeverity": "trace"},
+                "keep": 100},
+            "42": {"owner": "a", "decides": "logs", "match": {"bodyContains": "42"},
+                "keep": 100, "boost": true}}}"#);
+        let record = |body| {
+            let mut record = record("debug", body);
+            let usual = set.log_share(None, &record, 0).percentage;
+            record.attributes.push(KeyValue {
+                key: EXTRA.into(),
+                ..Default::default()
+            });
+            (usual, set.log_share(None, &record, 0).percentage)
+        };
+        assert_eq!(record("customer 42"), (100.0, 100.0));
+        assert_eq!(record("customer 43"), (100.0, 0.0));
+    }
+
+    #[test]
+    fn only_a_boost_for_a_service_and_with_an_end_raises_a_level() {
+        let set = |changes: serde_json::Value| {
+            let mut boost = serde_json::json!({"owner": "a", "match": {"service": "shop"},
+                "keep": 100, "boost": true, "level": "debug", "expiresAt": 10});
+            for (key, value) in changes.as_object().unwrap() {
+                boost[key] = value.clone();
+            }
+            let set = serde_json::json!({ "policies": { "loud": boost } });
+            serde_json::from_value::<PolicySet>(set).unwrap()
+        };
+        let good = set(serde_json::json!({}));
+        assert_eq!(good.validate(), Ok(()));
+        assert_eq!(good.raises("shop", 9).len(), 1);
+        assert_eq!(good.raises("shop", 10), []);
+        assert_eq!(good.raises("stock", 9), []);
+        for changes in [
+            serde_json::json!({"boost": false}),
+            serde_json::json!({"expiresAt": null}),
+            serde_json::json!({"match": {"error": true}}),
+            serde_json::json!({"level": null, "targets": ["shop"]}),
+        ] {
+            assert!(set(changes).validate().is_err());
         }
     }
 

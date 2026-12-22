@@ -19,6 +19,67 @@ spec:
           value: "100"
         - name: SECONDS
           value: "36000"
+# Two services that boosts can raise.
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: shop
+  labels:
+    app: shop
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: shop
+      image: hitari:test
+      command: [shop]
+      env:
+        - name: OTLP_ENDPOINT
+          value: http://alloy:4317
+        - name: ENGINES_URL
+          value: http://main-engines:8080
+        - name: STOCK_URL
+          value: http://stock:3001
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+spec:
+  selector:
+    app: shop
+  ports:
+    - port: 3000
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: stock
+  labels:
+    app: stock
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: stock
+      image: hitari:test
+      command: [stock]
+      env:
+        - name: OTLP_ENDPOINT
+          value: http://alloy:4317
+        - name: ENGINES_URL
+          value: http://main-engines:8080
+        - name: STOCK_URL
+          value: http://stock:3001
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stock
+spec:
+  selector:
+    app: stock
+  ports:
+    - port: 3001
 ---
 apiVersion: v1
 kind: Service

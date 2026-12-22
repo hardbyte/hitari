@@ -28,11 +28,21 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// It logs what goes into the price at trace level, which is too much to send at all times.
+fn price(item: u64) -> u64 {
+    let (base, tax) = (100 + item % 7 * 25, 15);
+    let price = base + base * tax / 100;
+    tracing::trace!(item, base, tax, price, "Worked out a price");
+    price
+}
+
 async fn order(
     State(shop): State<std::sync::Arc<Shop>>,
     Path(id): Path<u64>,
 ) -> Result<String, StatusCode> {
+    let mut total = 0;
     for item in id..id + 3 {
+        total += price(item);
         let span = tracing::info_span!("GET /stock", otel.kind = "client", item);
         let request = async {
             let request = shop.client.get(format!("{}/stock/{item}", shop.stock));
@@ -46,6 +56,6 @@ async fn order(
             return Err(StatusCode::BAD_GATEWAY);
         }
     }
-    tracing::info!(order = id, "The order is ready");
+    tracing::info!(order = id, total, "The order is ready");
     Ok(format!("order {id} is ready\n"))
 }

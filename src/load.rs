@@ -36,6 +36,7 @@ use tonic::transport::{Channel, Server};
 use tonic::{Request, Response, Status};
 
 use crate::policy::{records, spans};
+use hitari_tracing::EXTRA;
 
 const SPANS: u64 = 10;
 /// Log records with each trace. The last one is an error if the trace is.
@@ -80,6 +81,7 @@ fn trace(number: u64, at: SystemTime) -> Vec<Span> {
     let mixed = (mixed ^ mixed >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93);
     let mut id = vec![kind];
     id.extend(((nanos / 1_000_000_000) as u32).to_be_bytes());
+    // The first byte of the number stays 0, which also tells these IDs from others.
     id.extend((number as u32).to_be_bytes());
     id.extend(&(mixed ^ mixed >> 29).to_be_bytes()[..7]);
     (0..SPANS)
@@ -250,6 +252,7 @@ struct Received {
     spans: HashSet<Vec<u8>>,
     repeated: u64,
     records: u64,
+    extra: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -266,16 +269,23 @@ pub struct Arrived {
     pub plain_logs: u64,
     /// Log records without a trace.
     pub loose_logs: u64,
+    /// Log records that a service only sent because of a boost.
+    pub extra_logs: u64,
 }
 
 impl Sink {
     pub fn arrived(&self) -> Arrived {
         let mut arrived = Arrived::default();
         for (id, received) in self.received.lock().unwrap().iter() {
+            arrived.extra_logs += received.extra;
             let Some(kind) = id.first() else {
                 arrived.loose_logs = received.records;
                 continue;
             };
+            // Other services send traces too, in some tests. Theirs have random IDs.
+            if !(PLAIN..=CUSTOMER).contains(kind) || id.get(5) != Some(&0) {
+                continue;
+            }
             if *kind == PLAIN {
                 arrived.plain_logs += received.records;
             }
@@ -341,6 +351,8 @@ impl LogsService for Sink {
         for record in request.into_inner().resource_logs.iter().flat_map(records) {
             let trace = received.entry(record.trace_id.clone()).or_default();
             trace.records += 1;
+            let extra = |attribute: &KeyValue| attribute.key == EXTRA;
+            trace.extra += u64::from(record.attributes.iter().any(extra));
         }
         Ok(Response::new(ExportLogsServiceResponse::default()))
     }

@@ -579,6 +579,20 @@
                     "minimum": 0.0,
                     "type": "number"
                   },
+                  "maxLevel": {
+                    "description": "The most detailed level that a boost may raise a service to, such as `debug`. Without\nit, a boost can't raise any.",
+                    "enum": [
+                      "trace",
+                      "debug",
+                      "info",
+                      "warn",
+                      "error",
+                      "fatal",
+                      null
+                    ],
+                    "nullable": true,
+                    "type": "string"
+                  },
                   "services": {
                     "default": [],
                     "description": "A boost must match one of these services. When empty, it may match any or all.",
@@ -700,6 +714,20 @@
                     "minimum": 0.0,
                     "type": "number"
                   },
+                  "level": {
+                    "description": "Also raises the service itself to this level, if it uses `hitari-tracing`. That needs\n`match.service`. Only what `match` covers is kept of what this adds.",
+                    "enum": [
+                      "trace",
+                      "debug",
+                      "info",
+                      "warn",
+                      "error",
+                      "fatal",
+                      null
+                    ],
+                    "nullable": true,
+                    "type": "string"
+                  },
                   "lookBack": {
                     "default": false,
                     "description": "Also bring back what was already dropped.",
@@ -763,6 +791,14 @@
                     "default": false,
                     "description": "Apply it to every engine at once.",
                     "type": "boolean"
+                  },
+                  "targets": {
+                    "default": [],
+                    "description": "Which parts of the service to raise, such as `shop::checkout`. All when empty.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   }
                 },
                 "required": [

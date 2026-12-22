@@ -227,6 +227,34 @@ async fn a_change_goes_through_a_canary_and_reaches_back() {
 }
 
 #[tokio::test]
+async fn services_hear_about_a_level_once_its_trial_is_over() {
+    let lab = Lab::start("levels").await;
+    let traffic = lab.traffic(10);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let raised = async || {
+        let mut answers = Vec::new();
+        for engine in &lab.engines {
+            let url = format!("http://127.0.0.1:{}/levels?service=shop", engine.api);
+            let reply = lab.client.get(url).send().await.unwrap();
+            answers.push(reply.json::<Value>().await.unwrap());
+        }
+        answers
+    };
+    let end = hitari::policy::now() + 600;
+    let boost = json!({"owner": "test", "match": {"service": "shop", "error": true}, "keep": 100,
+        "boost": true, "level": "debug", "targets": ["shop::prices"], "expiresAt": end});
+    let (status, changed) = lab.send("PUT", "/policies/loud", boost).await;
+    assert_eq!(status, 200, "{changed}");
+    lab.until(|current| engines_on(current, 2) == 1).await;
+    assert_eq!(raised().await, [json!([]), json!([])]);
+
+    lab.until(|current| engines_on(current, 2) == 2).await;
+    let one = json!([{"level": "debug", "targets": ["shop::prices"], "expiresAt": end}]);
+    assert_eq!(raised().await, [one.clone(), one]);
+    traffic.await.unwrap();
+}
+
+#[tokio::test]
 async fn wrong_and_excessive_changes_are_refused() {
     let lab = Lab::start("refused").await;
     lab.traffic(3).await.unwrap();

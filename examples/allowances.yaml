@@ -9,6 +9,7 @@ spec:
   decides: [traces, logs]
   services: [shop]
   maxKeep: 100
+  maxLevel: trace
   duration:
     default: 30m
     max: 2h

@@ -1,9 +1,10 @@
-//! What the two demo services share: every span and log record is exported, down to debug
-//! level, and trace context travels with each request.
+//! What the two demo services share: they export every span and log record, down to debug
+//! level, and more when a boost asks for it. Trace context travels with each request.
 
 use axum::extract::{MatchedPath, Request};
 use axum::middleware::Next;
 use axum::response::Response;
+use hitari_tracing::Dial;
 use opentelemetry::propagation::TextMapPropagator;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
@@ -19,7 +20,8 @@ use tracing_subscriber::prelude::*;
 
 use crate::setting;
 
-/// Sets up traces and logs. Nothing about what is kept is decided here, so it never needs to change.
+/// Sets up traces and logs. Nothing about what is kept is decided here, so it never needs to
+/// change. `ENGINES_URL` is where to ask about boosts.
 pub fn telemetry(service: &'static str) -> anyhow::Result<()> {
     let endpoint: String = setting("OTLP_ENDPOINT", "http://localhost:4317".to_owned())?;
     let resource = Resource::builder().with_service_name(service).build();
@@ -32,20 +34,28 @@ pub fn telemetry(service: &'static str) -> anyhow::Result<()> {
         .with_resource(resource.clone())
         .with_batch_exporter(spans)
         .build();
+    let usual: String = setting(
+        "RUST_LOG",
+        "info,shop=debug,stock=debug,opentelemetry=warn,h2=warn,tonic=warn".to_owned(),
+    )?;
+    let dial = Dial::new(service, usual.parse()?);
     let logs = SdkLoggerProvider::builder()
+        .with_log_processor(dial.marker())
         .with_resource(resource)
         .with_batch_exporter(records)
         .build();
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env();
     tracing_subscriber::registry()
         .with(
-            filter.unwrap_or(
-                "info,shop=debug,stock=debug,opentelemetry=warn,h2=warn,tonic=warn".into(),
-            ),
+            tracing_opentelemetry::layer()
+                .with_tracer(provider.tracer(service))
+                .with_filter(dial.filter()),
         )
-        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer(service)))
-        .with(OpenTelemetryTracingBridge::new(&logs))
+        .with(OpenTelemetryTracingBridge::new(&logs).with_filter(dial.filter()))
         .init();
+    let engines: String = setting("ENGINES_URL", String::new())?;
+    if !engines.is_empty() {
+        dial.follow(&engines);
+    }
     opentelemetry::global::set_tracer_provider(provider);
     // It stops exporting when it is dropped.
     std::mem::forget(logs);

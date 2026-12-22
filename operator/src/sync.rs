@@ -400,7 +400,7 @@ impl Sync {
                 if next.phase == Phase::PendingApproval && next.preview.is_none() {
                     // For whoever decides. It may have to wait for the engines to start.
                     let mut set = pass.stable.set.clone();
-                    let policy = boosts::policy(&boost.spec, None);
+                    let policy = boosts::policy(&boost.spec, &boosts::SOME_DAY);
                     set.policies.insert(id, policy);
                     next.preview = self.service.preview(&set).await.ok();
                 }
@@ -434,7 +434,10 @@ impl Sync {
             } else {
                 pass.wanted.insert(id.clone());
                 pass.todo.push(Todo {
-                    policy: Some(boosts::policy(&boost.spec, old.expires_at.as_ref())),
+                    policy: old
+                        .expires_at
+                        .as_ref()
+                        .map(|end| boosts::policy(&boost.spec, end)),
                     id,
                     options: Options {
                         look_back: boost.spec.look_back,

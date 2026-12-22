@@ -1,7 +1,7 @@
 //! The resources, which are also the operator's API reference.
 
 use hitari::engine::{Preview, Recovered};
-use hitari::policy::{Baseline, Decides, Match, Policy};
+use hitari::policy::{Baseline, Decides, Match, Policy, Severity};
 use k8s_openapi::api::core::v1::ResourceRequirements;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use kube::{CustomResource, KubeSchema};
@@ -139,6 +139,8 @@ impl SamplingPolicySpec {
             r#match: self.r#match.clone(),
             keep: self.keep,
             boost: false,
+            level: None,
+            targets: Vec::new(),
             expires_at: None,
         }
     }
@@ -174,6 +176,9 @@ pub struct SamplingAllowanceSpec {
     /// The highest percentage that a boost may ask for.
     #[schemars(range(min = 0.0, max = 100.0))]
     pub max_keep: f64,
+    /// The most detailed level that a boost may raise a service to, such as `debug`. Without
+    /// it, a boost can't raise any.
+    pub max_level: Option<Severity>,
     #[serde(default)]
     pub duration: DurationRange,
     /// Whether a boost may bring back what was already dropped.
@@ -263,6 +268,12 @@ pub struct SamplingBoostSpec {
     /// Percentage of what matches to keep.
     #[schemars(range(min = 0.0, max = 100.0))]
     pub keep: f64,
+    /// Also raises the service itself to this level, if it uses `hitari-tracing`. That needs
+    /// `match.service`. Only what `match` covers is kept of what this adds.
+    pub level: Option<Severity>,
+    /// Which parts of the service to raise, such as `shop::checkout`. All when empty.
+    #[serde(default)]
+    pub targets: Vec<String>,
     /// Such as `90m`. The allowance has a default.
     pub duration: Option<String>,
     /// Also bring back what was already dropped.
