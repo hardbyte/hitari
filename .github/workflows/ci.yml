@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  small-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: small-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  arrow-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+            arrow-engine/target
+          key: arrow-${{ hashFiles('arrow-engine/Cargo.lock') }}
+      - run: cargo fmt --check --manifest-path arrow-engine/Cargo.toml
+      - run: cargo build --locked --manifest-path arrow-engine/Cargo.toml
+      - run: cargo test --locked --test control
+        env:
+          ENGINE: arrow
+          ARROW_ENGINE: arrow-engine/target/debug/arrow-engine

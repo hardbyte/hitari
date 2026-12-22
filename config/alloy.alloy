@@ -1,0 +1,61 @@
+// Receives every span, counts them all, and sends each trace to one engine. Nothing here
+// decides what is kept, so it does not change when the policies do.
+
+otelcol.receiver.otlp "services" {
+  grpc { }
+  http { }
+
+  output {
+    traces = [
+      otelcol.connector.spanmetrics.all.input,
+      otelcol.exporter.loadbalancing.engines.input,
+    ]
+  }
+}
+
+// Rates, errors and durations come from all traces, so sampling does not skew them.
+otelcol.connector.spanmetrics "all" {
+  metrics_flush_interval = "15s"
+
+  histogram {
+    explicit { }
+  }
+
+  output {
+    metrics = [otelcol.exporter.otlp.backend.input]
+  }
+}
+
+otelcol.exporter.loadbalancing "engines" {
+  routing_key = "traceID"
+
+  resolver {
+    dns {
+      hostname = "engine"
+      port     = "4317"
+      interval = "2s"
+    }
+  }
+
+  protocol {
+    otlp {
+      client {
+        compression = "none"
+
+        tls {
+          insecure = true
+        }
+      }
+    }
+  }
+}
+
+otelcol.exporter.otlp "backend" {
+  client {
+    endpoint = "backend:4317"
+
+    tls {
+      insecure = true
+    }
+  }
+}

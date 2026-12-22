@@ -1,0 +1,34 @@
+version: otel_dataflow/v1
+engine:
+  http_admin:
+    # Its default port, 8080, is the one the policy service uses.
+    bind_address: "127.0.0.1:8085"
+groups:
+  default:
+    pipelines:
+      traces:
+        nodes:
+          receiver:
+            type: receiver:otlp
+            config:
+              protocols:
+                grpc:
+                  listening_addr: "0.0.0.0:4317"
+          policies:
+            type: urn:rheostat:processor:policies
+          retry:
+            type: processor:retry
+            config:
+              initial_interval: 200ms
+              max_elapsed_time: 5s
+          exporter:
+            type: exporter:otlp_grpc
+            config:
+              grpc_endpoint: "http://backend:4317"
+        connections:
+          - from: receiver
+            to: policies
+          - from: policies
+            to: retry
+          - from: retry
+            to: exporter

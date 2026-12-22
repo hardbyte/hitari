@@ -1,0 +1,34 @@
+[workspace]
+# The OTel Arrow crates turn on features of shared dependencies that break the other
+# binaries, such as a reqwest without a TLS provider, so they are built apart.
+exclude = ["arrow-engine"]
+
+[package]
+name = "rheostat"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1"
+arc-swap = "1"
+axum = "0.8"
+opentelemetry = "0.33"
+opentelemetry-http = "0.33"
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace"] }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "trace"] }
+opentelemetry_sdk = { version = "0.33", features = ["trace"] }
+prost = "0.14"
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tonic = { version = "0.14", features = ["gzip"] }
+tracing = "0.1"
+tracing-opentelemetry = "0.34"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+debug = 1

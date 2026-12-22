@@ -1,0 +1,49 @@
+name: rheostat
+
+x-app: &app
+  image: rheostat
+  build: .
+
+services:
+  backend:
+    image: grafana/otel-lgtm:0.32.1
+    ports: ["3100:3000", "3200:3200", "9090:9090"]
+
+  engine:
+    <<: *app
+    command: rheostat-engine
+    environment:
+      FORWARD_TO: http://backend:4317
+    deploy:
+      replicas: 2
+
+  policies:
+    <<: *app
+    command: rheostat-policy-service
+    environment:
+      ENGINES: engine:8080
+    ports: ["8090:8090"]
+    volumes: [policies:/data]
+
+  alloy:
+    image: grafana/alloy:v1.23.0
+    command: run --disable-reporting --server.http.listen-addr=0.0.0.0:12345 /etc/alloy/config.alloy
+    volumes: ["./config/alloy.alloy:/etc/alloy/config.alloy:ro"]
+    ports: ["12345:12345"]
+
+  stock:
+    <<: *app
+    command: stock
+    environment:
+      OTLP_ENDPOINT: http://alloy:4317
+
+  shop:
+    <<: *app
+    command: shop
+    environment:
+      OTLP_ENDPOINT: http://alloy:4317
+      STOCK_URL: http://stock:3001
+    ports: ["3000:3000"]
+
+volumes:
+  policies:

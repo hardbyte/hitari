@@ -1,0 +1,48 @@
+//! `GET /orders/{id}` asks the stock service about each of an order's three items.
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::get;
+use axum::{Router, middleware};
+use rheostat::{demo, setting};
+use tracing::Instrument;
+
+struct Shop {
+    client: reqwest::Client,
+    stock: String,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    demo::trace("shop")?;
+    let shop = Shop {
+        client: reqwest::Client::new(),
+        stock: setting("STOCK_URL", "http://localhost:3001".to_owned())?,
+    };
+    let app = Router::new()
+        .route("/orders/{id}", get(order))
+        .layer(middleware::from_fn(demo::server_span))
+        .with_state(std::sync::Arc::new(shop));
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn order(
+    State(shop): State<std::sync::Arc<Shop>>,
+    Path(id): Path<u64>,
+) -> Result<String, StatusCode> {
+    for item in id..id + 3 {
+        let span = tracing::info_span!("GET /stock", otel.kind = "client", item);
+        let request = async {
+            let request = shop.client.get(format!("{}/stock/{item}", shop.stock));
+            request.headers(demo::context_headers()).send().await
+        };
+        let reply = request.instrument(span).await;
+        let reply = reply.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        if !reply.status().is_success() {
+            return Err(StatusCode::BAD_GATEWAY);
+        }
+    }
+    Ok(format!("order {id} is ready\n"))
+}
