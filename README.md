@@ -12,8 +12,8 @@ In OpenTelemetry's terms, it is the second tier of a
 [gateway deployment](https://opentelemetry.io/docs/collector/deploy/gateway/). A first tier of
 Collectors routes each trace to one of its instances, which are called engines here.
 
-- **Reach back.** A new policy can also recover matching traces and logs that were just
-  not sampled, or traces from the last day, if a Tempo holds them.
+- **Reach back.** A new policy can also recover matching traces and logs from the last
+  minutes that were not sampled, or traces from the last day, if a Tempo holds them.
 - **Preview.** Each change is first tried on recently dropped data. One that would keep too
   much is refused.
 - **Turn a service up.** A boost can also raise the log and trace level inside a running
