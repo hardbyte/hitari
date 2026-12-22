@@ -1,61 +1,89 @@
-// Receives every span, counts them all, and sends each trace to one engine. Nothing here
-// decides what is kept, so it does not change when the policies do.
+// Receives everything, counts all spans, and sends each trace with its logs to one engine.
+// Nothing here decides what is kept, so it does not change when the policies do.
 
 otelcol.receiver.otlp "services" {
-  grpc { }
-  http { }
+	grpc { }
 
-  output {
-    traces = [
-      otelcol.connector.spanmetrics.all.input,
-      otelcol.exporter.loadbalancing.engines.input,
-    ]
-  }
+	http { }
+
+	output {
+		traces = [
+			otelcol.connector.spanmetrics.all.input,
+			otelcol.processor.transform.routing.input,
+		]
+		logs = [otelcol.processor.transform.routing.input]
+	}
 }
 
 // Rates, errors and durations come from all traces, so sampling does not skew them.
 otelcol.connector.spanmetrics "all" {
-  metrics_flush_interval = "15s"
+	metrics_flush_interval = "15s"
 
-  histogram {
-    explicit { }
-  }
+	histogram {
+		explicit { }
+	}
 
-  output {
-    metrics = [otelcol.exporter.otlp.backend.input]
-  }
+	output {
+		metrics = [otelcol.exporter.otlp.backend.input]
+	}
+}
+
+// With `routing_key = "traceID"`, the logs of a trace go to another engine than its spans.
+// So both are routed by an attribute, which the engines remove.
+// https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/53563
+otelcol.processor.transform "routing" {
+	error_mode = "ignore"
+
+	trace_statements {
+		context    = "span"
+		statements = [`set(attributes["hitari.route"], trace_id.string)`]
+	}
+
+	log_statements {
+		context    = "log"
+		statements = [
+			`set(attributes["hitari.route"], trace_id.string)`,
+			`set(attributes["hitari.route"], UUID()) where trace_id.string == ""`,
+		]
+	}
+
+	output {
+		traces = [otelcol.exporter.loadbalancing.engines.input]
+		logs   = [otelcol.exporter.loadbalancing.engines.input]
+	}
 }
 
 otelcol.exporter.loadbalancing "engines" {
-  routing_key = "traceID"
+	routing_key        = "attributes"
+	routing_attributes = ["hitari.route"]
 
-  resolver {
-    dns {
-      hostname = "engine"
-      port     = "4317"
-      interval = "2s"
-    }
-  }
+	resolver {
+		dns {
+			hostname = "engine"
+			port     = "4317"
+			interval = "2s"
+		}
+	}
 
-  protocol {
-    otlp {
-      client {
-        compression = "none"
+	protocol {
+		otlp {
+			client {
+				compression = "none"
 
-        tls {
-          insecure = true
-        }
-      }
-    }
-  }
+				tls {
+					insecure = true
+				}
+			}
+		}
+	}
 }
 
 otelcol.exporter.otlp "backend" {
-  client {
-    endpoint = "backend:4317"
+	client {
+		endpoint = "backend:4317"
 
-    tls {
-      insecure = true
-    }
-  }
+		tls {
+			insecure = true
+		}
+	}
 }

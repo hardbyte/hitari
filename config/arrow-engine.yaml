@@ -15,7 +15,7 @@ groups:
                 grpc:
                   listening_addr: "0.0.0.0:4317"
           policies:
-            type: urn:rheostat:processor:policies
+            type: urn:hitari:processor:policies
           retry:
             type: processor:retry
             config:

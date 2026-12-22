@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
-use rheostat::load::{Sink, generate};
-use rheostat::setting;
+use hitari::load::{Sink, generate};
+use hitari::setting;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    rheostat::log();
+    hitari::log();
     let targets: String = setting("TARGETS", "http://localhost:4317".to_owned())?;
     let targets: Vec<_> = targets.split(',').map(str::to_owned).collect();
     let sink = Sink::default();

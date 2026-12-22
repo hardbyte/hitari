@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .ok_or("usage: arrow-engine <config.yaml>")?;
     let mut config = OtelDataflowSpec::from_file(&file)?;
-    let cores = rheostat::setting("CORES", 1)?;
+    let cores = hitari::setting("CORES", 1)?;
     startup::apply_cli_overrides(&mut config, Some(cores), None, None);
 
     let controller = Controller::new(&OTAP_PIPELINE_FACTORY);

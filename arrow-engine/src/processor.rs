@@ -1,7 +1,7 @@
-//! The trace policies as an OTel Arrow processor, `processor:policies`.
+//! The policies as an OTel Arrow processor, `processor:policies`.
 //!
-//! OTel Arrow runs one copy of a pipeline on each core, and a trace's spans can arrive
-//! on any of them. So the copies share one [`Engine`], which also outlives a pipeline
+//! OTel Arrow runs one copy of a pipeline on each core, and the parts of a trace can
+//! arrive on any of them. So the copies share one [`Engine`], which also outlives a pipeline
 //! that is reconfigured. It has a runtime of its own, for its clock and its HTTP API.
 
 use std::path::PathBuf;
@@ -10,7 +10,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
+use hitari::engine::{Config, Engine, Full, Kept};
+use hitari::policy::Baseline;
+use hitari::{engine_api, setting};
 use linkme::distributed_slice;
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use otel_arrow_dfe_config::SignalType;
 use otel_arrow_dfe_config::error::Error as ConfigError;
@@ -32,15 +37,13 @@ use otel_arrow_dfe_otap::pdata::{OtapPdata, PdataEffectHandlerExtension};
 use otel_arrow_dfe_pdata::OtlpProtoBytes;
 use otel_arrow_dfe_pdata_codec::{EncodePolicy, EncodingPlan, PdataEncoding};
 use prost::Message as _;
-use rheostat::engine::{Config, Engine, Trace};
-use rheostat::{engine_api, setting};
 use tokio::sync::{Mutex, mpsc};
 
-const URN: &str = "urn:rheostat:processor:policies";
+const URN: &str = "urn:hitari:processor:policies";
 
-/// How often kept traces go downstream.
+/// How often what is kept goes downstream.
 const TICK: Duration = Duration::from_millis(100);
-/// Traces sent downstream in one message.
+/// Traces sent downstream in one message, or parts of traces that came late.
 const BATCH: usize = 200;
 
 #[allow(unsafe_code)]
@@ -59,7 +62,7 @@ static FACTORY: ProcessorFactory<OtapPdata> = ProcessorFactory {
 #[derive(Clone)]
 struct Shared {
     engine: Arc<Engine>,
-    kept: Arc<Mutex<mpsc::Receiver<Trace>>>,
+    kept: Arc<Mutex<mpsc::Receiver<Kept>>>,
 }
 
 /// Starts the engine for the first pipeline copy, and returns the same one to the others.
@@ -72,7 +75,7 @@ fn shared() -> anyhow::Result<Shared> {
 fn start() -> anyhow::Result<Shared> {
     let config = Config::from_env()?;
     let file: PathBuf = setting("POLICY_FILE", "engine-policies.json".to_owned())?.into();
-    let baseline = setting("BASELINE", 5.0)?;
+    let baseline = Baseline::from_env()?;
     let address = setting("API", "0.0.0.0:8080".to_owned())?;
     let listener = std::net::TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
@@ -118,7 +121,7 @@ fn create(
 
 struct LivePolicies {
     shared: Shared,
-    /// How spans are encoded for the engine. The codecs are only known once a message
+    /// How telemetry is encoded for the engine. The codecs are only known once a message
     /// arrives.
     plan: Option<EncodingPlan>,
     started: bool,
@@ -127,9 +130,10 @@ struct LivePolicies {
 type Effects = local::EffectHandler<OtapPdata>;
 
 impl LivePolicies {
-    /// Hands the spans to the engine. The sender gets its answer right away, because the
-    /// decision comes seconds later.
+    /// Hands spans or log records to the engine. The sender gets its answer right away,
+    /// because the decision comes seconds later.
     async fn receive(&mut self, pdata: OtapPdata, effects: &Effects) -> Result<(), Error> {
+        let signal = pdata.signal_type();
         let (context, mut payload) = pdata.into_parts();
         let plan = match self.plan {
             Some(plan) => plan,
@@ -139,23 +143,33 @@ impl LivePolicies {
         };
         let bytes = effects.encode_owned(&mut payload, &plan).await;
         let pdata = OtapPdata::new(context, payload);
-        let request = match bytes {
-            Ok(bytes) => ExportTraceServiceRequest::decode(bytes).map_err(|e| e.to_string()),
+        let accepted = match bytes {
+            Ok(bytes) => self.accept(signal, bytes).await,
             Err(error) => Err(error.to_string()),
         };
-        match request {
+        match accepted {
             Err(error) => {
                 let refused = NackMsg::new_permanent(error, pdata);
                 effects.notify_nack(refused).await
             }
-            Ok(request) => match self.shared.engine.accept(request).await {
-                Ok(()) => effects.notify_ack(AckMsg::new(pdata)).await,
-                Err(_) => {
-                    let refused = NackMsg::new("too many undecided spans", pdata);
-                    effects.notify_nack(refused).await
-                }
-            },
+            Ok(Ok(())) => effects.notify_ack(AckMsg::new(pdata)).await,
+            Ok(Err(Full)) => {
+                let refused = NackMsg::new("too much waits for a decision", pdata);
+                effects.notify_nack(refused).await
+            }
         }
+    }
+
+    async fn accept(&self, signal: SignalType, bytes: Bytes) -> Result<Result<(), Full>, String> {
+        let engine = &self.shared.engine;
+        if signal == SignalType::Logs {
+            let request = ExportLogsServiceRequest::decode(bytes);
+            let request = request.map_err(|error| error.to_string())?;
+            return Ok(engine.accept_logs(request).await);
+        }
+        let request = ExportTraceServiceRequest::decode(bytes);
+        let request = request.map_err(|error| error.to_string())?;
+        Ok(engine.accept_spans(request).await)
     }
 
     /// Sends on what the engine decided to keep. One pipeline copy at a time does it.
@@ -164,18 +178,35 @@ impl LivePolicies {
             return Ok(());
         };
         loop {
-            let traces = std::iter::from_fn(|| kept.try_recv().ok()).take(BATCH);
-            let resource_spans: Vec<_> = traces.flatten().collect();
-            if resource_spans.is_empty() {
+            let mut batch = std::iter::from_fn(|| kept.try_recv().ok())
+                .take(BATCH)
+                .peekable();
+            if batch.peek().is_none() {
                 return Ok(());
             }
-            let request = ExportTraceServiceRequest { resource_spans };
-            let bytes = OtlpProtoBytes::ExportTracesRequest(request.encode_to_vec().into());
-            let mut pdata = OtapPdata::new_todo_context(bytes.into());
-            effects.subscribe_to(Interests::NACKS, CallData::new(), &mut pdata);
-            effects.send_message_with_source_node(pdata).await?;
+            let mut spans = ExportTraceServiceRequest::default();
+            let mut records = ExportLogsServiceRequest::default();
+            for kept in batch {
+                spans.resource_spans.extend(kept.spans);
+                records.resource_logs.extend(kept.logs);
+            }
+            if !spans.resource_spans.is_empty() {
+                let bytes = OtlpProtoBytes::ExportTracesRequest(spans.encode_to_vec().into());
+                send(bytes, effects).await?;
+            }
+            if !records.resource_logs.is_empty() {
+                let bytes = OtlpProtoBytes::ExportLogsRequest(records.encode_to_vec().into());
+                send(bytes, effects).await?;
+            }
         }
     }
+}
+
+async fn send(bytes: OtlpProtoBytes, effects: &Effects) -> Result<(), Error> {
+    let mut pdata = OtapPdata::new_todo_context(bytes.into());
+    effects.subscribe_to(Interests::NACKS, CallData::new(), &mut pdata);
+    effects.send_message_with_source_node(pdata).await?;
+    Ok(())
 }
 
 #[async_trait(?Send)]
@@ -190,7 +221,7 @@ impl local::Processor<OtapPdata> for LivePolicies {
             let _ = effects.start_periodic_timer(TICK).await?;
         }
         match message {
-            Message::PData(pdata) if pdata.signal_type() == SignalType::Traces => {
+            Message::PData(pdata) if pdata.signal_type() != SignalType::Metrics => {
                 self.receive(pdata, effects).await
             }
             Message::PData(pdata) => {

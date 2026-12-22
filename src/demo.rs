@@ -1,14 +1,16 @@
-//! What the two demo services share: every span is exported, and trace context travels
-//! with each request.
+//! What the two demo services share: every span and log record is exported, down to debug
+//! level, and trace context travels with each request.
 
 use axum::extract::{MatchedPath, Request};
 use axum::middleware::Next;
 use axum::response::Response;
 use opentelemetry::propagation::TextMapPropagator;
 use opentelemetry::trace::TracerProvider;
+use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_http::{HeaderExtractor, HeaderInjector};
-use opentelemetry_otlp::{SpanExporter, WithExportConfig};
+use opentelemetry_otlp::{LogExporter, SpanExporter, WithExportConfig};
 use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider};
 use tracing::Instrument;
@@ -17,26 +19,36 @@ use tracing_subscriber::prelude::*;
 
 use crate::setting;
 
-/// Sets up tracing. Nothing about sampling is decided here, so it never needs to change.
-pub fn trace(service: &'static str) -> anyhow::Result<()> {
-    let exporter = SpanExporter::builder()
-        .with_tonic()
-        .with_endpoint(setting(
-            "OTLP_ENDPOINT",
-            "http://localhost:4317".to_owned(),
-        )?)
-        .build()?;
+/// Sets up traces and logs. Nothing about what is kept is decided here, so it never needs to change.
+pub fn telemetry(service: &'static str) -> anyhow::Result<()> {
+    let endpoint: String = setting("OTLP_ENDPOINT", "http://localhost:4317".to_owned())?;
+    let resource = Resource::builder().with_service_name(service).build();
+    let spans = SpanExporter::builder().with_tonic();
+    let spans = spans.with_endpoint(&endpoint).build()?;
+    let records = LogExporter::builder().with_tonic();
+    let records = records.with_endpoint(&endpoint).build()?;
     let provider = SdkTracerProvider::builder()
         .with_sampler(Sampler::AlwaysOn)
-        .with_resource(Resource::builder().with_service_name(service).build())
-        .with_batch_exporter(exporter)
+        .with_resource(resource.clone())
+        .with_batch_exporter(spans)
+        .build();
+    let logs = SdkLoggerProvider::builder()
+        .with_resource(resource)
+        .with_batch_exporter(records)
         .build();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env();
     tracing_subscriber::registry()
-        .with(filter.unwrap_or("info,opentelemetry=warn,h2=warn,tonic=warn".into()))
+        .with(
+            filter.unwrap_or(
+                "info,shop=debug,stock=debug,opentelemetry=warn,h2=warn,tonic=warn".into(),
+            ),
+        )
         .with(tracing_opentelemetry::layer().with_tracer(provider.tracer(service)))
+        .with(OpenTelemetryTracingBridge::new(&logs))
         .init();
     opentelemetry::global::set_tracer_provider(provider);
+    // It stops exporting when it is dropped.
+    std::mem::forget(logs);
     Ok(())
 }
 

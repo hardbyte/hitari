@@ -11,9 +11,10 @@ publish = false
 anyhow = "1"
 async-trait = "0.1"
 axum = "0.8"
+bytes = "1"
 linkme = "0.3"
-rheostat = { path = ".." }
-opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "trace"] }
+hitari = { path = ".." }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "trace"] }
 otel-arrow-dfe-config = "=0.71.0"
 otel-arrow-dfe-controller = "=0.71.0"
 otel-arrow-dfe-core-nodes = { version = "=0.71.0", default-features = false, features = ["otlp"] }

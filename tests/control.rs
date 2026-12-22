@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use rheostat::load::{Sent, Sink, generate};
+use hitari::load::{Sent, Sink, generate};
 use serde_json::{Value, json};
 
 const RATE: u64 = 200;
@@ -47,6 +47,11 @@ struct Lab {
 
 impl Lab {
     async fn start(name: &str) -> Self {
+        Self::with_logs(name, 100).await
+    }
+
+    /// `logs` is the percentage of log records to keep at first.
+    async fn with_logs(name: &str, logs: u32) -> Self {
         let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
@@ -66,10 +71,11 @@ impl Lab {
             .map(|engine| format!("127.0.0.1:{}", engine.api))
             .collect();
         let port = free_port();
-        let service = Command::new(env!("CARGO_BIN_EXE_rheostat-policy-service"))
+        let service = Command::new(env!("CARGO_BIN_EXE_hitari-policy-service"))
             .env("API", format!("127.0.0.1:{port}"))
             .env("ENGINES", addresses.join(","))
             .env("CANARY_SECONDS", "4")
+            .env("BASELINE_LOGS", logs.to_string())
             .env("POLICY_FILE", directory.join("policies.json"))
             .spawn()
             .unwrap();
@@ -100,7 +106,7 @@ impl Lab {
             command.arg(file);
             command
         } else {
-            Command::new(env!("CARGO_BIN_EXE_rheostat-engine"))
+            Command::new(env!("CARGO_BIN_EXE_hitari-engine"))
         };
         let file = format!("engine-{}.json", engine.index);
         command
@@ -230,7 +236,7 @@ async fn wrong_and_excessive_changes_are_refused() {
     assert_eq!(lab.send("PUT", "/policies/x", typo).await.0, 422);
     let all = json!({"owner": "test", "match": {}, "keep": 100});
     assert_eq!(lab.send("PUT", "/policies/x", all).await.0, 422);
-    let (status, refusal) = lab.send("PUT", "/baseline/90", Value::Null).await;
+    let (status, refusal) = lab.send("PUT", "/baseline/traces/90", Value::Null).await;
     assert_eq!(status, 409, "{refusal}");
     assert_eq!(lab.send("DELETE", "/policies/x", Value::Null).await.0, 404);
     assert_eq!(engines_on(&lab.until(|_| true).await, 1), 2);
@@ -269,7 +275,7 @@ async fn a_change_is_undone_when_the_canary_dies_and_a_new_engine_catches_up() {
 async fn a_change_that_keeps_too_much_is_rolled_back_and_versions_can_be_restored() {
     let lab = Lab::start("too-much").await;
     // Without earlier traffic, the preview has nothing to object to.
-    let (status, _) = lab.send("PUT", "/baseline/90", Value::Null).await;
+    let (status, _) = lab.send("PUT", "/baseline/traces/90", Value::Null).await;
     assert_eq!(status, 200);
     let traffic = lab.traffic(8);
     let entry = lab.outcome(2).await;
@@ -291,4 +297,60 @@ async fn a_change_that_keeps_too_much_is_rolled_back_and_versions_can_be_restore
     let current = lab.until(|current| engines_on(current, 4) == 2).await;
     assert_eq!(current["set"]["policies"], json!({}));
     traffic.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_kept_trace_keeps_its_logs_and_an_error_record_keeps_its_trace() {
+    let lab = Lab::with_logs("with-logs", 0).await;
+    let traffic = lab.traffic(10);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    let on_error = json!({
+        "owner": "test", "match": {"service": "shop", "min_severity": "error"}, "keep": 100,
+    });
+    let path = "/policies/error-logs?now=true&look_back=true";
+    let (status, changed) = lab.send("PUT", path, on_error).await;
+    assert_eq!(status, 200, "{changed}");
+    assert!(
+        changed["preview"]["would_keep_logs"].as_u64() > Some(0),
+        "{changed}"
+    );
+
+    traffic.await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let arrived = lab.sink.arrived();
+    assert_eq!(arrived.incomplete, 0, "{arrived:?}");
+    assert_eq!(arrived.errors, 10 * PER_SECOND, "{arrived:?}");
+    assert_eq!(arrived.plain_logs, 3 * arrived.plain, "{arrived:?}");
+    assert_eq!(arrived.loose_logs, 0, "{arrived:?}");
+}
+
+#[tokio::test]
+async fn log_policies_drop_noise_and_reach_back() {
+    let lab = Lab::start("log-policies").await;
+    let heartbeat = |keep| {
+        json!({
+            "owner": "test", "decides": "logs", "match": {"body_contains": "heartbeat"},
+            "keep": keep,
+        })
+    };
+    let change = async |keep, options: &str| {
+        let path = format!("/policies/heartbeat?now=true{options}");
+        let (status, changed) = lab.send("PUT", &path, heartbeat(keep)).await;
+        assert_eq!(status, 200, "{changed}");
+        let version = changed["version"].as_u64().unwrap();
+        lab.until(|current| engines_on(current, version) == 2).await;
+    };
+    change(0, "").await;
+    let sent = lab.traffic(4).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let arrived = lab.sink.arrived();
+    assert_eq!(arrived.loose_logs, 0, "{arrived:?}");
+    // The other log records do not depend on whether their trace is kept.
+    let plain = sent.traces - 2 * 4 * PER_SECOND;
+    assert_eq!(arrived.plain_logs, 3 * plain, "{arrived:?}");
+
+    change(100, "&look_back=true&force=true").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(lab.sink.arrived().loose_logs, sent.traces / 10);
 }

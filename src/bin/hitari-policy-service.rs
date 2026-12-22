@@ -7,10 +7,10 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use rheostat::engine::Preview;
-use rheostat::policy::{Policy, PolicySet};
-use rheostat::service::{Changed, Config, Entry, Error, Options, Service};
-use rheostat::setting;
+use hitari::engine::Preview;
+use hitari::policy::{Baseline, Decides, Policy, PolicySet};
+use hitari::service::{Changed, Config, Entry, Error, Options, Service};
+use hitari::setting;
 use serde_json::{Value, json};
 
 type Shared = State<Arc<Service>>;
@@ -28,21 +28,24 @@ fn refusal(error: Error) -> (StatusCode, Json<Value>) {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    rheostat::log();
+    hitari::log();
     let config = Config {
         engines: setting("ENGINES", "localhost:8080".to_owned())?,
         canary: Duration::from_secs(setting("CANARY_SECONDS", 10)?),
         max_share: setting("MAX_SHARE", 0.5)?,
         file: setting("POLICY_FILE", "policies.json".to_owned())?.into(),
     };
-    let first = PolicySet::keep_only(setting("BASELINE", 5.0)?);
+    let first = PolicySet {
+        baseline: Baseline::from_env()?,
+        ..PolicySet::default()
+    };
     let service = Service::load(config, first)?;
     tokio::spawn(service.clone().run());
 
     let app = Router::new()
         .route("/policies", get(current))
         .route("/policies/{id}", put(set_policy).delete(remove_policy))
-        .route("/baseline/{percentage}", put(set_baseline))
+        .route("/baseline/{signal}/{percentage}", put(set_baseline))
         .route("/preview", post(preview))
         .route("/versions", get(versions))
         .route("/versions/{version}/restore", post(restore))
@@ -87,15 +90,18 @@ async fn remove_policy(
 
 async fn set_baseline(
     State(service): Shared,
-    Path(percentage): Path<f64>,
+    Path((signal, percentage)): Path<(Decides, f64)>,
     Query(options): Query<Options>,
 ) -> Reply<Changed> {
     let edit = |set: &mut PolicySet| {
-        set.baseline = percentage;
+        match signal {
+            Decides::Traces => set.baseline.traces = percentage,
+            Decides::Logs => set.baseline.logs = percentage,
+        }
         Ok(())
     };
     let changed = service
-        .change(format!("baseline {percentage}"), options, edit)
+        .change(format!("baseline {signal:?} {percentage}"), options, edit)
         .await;
     changed.map(Json).map_err(refusal)
 }

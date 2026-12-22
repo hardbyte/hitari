@@ -1,99 +1,199 @@
-//! Policies: small independent rules that say which finished traces to keep.
+//! Policies: small independent rules that say which traces and log records to keep.
 //!
-//! A trace is kept at the highest `keep` of the policies that match it, or at the
-//! set's `baseline` when none does. The result does not depend on their order.
+//! A trace is kept at the highest `keep` of the trace policies that match it, or at the
+//! baseline when none does. The result does not depend on their order. A log record has
+//! a share of its own in the same way, and is kept at the higher of that and its trace's.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use opentelemetry_proto::tonic::common::v1::{KeyValue, any_value};
+use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value};
+use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs};
+use opentelemetry_proto::tonic::resource::v1::Resource;
 use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, Span};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+use crate::setting;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicySet {
-    /// Percentage of the traces that no policy matches.
-    pub baseline: f64,
+    #[serde(default)]
+    pub baseline: Baseline,
     #[serde(default)]
     pub policies: BTreeMap<String, Policy>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Percentages of the traces and of the log records that no policy matches.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Baseline {
+    pub traces: f64,
+    pub logs: f64,
+}
+
+impl Default for Baseline {
+    /// Logs are all kept until someone decides otherwise, because services have usually
+    /// chosen their log level already.
+    fn default() -> Self {
+        Self {
+            traces: 5.0,
+            logs: 100.0,
+        }
+    }
+}
+
+impl Baseline {
+    /// From `BASELINE_TRACES` and `BASELINE_LOGS`.
+    pub fn from_env() -> anyhow::Result<Self> {
+        let default = Self::default();
+        Ok(Self {
+            traces: setting("BASELINE_TRACES", default.traces)?,
+            logs: setting("BASELINE_LOGS", default.logs)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Decides {
+    /// Whole traces. Their log records are kept with them.
+    #[default]
+    Traces,
+    /// Single log records.
+    Logs,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     /// Who asked for it and why, for whoever finds it later.
     pub owner: String,
     #[serde(default)]
     pub reason: String,
+    #[serde(default)]
+    pub decides: Decides,
     pub r#match: Match,
-    /// Percentage of matching traces to keep.
+    /// Percentage of what matches to keep.
     pub keep: f64,
     /// Unix seconds. The policy stops matching at this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
 }
 
-/// Every condition must hold. The span conditions must hold on one same span;
-/// `min_duration_ms` is about the whole trace.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Every condition must hold. For a trace, the conditions about spans must hold on one
+/// same span, and those about log records on one same record. `service` and `attributes`
+/// are about both, and `min_duration_ms` is about the whole trace.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Match {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
-    pub span_name: Option<String>,
-    pub error: Option<bool>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub attributes: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub span_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min_duration_ms: Option<u64>,
+    /// This severity or a worse one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_severity: Option<Severity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_contains: Option<String>,
 }
 
-#[derive(Debug, PartialEq)]
-pub struct Decision<'a> {
-    pub keep: bool,
+/// The values are the lowest OpenTelemetry severity numbers of each.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Trace = 1,
+    Debug = 5,
+    Info = 9,
+    Warn = 13,
+    Error = 17,
+    Fatal = 21,
+}
+
+/// How much is kept of something, and why.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Share<'a> {
     pub percentage: f64,
     /// The policy that set the percentage, or `None` for the baseline.
     pub policy: Option<&'a str>,
 }
 
 impl PolicySet {
-    /// Keeps `baseline` percent of all traces.
-    pub fn keep_only(baseline: f64) -> Self {
-        Self {
-            baseline,
-            policies: BTreeMap::new(),
-        }
-    }
-
     pub fn validate(&self) -> Result<(), String> {
-        check_percentage("baseline", self.baseline)?;
+        check_percentage("baseline.traces", self.baseline.traces)?;
+        check_percentage("baseline.logs", self.baseline.logs)?;
         for (id, policy) in &self.policies {
-            check_percentage(id, policy.keep)?;
-            let m = &policy.r#match;
-            if m.service.is_none()
-                && m.span_name.is_none()
-                && m.error.is_none()
-                && m.attributes.is_empty()
-                && m.min_duration_ms.is_none()
-            {
-                return Err(format!("{id}: matches every trace, use `baseline` instead"));
-            }
+            policy
+                .validate()
+                .map_err(|error| format!("{id}: {error}"))?;
         }
         Ok(())
     }
 
-    pub fn decide(&self, trace_id: &[u8], trace: &[ResourceSpans], now: u64) -> Decision<'_> {
-        let (percentage, policy) = self
-            .policies
+    /// The share of the trace that these spans and log records belong to.
+    pub fn trace_share<'a>(
+        &self,
+        spans: &[ResourceSpans],
+        logs: impl Iterator<Item = &'a ResourceLogs> + Clone,
+        now: u64,
+    ) -> Share<'_> {
+        self.share(Decides::Traces, now, |m| {
+            m.matches_trace(spans, logs.clone())
+        })
+    }
+
+    /// A log record's own share, without regard to its trace.
+    pub fn log_share(
+        &self,
+        resource: Option<&Resource>,
+        record: &LogRecord,
+        now: u64,
+    ) -> Share<'_> {
+        self.share(Decides::Logs, now, |m| {
+            m.is_service(resource) && m.matches_record(record)
+        })
+    }
+
+    fn share(&self, decides: Decides, now: u64, matches: impl Fn(&Match) -> bool) -> Share<'_> {
+        self.policies
             .iter()
+            .filter(|(_, policy)| policy.decides == decides)
             .filter(|(_, policy)| policy.expires_at.is_none_or(|at| now < at))
-            .filter(|(_, policy)| policy.r#match.matches(trace))
-            .map(|(id, policy)| (policy.keep, Some(id.as_str())))
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .unwrap_or((self.baseline, None));
-        Decision {
-            keep: randomness(trace_id) >= rejection_threshold(percentage),
-            percentage,
-            policy,
+            .filter(|(_, policy)| matches(&policy.r#match))
+            .map(|(id, policy)| Share {
+                percentage: policy.keep,
+                policy: Some(id),
+            })
+            .max_by(|a, b| a.percentage.total_cmp(&b.percentage))
+            .unwrap_or(Share {
+                percentage: match decides {
+                    Decides::Traces => self.baseline.traces,
+                    Decides::Logs => self.baseline.logs,
+                },
+                policy: None,
+            })
+    }
+}
+
+impl Policy {
+    pub fn validate(&self) -> Result<(), String> {
+        check_percentage("keep", self.keep)?;
+        let m = &self.r#match;
+        if *m == Match::default() {
+            return Err("matches everything, use the baseline instead".into());
         }
+        if self.decides == Decides::Logs
+            && (m.span_name.is_some() || m.error.is_some() || m.min_duration_ms.is_some())
+        {
+            return Err("a policy for logs can't match on spans".into());
+        }
+        Ok(())
     }
 }
 
@@ -106,22 +206,34 @@ fn check_percentage(name: &str, value: f64) -> Result<(), String> {
 }
 
 impl Match {
-    fn matches(&self, trace: &[ResourceSpans]) -> bool {
+    fn matches_trace<'a>(
+        &self,
+        trace: &[ResourceSpans],
+        mut logs: impl Iterator<Item = &'a ResourceLogs>,
+    ) -> bool {
         if let Some(min) = self.min_duration_ms
-            && duration_ns(trace) < min * 1_000_000
+            && duration_ns(trace) < min.saturating_mul(1_000_000)
         {
             return false;
         }
-        trace.iter().any(|group| {
-            let service = group
-                .resource
-                .as_ref()
-                .and_then(|resource| find(&resource.attributes, "service.name"));
-            if self.service.is_some() && service != self.service {
-                return false;
-            }
-            spans(group).any(|span| self.matches_span(span))
-        })
+        let about_records = self.min_severity.is_some() || self.body_contains.is_some();
+        let about_spans = self.span_name.is_some() || self.error.is_some();
+        (about_records && !about_spans
+            || trace.iter().any(|group| {
+                self.is_service(group.resource.as_ref())
+                    && spans(group).any(|span| self.matches_span(span))
+            }))
+            && (!about_records
+                || logs.any(|group| {
+                    self.is_service(group.resource.as_ref())
+                        && records(group).any(|record| self.matches_record(record))
+                }))
+    }
+
+    fn is_service(&self, resource: Option<&Resource>) -> bool {
+        self.service.is_none()
+            || self.service
+                == resource.and_then(|resource| find(&resource.attributes, "service.name"))
     }
 
     fn matches_span(&self, span: &Span) -> bool {
@@ -131,11 +243,45 @@ impl Match {
             .as_ref()
             .is_none_or(|name| *name == span.name)
             && self.error.is_none_or(|error| error == is_error)
-            && self
-                .attributes
-                .iter()
-                .all(|(key, value)| find(&span.attributes, key).as_ref() == Some(value))
+            && self.has_attributes(&span.attributes)
     }
+
+    fn matches_record(&self, record: &LogRecord) -> bool {
+        self.min_severity
+            .is_none_or(|severity| severity_number(record) >= severity as i32)
+            && self.body_contains.as_ref().is_none_or(|text| {
+                let body = record.body.as_ref().and_then(to_text);
+                body.is_some_and(|body| body.contains(text))
+            })
+            && self.has_attributes(&record.attributes)
+    }
+
+    fn has_attributes(&self, attributes: &[KeyValue]) -> bool {
+        self.attributes
+            .iter()
+            .all(|(key, value)| find(attributes, key).as_ref() == Some(value))
+    }
+}
+
+/// Some senders set only the text.
+fn severity_number(record: &LogRecord) -> i32 {
+    if record.severity_number != 0 {
+        return record.severity_number;
+    }
+    let severity = match record.severity_text.to_ascii_lowercase().as_str() {
+        "trace" => Severity::Trace,
+        "debug" => Severity::Debug,
+        "info" | "information" => Severity::Info,
+        "warn" | "warning" => Severity::Warn,
+        "error" => Severity::Error,
+        "fatal" | "critical" => Severity::Fatal,
+        _ => return 0,
+    };
+    severity as i32
+}
+
+pub fn records(group: &ResourceLogs) -> impl Iterator<Item = &LogRecord> {
+    group.scope_logs.iter().flat_map(|scope| &scope.log_records)
 }
 
 pub fn spans(group: &ResourceSpans) -> impl Iterator<Item = &Span> {
@@ -153,8 +299,12 @@ fn duration_ns(trace: &[ResourceSpans]) -> u64 {
 }
 
 fn find(attributes: &[KeyValue], key: &str) -> Option<String> {
-    let value = attributes.iter().find(|attribute| attribute.key == key)?;
-    Some(match value.value.as_ref()?.value.as_ref()? {
+    let attribute = attributes.iter().find(|attribute| attribute.key == key)?;
+    to_text(attribute.value.as_ref()?)
+}
+
+fn to_text(value: &AnyValue) -> Option<String> {
+    Some(match value.value.as_ref()? {
         any_value::Value::StringValue(text) => text.clone(),
         any_value::Value::BoolValue(flag) => flag.to_string(),
         any_value::Value::IntValue(number) => number.to_string(),
@@ -163,18 +313,24 @@ fn find(attributes: &[KeyValue], key: &str) -> Option<String> {
     })
 }
 
-// OpenTelemetry's consistent probability sampling: a trace is kept when the low 56
-// bits of its ID reach a threshold. Every engine reaches the same decision for the
-// same trace and policy, and `ot=th:` in the trace state tells later stages how many
-// traces a kept one stands for.
+// OpenTelemetry's consistent probability sampling: something is kept when its 56 random
+// bits, for a trace the low bits of its ID, reach a threshold. Every engine reaches the
+// same decision for the same trace and policy, and the recorded threshold tells later
+// stages how many a kept one stands for.
 // https://opentelemetry.io/docs/specs/otel/trace/tracestate-probability-sampling/
 
 const RANGE: u64 = 1 << 56;
+/// What the collector's probabilistic sampler calls them on log records.
+const THRESHOLD: &str = "sampling.threshold";
+const RANDOMNESS: &str = "sampling.randomness";
 
-fn randomness(trace_id: &[u8]) -> u64 {
-    trace_id
+pub fn is_sampled(trace_id: &[u8; 16], percentage: f64) -> bool {
+    trace_randomness(trace_id) >= rejection_threshold(percentage)
+}
+
+fn trace_randomness(trace_id: &[u8; 16]) -> u64 {
+    trace_id[9..]
         .iter()
-        .skip(9)
         .fold(0, |bits, byte| bits << 8 | u64::from(*byte))
 }
 
@@ -182,10 +338,52 @@ fn rejection_threshold(percentage: f64) -> u64 {
     ((1.0 - percentage / 100.0) * RANGE as f64) as u64
 }
 
-pub fn trace_state(percentage: f64) -> String {
+fn threshold_digits(percentage: f64) -> String {
     let digits = format!("{:014x}", rejection_threshold(percentage));
     let digits = digits.trim_end_matches('0');
-    format!("ot=th:{}", if digits.is_empty() { "0" } else { digits })
+    if digits.is_empty() { "0" } else { digits }.to_owned()
+}
+
+pub fn trace_state(percentage: f64) -> String {
+    format!("ot=th:{}", threshold_digits(percentage))
+}
+
+/// Like [`is_sampled`], for a log record. A kept one gets its threshold. One without a
+/// trace gets its own random bits, so that a later decision about it agrees with this one.
+pub fn sample_record(record: &mut LogRecord, percentage: f64) -> bool {
+    if percentage <= 0.0 || percentage >= 100.0 {
+        return percentage > 0.0;
+    }
+    let recorded = find(&record.attributes, RANDOMNESS);
+    let recorded = recorded.and_then(|digits| u64::from_str_radix(&digits, 16).ok());
+    let trace_id = <[u8; 16]>::try_from(&*record.trace_id).ok();
+    let randomness = recorded
+        .or_else(|| trace_id.filter(is_valid).map(|id| trace_randomness(&id)))
+        .unwrap_or_else(|| {
+            let drawn = rand::random_range(0..RANGE);
+            set(record, RANDOMNESS, format!("{drawn:014x}"));
+            drawn
+        });
+    let sampled = randomness >= rejection_threshold(percentage);
+    if sampled {
+        set(record, THRESHOLD, threshold_digits(percentage));
+    }
+    sampled
+}
+
+pub fn is_valid(trace_id: &[u8; 16]) -> bool {
+    *trace_id != [0; 16]
+}
+
+fn set(record: &mut LogRecord, key: &str, value: String) {
+    record.attributes.retain(|attribute| attribute.key != key);
+    record.attributes.push(KeyValue {
+        key: key.into(),
+        value: Some(AnyValue {
+            value: Some(any_value::Value::StringValue(value)),
+        }),
+        ..Default::default()
+    });
 }
 
 pub fn now() -> u64 {
@@ -197,6 +395,7 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opentelemetry_proto::tonic::logs::v1::ScopeLogs;
     use opentelemetry_proto::tonic::trace::v1::{ScopeSpans, Status};
 
     fn trace(name: &str, code: i32) -> Vec<ResourceSpans> {
@@ -222,30 +421,68 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
-    const ID: [u8; 16] = [7; 16];
+    fn record(severity_text: &str, body: &str) -> LogRecord {
+        LogRecord {
+            severity_text: severity_text.into(),
+            body: Some(AnyValue {
+                value: Some(any_value::Value::StringValue(body.into())),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn logs(record: LogRecord) -> [ResourceLogs; 1] {
+        [ResourceLogs {
+            scope_logs: vec![ScopeLogs {
+                log_records: vec![record],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]
+    }
 
     #[test]
     fn the_highest_matching_keep_wins_and_the_baseline_is_the_fallback() {
-        let set = set(r#"{"baseline": 0, "policies": {
+        let set = set(r#"{"policies": {
             "health": {"owner": "a", "match": {"span_name": "health"}, "keep": 0},
             "errors": {"owner": "a", "match": {"error": true}, "keep": 100}}}"#);
-        assert_eq!(
-            set.decide(&ID, &trace("health", 2), 0).policy,
-            Some("errors")
-        );
-        assert_eq!(
-            set.decide(&ID, &trace("health", 1), 0).policy,
-            Some("health")
-        );
-        assert_eq!(set.decide(&ID, &trace("other", 1), 0).policy, None);
+        let policy = |name, code| set.trace_share(&trace(name, code), [].iter(), 0).policy;
+        assert_eq!(policy("health", 2), Some("errors"));
+        assert_eq!(policy("health", 1), Some("health"));
+        assert_eq!(policy("other", 1), None);
     }
 
     #[test]
     fn an_expired_policy_stops_matching() {
-        let set = set(r#"{"baseline": 0, "policies": {
+        let set = set(r#"{"baseline": {"traces": 0}, "policies": {
             "x": {"owner": "a", "match": {"span_name": "x"}, "keep": 100, "expires_at": 10}}}"#);
-        assert!(set.decide(&ID, &trace("x", 0), 9).keep);
-        assert!(!set.decide(&ID, &trace("x", 0), 10).keep);
+        let share = |now| set.trace_share(&trace("x", 0), [].iter(), now).percentage;
+        assert_eq!((share(9), share(10)), (100.0, 0.0));
+    }
+
+    #[test]
+    fn a_log_policy_decides_single_records() {
+        let set = set(r#"{"baseline": {"logs": 10}, "policies": {
+            "noise": {"owner": "a", "decides": "logs", "match": {"body_contains": "tick"}, "keep": 0},
+            "warnings": {"owner": "a", "decides": "logs", "match": {"min_severity": "warn"}, "keep": 100}}}"#);
+        let policy = |severity, body| set.log_share(None, &record(severity, body), 0).policy;
+        assert_eq!(policy("INFO", "a tick"), Some("noise"));
+        assert_eq!(policy("ERROR", "a tick"), Some("warnings"));
+        assert_eq!(policy("info", "other"), None);
+        assert_eq!(set.trace_share(&trace("x", 0), [].iter(), 0).policy, None);
+    }
+
+    #[test]
+    fn a_trace_policy_can_match_a_log_record() {
+        let set = set(r#"{"policies": {
+            "x": {"owner": "a", "match": {"span_name": "x", "min_severity": "error"}, "keep": 100}}}"#);
+        let policy = |name, severity| {
+            let logs = logs(record(severity, ""));
+            set.trace_share(&trace(name, 0), logs.iter(), 0).policy
+        };
+        assert_eq!(policy("x", "error"), Some("x"));
+        assert_eq!(policy("x", "info"), None);
+        assert_eq!(policy("y", "error"), None);
     }
 
     #[test]
@@ -256,9 +493,25 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_that_matches_everything_is_refused() {
-        let set =
-            set(r#"{"baseline": 1, "policies": {"x": {"owner": "a", "match": {}, "keep": 1}}}"#);
-        assert!(set.validate().is_err());
+    fn a_record_without_a_trace_gets_the_same_answer_each_time() {
+        let mut kept = 0;
+        for _ in 0..2_000 {
+            let mut record = record("info", "");
+            let first = sample_record(&mut record, 25.0);
+            assert_eq!(sample_record(&mut record, 25.0), first);
+            kept += u32::from(first);
+            assert_eq!(find(&record.attributes, THRESHOLD).is_some(), first);
+            assert!(!first || sample_record(&mut record, 50.0));
+        }
+        assert!((350..650).contains(&kept), "{kept} of 2000 at 25%");
+    }
+
+    #[test]
+    fn policies_that_make_no_sense_are_refused() {
+        let everything = r#"{"policies": {"x": {"owner": "a", "match": {}, "keep": 1}}}"#;
+        assert!(set(everything).validate().is_err());
+        let spans = r#"{"policies": {
+            "x": {"owner": "a", "decides": "logs", "match": {"error": true}, "keep": 1}}}"#;
+        assert!(set(spans).validate().is_err());
     }
 }

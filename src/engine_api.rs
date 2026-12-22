@@ -10,8 +10,8 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
-use crate::engine::{Engine, Preview, Version};
-use crate::policy::PolicySet;
+use crate::engine::{Engine, Preview, Recovered, Version};
+use crate::policy::{Baseline, PolicySet};
 
 struct App {
     engine: Arc<Engine>,
@@ -25,7 +25,7 @@ type Reply<T> = Result<Json<T>, (StatusCode, String)>;
 
 /// The version saved in `file`, or version 0 with only a baseline. An engine starts from
 /// its own copy, so that it does not depend on the policy service being up.
-pub fn load(file: &Path, baseline: f64) -> Version {
+pub fn load(file: &Path, baseline: Baseline) -> Version {
     let saved = std::fs::read(file).ok().and_then(|bytes| {
         serde_json::from_slice(&bytes)
             .inspect_err(|error| tracing::warn!(%error, "Ignored the saved policies"))
@@ -33,7 +33,10 @@ pub fn load(file: &Path, baseline: f64) -> Version {
     });
     saved.unwrap_or(Version {
         version: 0,
-        set: PolicySet::keep_only(baseline),
+        set: PolicySet {
+            baseline,
+            ..PolicySet::default()
+        },
     })
 }
 
@@ -89,6 +92,6 @@ async fn preview(State(app): Shared, Json(set): Json<PolicySet>) -> Reply<Previe
     preview.await.map(Json).map_err(internal)
 }
 
-async fn look_back(State(app): Shared) -> Json<Value> {
-    Json(json!({ "recovered": app.engine.clone().look_back().await }))
+async fn look_back(State(app): Shared) -> Json<Recovered> {
+    Json(app.engine.clone().look_back().await)
 }

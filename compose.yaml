@@ -1,7 +1,7 @@
-name: rheostat
+name: hitari
 
 x-app: &app
-  image: rheostat
+  image: hitari
   build: .
 
 services:
@@ -11,7 +11,7 @@ services:
 
   engine:
     <<: *app
-    command: rheostat-engine
+    command: hitari-engine
     environment:
       FORWARD_TO: http://backend:4317
     deploy:
@@ -19,7 +19,7 @@ services:
 
   policies:
     <<: *app
-    command: rheostat-policy-service
+    command: hitari-policy-service
     environment:
       ENGINES: engine:8080
     ports: ["8090:8090"]

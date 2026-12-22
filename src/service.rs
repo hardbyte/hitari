@@ -27,7 +27,8 @@ pub struct Config {
     /// How long a change stays on the canary. It should be longer than the engines'
     /// decision wait.
     pub canary: Duration,
-    /// The largest share of traces, from 0 to 1, that a change may keep without `force`.
+    /// The largest share, from 0 to 1, that a change may keep without `force`. It holds for
+    /// traces and for log records apart, and gives way to a baseline that is higher.
     pub max_share: f64,
     pub file: PathBuf,
 }
@@ -99,6 +100,8 @@ pub struct Status {
 struct Counters {
     traces_kept: u64,
     traces_dropped: u64,
+    logs_kept: u64,
+    logs_dropped: u64,
     #[serde(flatten)]
     others: std::collections::BTreeMap<String, u64>,
 }
@@ -217,6 +220,8 @@ impl Service {
                 .await
                 .map_err(|error| Error::Refused(format!("no preview from {engine}: {error}")))?;
             total.examined += preview.examined;
+            total.examined_logs += preview.examined_logs;
+            total.would_keep_logs += preview.would_keep_logs;
             total.would_keep += preview.would_keep;
             total.would_keep_spans += preview.would_keep_spans;
             total.reaches_back_seconds =
@@ -248,13 +253,23 @@ impl Service {
             Err(_) if options.force => Preview::default(),
             preview => preview?,
         };
-        let share = preview.would_keep as f64 / preview.examined.max(1) as f64;
-        if share > self.config.max_share && !options.force {
-            return Err(Error::Refused(format!(
-                "would keep {} of recently dropped traces, over the limit of {}",
-                percent(share),
-                percent(self.config.max_share),
-            )));
+        let shares = [
+            ("traces", preview.would_keep, preview.examined),
+            (
+                "log records",
+                preview.would_keep_logs,
+                preview.examined_logs,
+            ),
+        ];
+        for (what, kept, examined) in shares {
+            let share = kept as f64 / examined.max(1) as f64;
+            if share > self.config.max_share && !options.force {
+                return Err(Error::Refused(format!(
+                    "would keep {} of recently dropped {what}, over the limit of {}",
+                    percent(share),
+                    percent(self.config.max_share),
+                )));
+            }
         }
 
         // The preview ran without the lock, so another change may have come first.
@@ -421,12 +436,13 @@ impl Service {
             Some(canary) => {
                 let status = statuses.iter().find(|(engine, _)| *engine == canary.engine);
                 let status = status.map(|(_, status)| status);
-                let max_share = if rollout.options.force {
-                    1.0
-                } else {
-                    self.config.max_share
+                let baseline = state.saved.stable_entry().version.set.baseline;
+                let limit = |baseline: f64| match rollout.options.force {
+                    true => 1.0,
+                    false => self.config.max_share.max(baseline / 100.0),
                 };
-                match canary.trouble(status, rollout.version, max_share) {
+                let limits = [limit(baseline.traces), limit(baseline.logs)];
+                match canary.trouble(status, rollout.version, limits) {
                     Some(reason) => Some(Err(reason)),
                     None if canary.since.elapsed() >= self.config.canary => Some(Ok(())),
                     None => None,
@@ -493,7 +509,7 @@ impl Service {
 }
 
 impl Canary {
-    fn trouble(&self, status: Option<&Status>, version: u64, max_share: f64) -> Option<String> {
+    fn trouble(&self, status: Option<&Status>, version: u64, limits: [f64; 2]) -> Option<String> {
         let Some(status) = status else {
             return Some("the canary stopped answering".into());
         };
@@ -502,18 +518,30 @@ impl Canary {
         }
         let failures = |status: &Status| status.counters.others.get("forward_failures").copied();
         if failures(status) > failures(&self.before) {
-            return Some("the canary could not forward traces".into());
+            return Some("the canary could not forward what it kept".into());
         }
-        let kept = status.counters.traces_kept - self.before.counters.traces_kept;
-        let dropped = status.counters.traces_dropped - self.before.counters.traces_dropped;
-        let share = kept as f64 / (kept + dropped).max(1) as f64;
-        // A handful of traces says nothing about the share.
-        (kept + dropped >= 100 && share > max_share).then(|| {
-            format!(
-                "the canary kept {} of traces, over the limit of {}",
-                percent(share),
-                percent(max_share)
-            )
+        let (before, after) = (&self.before.counters, &status.counters);
+        let traces = (
+            "traces",
+            after.traces_kept - before.traces_kept,
+            after.traces_dropped - before.traces_dropped,
+        );
+        let logs = (
+            "log records",
+            after.logs_kept - before.logs_kept,
+            after.logs_dropped - before.logs_dropped,
+        );
+        let mut both = [traces, logs].into_iter().zip(limits);
+        both.find_map(|((what, kept, dropped), limit)| {
+            let share = kept as f64 / (kept + dropped).max(1) as f64;
+            // A handful says nothing about the share.
+            (kept + dropped >= 100 && share > limit).then(|| {
+                format!(
+                    "the canary kept {} of {what}, over the limit of {}",
+                    percent(share),
+                    percent(limit)
+                )
+            })
         })
     }
 }

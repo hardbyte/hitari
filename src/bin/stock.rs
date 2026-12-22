@@ -6,11 +6,11 @@ use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Router, middleware};
-use rheostat::demo;
+use hitari::demo;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    demo::trace("stock")?;
+    demo::telemetry("stock")?;
     let app = Router::new()
         .route("/stock/{item}", get(stock))
         .layer(middleware::from_fn(demo::server_span));
@@ -22,7 +22,10 @@ async fn main() -> anyhow::Result<()> {
 async fn stock(Path(item): Path<u64>) -> Result<String, StatusCode> {
     query(item).await;
     match rand::random_range(0..100) {
-        0 => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        0 => {
+            tracing::error!(item, "Lost the connection to the database");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
         _ => Ok(format!("{item} is in stock\n")),
     }
 }

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Compares the engines under the same load: ./compare.sh <small|arrow> <traces per second>
-# Each trace has 10 spans. Halfway through, a policy is added that reaches back.
+# Each trace has 10 spans and 3 log records, of which LOGS percent are kept, 100 by
+# default. Halfway through, a policy is added that reaches back.
 set -euo pipefail
 cd "$(dirname "$0")"
 work=$(mktemp -d)
@@ -10,12 +11,12 @@ if [ "$1" = arrow ]; then
   sed 's/backend:4317/127.0.0.1:4319/' config/arrow-engine.yaml > "$work/config.yaml"
   target/release/arrow-engine "$work/config.yaml" > "$work/log" 2>&1 &
 else
-  target/release/rheostat-engine > "$work/log" 2>&1 &
+  target/release/hitari-engine > "$work/log" 2>&1 &
 fi
 engine=$!
 version() {
   curl -sf --retry 5 --retry-connrefused -X PUT localhost:8080/version -o /dev/null \
-    -H 'content-type: application/json' -d "{\"version\":$1,\"set\":{\"baseline\":5,\"policies\":{$2}}}"
+    -H 'content-type: application/json' -d "{\"version\":$1,\"set\":{\"baseline\":{\"traces\":5,\"logs\":${LOGS:-100}},\"policies\":{$2}}}"
 }
 errors='"errors":{"owner":"compare","match":{"error":true},"keep":100}'
 customer='"customer":{"owner":"compare","match":{"attributes":{"customer.id":"42"}},"keep":100}'

@@ -4,7 +4,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Router, middleware};
-use rheostat::{demo, setting};
+use hitari::{demo, setting};
 use tracing::Instrument;
 
 struct Shop {
@@ -14,7 +14,7 @@ struct Shop {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    demo::trace("shop")?;
+    demo::telemetry("shop")?;
     let shop = Shop {
         client: reqwest::Client::new(),
         stock: setting("STOCK_URL", "http://localhost:3001".to_owned())?,
@@ -40,9 +40,12 @@ async fn order(
         };
         let reply = request.instrument(span).await;
         let reply = reply.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        tracing::debug!(item, status = reply.status().as_u16(), "Asked for stock");
         if !reply.status().is_success() {
+            tracing::error!(order = id, item, "No answer about the stock");
             return Err(StatusCode::BAD_GATEWAY);
         }
     }
+    tracing::info!(order = id, "The order is ready");
     Ok(format!("order {id} is ready\n"))
 }
