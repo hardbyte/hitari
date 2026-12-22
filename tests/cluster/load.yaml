@@ -1,0 +1,114 @@
+# A shop's traces and logs, a collector in front of the engines, and a backend that counts
+# what it gets.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: load
+  labels:
+    app: load
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: load
+      image: hitari:test
+      command: [load]
+      env:
+        - name: TARGETS
+          value: http://alloy:4317
+        - name: TRACES_PER_SECOND
+          value: "100"
+        - name: SECONDS
+          value: "36000"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+spec:
+  selector:
+    app: load
+  ports:
+    - port: 4317
+      targetPort: 4319
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: alloy
+  labels:
+    app: alloy
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: alloy
+      image: grafana/alloy:v1.23.0
+      args: [run, --disable-reporting, /etc/alloy/config.alloy]
+      volumeMounts:
+        - name: config
+          mountPath: /etc/alloy
+  volumes:
+    - name: config
+      configMap:
+        name: alloy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alloy
+spec:
+  selector:
+    app: alloy
+  ports:
+    - port: 4317
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: requesters
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hitari-requester
+subjects:
+  - kind: User
+    name: ana
+    apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: approvers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hitari-approver
+subjects:
+  - kind: User
+    name: ana
+    apiGroup: rbac.authorization.k8s.io
+  - kind: User
+    name: ben
+    apiGroup: rbac.authorization.k8s.io
+---
+# Dan may write the resources, but may neither use nor approve anything.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: writer
+rules:
+  - apiGroups: [hitari.dev]
+    resources: [temporarychanges, temporarychanges/status]
+    verbs: [get, create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: writers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: writer
+subjects:
+  - kind: User
+    name: dan
+    apiGroup: rbac.authorization.k8s.io

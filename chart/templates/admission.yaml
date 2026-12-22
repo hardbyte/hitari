@@ -1,0 +1,102 @@
+{{- if .Values.admission }}
+# Two verbs on a ChangeAllowance say who may do what with it: `use` to ask for changes, and
+# `approve` to decide on them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-request
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [hitari.dev]
+        apiVersions: ["*"]
+        resources: [temporarychanges]
+        operations: [CREATE]
+  validations:
+    - expression: object.spec.requestedBy == request.userInfo.username
+      messageExpression: "'requestedBy must be ' + request.userInfo.username"
+      reason: Forbidden
+    - expression: >-
+        authorizer.group('hitari.dev').resource('changeallowances')
+        .namespace(request.namespace).name(object.spec.allowanceRef.name)
+        .check('use').allowed()
+      messageExpression: >-
+        request.userInfo.username + ' may not use the ChangeAllowance '
+        + object.spec.allowanceRef.name
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-request
+spec:
+  policyName: {{ .Release.Name }}-request
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-status
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [hitari.dev]
+        apiVersions: ["*"]
+        resources: [temporarychanges/status]
+        operations: [UPDATE]
+  variables:
+    - name: old
+      expression: "has(oldObject.status) ? oldObject.status : dyn({})"
+    - name: new
+      expression: "has(object.status) ? object.status : dyn({})"
+    - name: decides
+      expression: >-
+        has(variables.new.decision) != has(variables.old.decision)
+        || has(variables.new.decision) && variables.new.decision != variables.old.decision
+    - name: manages
+      expression: >-
+        authorizer.group('hitari.dev').resource('temporarychanges')
+        .namespace(request.namespace).name(request.name).check('manage').allowed()
+  validations:
+    - expression: "!variables.decides || has(variables.new.decision)"
+      message: a decision can't be taken back
+      reason: Forbidden
+    - expression: >-
+        !variables.decides || has(variables.old.phase) && variables.old.phase == 'PendingApproval'
+      message: there is nothing to decide
+    - expression: >-
+        !variables.decides || !has(variables.new.decision)
+        || variables.new.decision.by == request.userInfo.username
+      messageExpression: "'decision.by must be ' + request.userInfo.username"
+      reason: Forbidden
+    - expression: "!variables.decides || object.spec.requestedBy != request.userInfo.username"
+      message: someone else than who asked must decide
+      reason: Forbidden
+    - expression: >-
+        !variables.decides
+        || authorizer.group('hitari.dev').resource('changeallowances')
+        .namespace(request.namespace).name(object.spec.allowanceRef.name)
+        .check('approve').allowed()
+      messageExpression: >-
+        request.userInfo.username + ' may not approve changes of '
+        + object.spec.allowanceRef.name
+      reason: Forbidden
+    - expression: >-
+        variables.manages
+        || ['phase', 'message', 'preview', 'decideBy', 'expiresAt', 'endedAt', 'version',
+        'recovered', 'matched'].all(key,
+        (key in variables.new) == (key in variables.old)
+        && (!(key in variables.new) || variables.new[key] == variables.old[key]))
+      message: only the operator writes this part of the status
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-status
+spec:
+  policyName: {{ .Release.Name }}-status
+  validationActions: [Deny]
+{{- end }}

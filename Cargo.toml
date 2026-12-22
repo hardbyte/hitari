@@ -2,6 +2,7 @@
 # The OTel Arrow crates turn on features of shared dependencies that break the other
 # binaries, such as a reqwest without a TLS provider, so they are built apart.
 exclude = ["arrow-engine"]
+members = ["operator"]
 
 [package]
 name = "hitari"

@@ -36,6 +36,7 @@ async fn main() -> anyhow::Result<()> {
         max_share: setting("MAX_SHARE", 0.5)?,
         file: Some(setting("POLICY_FILE", "policies.json".to_owned())?.into()),
         token: std::env::var("API_TOKEN").ok(),
+        last: 0,
     };
     let first = Version {
         version: 1,

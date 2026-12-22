@@ -34,6 +34,9 @@ pub struct Config {
     pub file: Option<PathBuf>,
     /// What the engines ask for as `API_TOKEN`.
     pub token: Option<String>,
+    /// New versions get a higher number than this, for an owner that saves them itself. An
+    /// engine could otherwise have another version with the same number.
+    pub last: u64,
 }
 
 /// The versions kept to go back to.
@@ -126,7 +129,7 @@ pub enum Error {
     Internal(String),
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Changed {
     pub version: u64,
     pub outcome: Outcome,
@@ -222,6 +225,14 @@ impl Service {
         self.state.lock().await.saved.stable_entry().version.clone()
     }
 
+    /// The highest version number given out.
+    pub async fn last(&self) -> u64 {
+        let state = self.state.lock().await;
+        let last = state.saved.entries.last();
+        last.map_or(0, |last| last.version.version)
+            .max(self.config.last)
+    }
+
     /// Whether a change can start.
     pub async fn is_idle(&self) -> bool {
         self.state.lock().await.rollout.is_none()
@@ -248,7 +259,9 @@ impl Service {
             let preview: Preview = self
                 .send(self.client.post(url(engine, "preview")).json(set))
                 .await
-                .map_err(|error| Error::Unavailable(format!("no preview from {engine}: {error}")))?;
+                .map_err(|error| {
+                    Error::Unavailable(format!("no preview from {engine}: {error}"))
+                })?;
             total.examined += preview.examined;
             total.examined_logs += preview.examined_logs;
             total.would_keep_logs += preview.would_keep_logs;
@@ -348,7 +361,8 @@ impl Service {
         if let Some(rollout) = &state.rollout {
             saved.finish(rollout.version, Outcome::Superseded, None);
         }
-        let version = saved.entries.last().map_or(0, |last| last.version.version) + 1;
+        let last = saved.entries.last().map_or(0, |last| last.version.version);
+        let version = last.max(self.config.last) + 1;
         let outcome = if options.now {
             Outcome::Applied
         } else {

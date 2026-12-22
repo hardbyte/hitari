@@ -1,0 +1,23 @@
+apiVersion: hitari.dev/v1alpha1
+kind: Pipeline
+metadata:
+  name: main
+spec:
+  engine: Small
+  replicas: 2
+  forwardTo: http://backend:4317
+  baseline:
+    traces: 5
+    logs: 100
+---
+apiVersion: hitari.dev/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: errors
+spec:
+  pipelineRef:
+    name: main
+  match:
+    error: true
+  keep: 100
+  reason: every trace with a failed span

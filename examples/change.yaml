@@ -1,0 +1,16 @@
+apiVersion: hitari.dev/v1alpha1
+kind: TemporaryChange
+metadata:
+  generateName: customer-42-
+spec:
+  allowanceRef:
+    name: look-closer
+  requestedBy: ana
+  reason: customer 42 says that the shop is slow
+  match:
+    service: shop
+    attributes:
+      customer.id: "42"
+  keep: 100
+  duration: 20m
+  lookBack: true

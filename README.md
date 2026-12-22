@@ -14,7 +14,8 @@ change through an API, in seconds, without a deploy or a new collector config.
 - **Trial and rollback.** A change runs on one engine first, and is undone if that engine
   gets into trouble.
 
-This is an early preview. The API has no access control yet, so don't expose it.
+It runs on Kubernetes with an operator, or anywhere with a policy service. This is an early
+preview.
 
 ## Try it
 
@@ -46,10 +47,69 @@ The reply says what the policy would have kept. `curl localhost:8090/policies` s
 change on one engine, and after 10 seconds on both. In Grafana, look for
 `{span.customer.id="42"}` in Tempo. The debug logs of those traces are in Loki.
 
+## On Kubernetes
+
+    helm install hitari chart -n hitari-system --create-namespace
+
+No images are published yet. Build them from the `Dockerfile`, and set `images` in
+`chart/values.yaml`. There are four resources:
+
+| Resource | Says |
+| --- | --- |
+| `Pipeline` | which engines run, where they send what they keep, and the baseline |
+| `TelemetryPolicy` | a lasting policy |
+| `ChangeAllowance` | what temporary changes may do: services, percentages, duration, and whether someone must approve |
+| `TemporaryChange` | a change with an end, within an allowance |
+
+`kubectl explain pipeline.spec` describes the fields, and `examples/` has one of each. The
+operator makes a Service `<pipeline>-engines` for the collector in front, which must route
+by trace as `config/alloy.alloy` does.
+
+    kubectl apply -f examples/pipeline.yaml -f examples/allowances.yaml
+    kubectl create -f examples/change.yaml
+    kubectl get temporarychanges --watch
+
+A temporary change goes through these phases:
+
+    Pending → PendingApproval → Trial → Active → Ended
+                    ↓             ↓
+                  Denied        Failed
+
+It gets its end before it reaches an engine, and engines hold to it even when the operator
+is down. A change can't be edited, and deleting it ends it early. To approve one:
+
+    kubectl patch temporarychange NAME --subresource=status --type=merge \
+      -p '{"status": {"decision": {"approved": true, "by": "YOUR USER NAME"}}}'
+
+Who may do what follows from verbs on the `ChangeAllowance`: `use` to ask for changes and
+`approve` to decide on them. Admission policies check them, that `requestedBy` and `by`
+are true, and that nobody approves their own request.
+
+A lasting policy that is edited goes through a trial too. If it fails, its last good
+version stays, its `Applied` condition says why, and it is tried again after 10 minutes.
+
+## Without Kubernetes
+
+The policy service in the demo has an HTTP API instead of resources. It has no access
+control, except for one `API_TOKEN` that it shares with the engines, so don't expose it.
+
+| Request | Does |
+| --- | --- |
+| `GET /policies` | Shows the policies and the version on each engine |
+| `PUT /policies/{id}` | Adds or replaces a policy |
+| `DELETE /policies/{id}` | Removes a policy |
+| `PUT /baseline/{traces or logs}/{percentage}` | Sets the share kept of what no policy matches |
+| `POST /preview` | Shows what a whole policy set would keep, without applying it |
+| `GET /versions` | Lists every change and how it ended |
+| `POST /versions/{version}/restore` | Goes back at once, on every engine |
+
+Changes take `?lookBack=true` to recover what was dropped, `?now=true` to skip the trial,
+and `?force=true` to skip the limits on how much is kept.
+
 ## Policies
 
-A policy has an `owner`, a `reason`, a `match`, the percentage to `keep`, and optionally
-`expiresAt` in Unix seconds. It `decides` whole `traces`, which is the default, or single
+A policy has a `match`, the percentage to `keep`, and a `reason`. In the HTTP API it also
+has an `owner`, and optionally `expiresAt` in Unix seconds. It `decides` whole `traces`, which is the default, or single
 records in `logs`. All conditions in `match` must hold:
 
 | Condition | Holds when |
@@ -74,26 +134,11 @@ trace has all its logs.
 The percentage is recorded on what is kept, so that counts can be corrected: as `ot=th:` in
 the trace state of spans, and as `sampling.threshold` on log records.
 
-## API
-
-| Request | Does |
-| --- | --- |
-| `GET /policies` | Shows the policies and the version on each engine |
-| `PUT /policies/{id}` | Adds or replaces a policy |
-| `DELETE /policies/{id}` | Removes a policy |
-| `PUT /baseline/{traces or logs}/{percentage}` | Sets the share kept of what no policy matches |
-| `POST /preview` | Shows what a whole policy set would keep, without applying it |
-| `GET /versions` | Lists every change and how it ended |
-| `POST /versions/{version}/restore` | Goes back at once, on every engine |
-
-Changes take `?lookBack=true` to recover what was dropped, `?now=true` to skip the trial,
-and `?force=true` to skip the limits on how much is kept.
-
 ## How it works
 
     services → Alloy, by trace ID → engines → backend
                                        ↕
-                                 policy service
+                           operator or policy service
 
 `src/policy.rs` decides, and `src/engine.rs` holds traces and logs, applies the policies and
 remembers what it drops. Two engines are built on them:
@@ -104,7 +149,8 @@ remembers what it drops. Two engines are built on them:
   experimental, as is that collector. To use it:
   `docker compose -f compose.yaml -f compose.arrow.yaml up --build`
 
-`src/service.rs` is the policy service. It compares each engine's version with the one it
+`src/service.rs` rolls changes out, for the operator in `operator/` and for the policy
+service. It compares each engine's version with the one it
 should have, once a second, so an engine that restarts or joins catches up by itself.
 
 ## Limits
@@ -117,12 +163,17 @@ should have, once a second, so an engine that restarts or joins catches up by it
   [by itself](https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/53563),
   so `config/alloy.alloy` routes by an attribute. When engines are added or removed, some
   traces in flight are split between two.
+- The operator rolls out one change at a time, so ten edits take ten trials.
 
 ## Development
 
-    cargo test
+    cargo test --workspace
     cargo build --release --manifest-path arrow-engine/Cargo.toml
     ENGINE=arrow ARROW_ENGINE=arrow-engine/target/release/arrow-engine cargo test --test control
+
+`tests/cluster.sh` tests the operator on a kind cluster that has the images `hitari:test`
+and `hitari-arrow:test`. After a change to `operator/src/crd.rs`, run
+`cargo run -p hitari-operator --bin crdgen > chart/crds/hitari.yaml`.
 
 `./compare.sh small 5000` and `./compare.sh arrow 5000` put each engine under the same
 load. Build both first, with `--target-dir target` for the OTel Arrow one.
