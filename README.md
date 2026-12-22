@@ -182,6 +182,8 @@ seconds, and works like this:
 - **It ends by itself.** Each boost comes with its end, so the service goes back on time even
   when no engine answers.
 - **It never sends less than usual.** A boost can only add.
+- **It shows whether it worked.** A boost's status counts the `instances` that took up its
+  level. When there are none, its message says so, such as for a service without the library.
 - **It has a limit.** A filter lets through at most 1,000 events and spans a second beyond the
   usual, and says how many it skipped.
 - **The console stays as it is,** unless its layer uses the filter too.
@@ -217,8 +219,7 @@ on a real cluster and counts what arrives.
 
 ## Limits
 
-- Only Rust services can be raised so far. Nothing says yet that a boost asked for a level of a
-  service that doesn't use the library. `match` limits what is kept, not what the service does.
+- Only Rust services can be raised so far. `match` limits what is kept, not what the service does.
 - An engine holds what is undecided in memory only.
 - Log records wait for their trace, for up to 30 seconds, unless they are kept anyway.
 - Reaching back covers what fits in a quarter of an engine's memory.

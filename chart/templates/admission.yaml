@@ -86,7 +86,7 @@ spec:
     - expression: >-
         variables.manages
         || ['phase', 'message', 'preview', 'decideBy', 'expiresAt', 'endedAt', 'version',
-        'recovered', 'matched'].all(key,
+        'recovered', 'matched', 'instances'].all(key,
         (key in variables.new) == (key in variables.old)
         && (!(key in variables.new) || variables.new[key] == variables.old[key]))
       message: only the operator writes this part of the status

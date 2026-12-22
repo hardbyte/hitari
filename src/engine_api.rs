@@ -1,8 +1,9 @@
 //! The HTTP API through which the policy service drives an engine.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Query, Request, State};
 use axum::http::StatusCode;
@@ -33,7 +34,22 @@ struct App {
     before_trial: Mutex<Option<Version>>,
     /// Tells the policy service that an engine restarted.
     started: u64,
+    raised: Mutex<HashMap<(String, String), Raised>>,
 }
+
+/// The last time that an instance of a service was told to raise its level.
+struct Raised {
+    at: Instant,
+    /// The policies that said so.
+    version: u64,
+}
+
+/// Services ask every 5 seconds. One that was not heard of for longer than this stopped, or
+/// asks another engine now.
+const HEARD_OF_FOR: Duration = Duration::from_secs(16);
+/// Anyone can ask, under any name.
+const MOST_INSTANCES: usize = 10_000;
+const LONGEST_INSTANCE: usize = 64;
 
 type Shared = State<Arc<App>>;
 type Reply<T> = Result<Json<T>, (StatusCode, String)>;
@@ -70,6 +86,7 @@ pub fn router(engine: Arc<Engine>, file: PathBuf) -> Router {
         file,
         before_trial: Mutex::default(),
         started: started.map_or(0, |elapsed| elapsed.as_millis() as u64),
+        raised: Mutex::default(),
     };
     let app = Arc::new(app);
     // Services ask this, and have no token. It says nothing about who asked, or why.
@@ -104,12 +121,22 @@ fn internal(error: impl ToString) -> (StatusCode, String) {
 }
 
 fn describe(app: &App) -> Json<Value> {
+    let mut raised: HashMap<String, HashMap<String, u64>> = HashMap::new();
+    {
+        let mut all = app.raised.lock().unwrap();
+        all.retain(|_, last| last.at.elapsed() < HEARD_OF_FOR);
+        for ((service, instance), last) in &*all {
+            let instances = raised.entry(service.clone()).or_default();
+            instances.insert(instance.clone(), last.version);
+        }
+    }
     Json(json!({
         "started": app.started,
         "version": app.engine.current.load().version,
         "onTrial": app.before_trial.lock().unwrap().is_some(),
         "counters": app.engine.counters,
         "decidedBy": *app.engine.hits.lock().unwrap(),
+        "raised": raised,
     }))
 }
 
@@ -120,15 +147,32 @@ async fn status(State(app): Shared) -> Json<Value> {
 #[derive(Deserialize)]
 struct Asking {
     service: String,
+    /// Any text that no other instance of the service sends.
+    #[serde(default)]
+    instance: String,
 }
 
 /// What boosts ask of a service itself. A trial doesn't show here, because the service would
 /// get another answer from each engine.
-async fn levels(State(app): Shared, Query(Asking { service }): Query<Asking>) -> Json<Value> {
+async fn levels(State(app): Shared, Query(asking): Query<Asking>) -> Json<Value> {
     let before_trial = app.before_trial.lock().unwrap();
     let current = app.engine.current.load();
     let version = before_trial.as_ref().unwrap_or(&current);
-    Json(json!(version.set.raises(&service, now())))
+    let Asking { service, instance } = asking;
+    let raises = version.set.raises(&service, now());
+    // Only services that a boost names are remembered, so callers can't add others.
+    if !raises.is_empty() && instance.len() <= LONGEST_INSTANCE {
+        let mut raised = app.raised.lock().unwrap();
+        let key = (service, instance);
+        if raised.len() < MOST_INSTANCES || raised.contains_key(&key) {
+            let last = Raised {
+                at: Instant::now(),
+                version: version.version,
+            };
+            raised.insert(key, last);
+        }
+    }
+    Json(json!(raises))
 }
 
 /// Replies with the status right after the change, for a canary to be measured from.

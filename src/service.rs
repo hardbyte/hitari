@@ -4,6 +4,7 @@
 //! sends them what they should run, and saves the versions. Traces are spread over the
 //! engines by trace ID, so each one sees a fair sample of all traffic.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,6 +45,10 @@ const ORDER_TIMEOUT: Duration = Duration::from_secs(3);
 /// The most time that a tick counts for in a trial.
 const MOST_BETWEEN_TICKS: Duration = Duration::from_secs(3);
 
+/// The instances of each service that were told to raise their level a moment ago, with the
+/// version of the policies that said so.
+type Raised = HashMap<String, HashMap<String, u64>>;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
@@ -52,6 +57,8 @@ pub struct Status {
     on_trial: bool,
     counters: Counters,
     decided_by: Hits,
+    #[serde(default)]
+    raised: Raised,
     /// The largest shares of traces and of log records that a trial may keep. The control
     /// plane sets them.
     #[serde(skip)]
@@ -92,6 +99,8 @@ struct State {
     rollouts: Rollouts<SocketAddr, Status>,
     /// What each policy decided, over all engines that answered last.
     hits: Hits,
+    /// `None` until an engine answers.
+    raised: Option<Raised>,
     ticked: Option<Instant>,
 }
 
@@ -124,6 +133,7 @@ impl Service {
             state: Mutex::new(State {
                 rollouts: Rollouts::new(config.canary, config.last, saved),
                 hits: Hits::new(),
+                raised: None,
                 ticked: None,
             }),
             config,
@@ -200,6 +210,15 @@ impl Service {
     /// What each policy decided since it last changed, over all engines.
     pub async fn hits(&self) -> Hits {
         self.state.lock().await.hits.clone()
+    }
+
+    /// How many instances of a service were told lately to raise their level, by the policies of
+    /// `version` or later. `None` if no engine answered yet.
+    pub async fn raised(&self, service: &str, version: u64) -> Option<u32> {
+        let state = self.state.lock().await;
+        let instances = state.raised.as_ref()?.get(service);
+        let versions = instances.into_iter().flat_map(HashMap::values);
+        Some(versions.filter(|told| **told >= version).count() as u32)
     }
 
     pub async fn versions(&self) -> Vec<Entry> {
@@ -376,6 +395,17 @@ impl Service {
             state.hits.clear();
             for (policy, count) in reports.iter().flat_map(|(_, status)| &status.decided_by) {
                 *state.hits.entry(policy.clone()).or_default() += count;
+            }
+            if !reports.is_empty() {
+                let raised = state.raised.insert(Raised::new());
+                for (service, instances) in reports.iter().flat_map(|(_, status)| &status.raised) {
+                    let known = raised.entry(service.clone()).or_default();
+                    for (instance, version) in instances {
+                        // One that changed to another engine is known to both for a while.
+                        let latest = known.entry(instance.clone()).or_default();
+                        *latest = (*latest).max(*version);
+                    }
+                }
             }
             let passed = state
                 .ticked

@@ -27,6 +27,7 @@
 //! it does for any disabled level. While there is one, each filter lets through at most
 //! [`EXTRA_PER_SECOND`] events and spans more than usual.
 
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -170,6 +171,9 @@ impl Dial {
 }
 
 fn follow(shared: &Weak<Shared>, url: &str) {
+    // So that a boost can show how many instances of the service it reached. Each hasher of
+    // the standard library starts from random keys.
+    let instance = format!("{:016x}", RandomState::new().build_hasher().finish());
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(2)))
         // Engines are close by, and not behind a proxy that is meant for the internet.
@@ -180,7 +184,8 @@ fn follow(shared: &Weak<Shared>, url: &str) {
     let mut in_force: Vec<Raise> = Vec::new();
     let mut reached = true;
     while let Some(shared) = shared.upgrade() {
-        let reply = agent.get(url).query("service", &shared.service).call();
+        let ask = agent.get(url).query("service", &shared.service);
+        let reply = ask.query("instance", &instance).call();
         match reply.and_then(|mut reply| reply.body_mut().read_json()) {
             Ok(raises) => {
                 asked = raises;

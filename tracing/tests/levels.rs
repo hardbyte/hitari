@@ -127,7 +127,7 @@ fn a_boost_raises_the_level_and_ends_without_the_engines() {
     service.until(&[USUAL, ("debug", true), ("prices", true)]);
     let asked = engine.asked.lock().unwrap().clone();
     assert!(
-        asked.starts_with("GET /levels?service=the%20shop "),
+        asked.starts_with("GET /levels?service=the%20shop&instance="),
         "{asked}"
     );
     engine.down.store(true, SeqCst);

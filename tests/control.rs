@@ -234,7 +234,10 @@ async fn services_hear_about_a_level_once_its_trial_is_over() {
     let raised = async || {
         let mut answers = Vec::new();
         for engine in &lab.engines {
-            let url = format!("http://127.0.0.1:{}/levels?service=shop", engine.api);
+            let url = format!(
+                "http://127.0.0.1:{}/levels?service=shop&instance=a",
+                engine.api
+            );
             let reply = lab.client.get(url).send().await.unwrap();
             answers.push(reply.json::<Value>().await.unwrap());
         }
@@ -251,6 +254,17 @@ async fn services_hear_about_a_level_once_its_trial_is_over() {
     lab.until(|current| engines_on(current, 2) == 2).await;
     let one = json!([{"level": "debug", "targets": ["shop::prices"], "expiresAt": end}]);
     assert_eq!(raised().await, [one.clone(), one]);
+    let current = lab
+        .until(|current| {
+            let engines = current["engines"].as_object().unwrap();
+            engines
+                .values()
+                .all(|engine| !engine["raised"]["shop"].is_null())
+        })
+        .await;
+    for engine in current["engines"].as_object().unwrap().values() {
+        assert_eq!(engine["raised"], json!({"shop": {"a": 2}}));
+    }
     traffic.await.unwrap();
 }
 

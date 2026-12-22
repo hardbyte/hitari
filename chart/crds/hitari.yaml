@@ -858,6 +858,12 @@
                     "nullable": true,
                     "type": "string"
                   },
+                  "instances": {
+                    "description": "With `level`, the running instances of the service that were told to raise it.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
                   "matched": {
                     "description": "The traces or log records that it matched. An engine that restarts counts anew.",
                     "minimum": 0.0,

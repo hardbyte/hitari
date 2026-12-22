@@ -327,6 +327,9 @@ pub struct SamplingBoostStatus {
     /// The traces or log records that it matched. An engine that restarts counts anew.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched: Option<u64>,
+    /// With `level`, the running instances of the service that were told to raise it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instances: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, JsonSchema, Serialize, Deserialize)]

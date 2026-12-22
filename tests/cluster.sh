@@ -111,6 +111,7 @@ boost loud ana '{"allowanceRef": {"name": "look-closer"}, "decides": "logs",
     "match": {"service": "shop"}, "keep": 100, "level": "trace", "targets": ["shop"],
     "duration": "40s"}'
 eventually 40 '[1-9]*' extra
+eventually 15 '1' status loud instances
 eventually 60 'Ended: *' phase loud
 sleep 12 # The same, and the service goes back within 5 seconds.
 before=$(extra)

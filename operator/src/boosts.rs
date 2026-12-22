@@ -146,6 +146,15 @@ pub fn finish(
     status
 }
 
+/// The message of an active boost. `instances` counts those that took up its level.
+pub fn in_force(instances: Option<u32>, spec: &SamplingBoostSpec) -> String {
+    let mut message = "in force on every engine".to_owned();
+    if let (Some(0), Some(service)) = (instances, &spec.r#match.service) {
+        message += &format!(", but no instance of {service} asks for its level");
+    }
+    message
+}
+
 pub fn is_in_force(status: &SamplingBoostStatus, now: Timestamp) -> bool {
     matches!(status.phase, Phase::Trial | Phase::Active)
         && status.expires_at.as_ref().is_some_and(|at| now < at.0)
@@ -240,6 +249,14 @@ mod tests {
         let none = SamplingBoostStatus::default();
         let status = admit(&boost(json!({})), &none, &allowance(json!({})), 5, at(0));
         assert_eq!(status.phase, Phase::Denied);
+    }
+
+    #[test]
+    fn an_active_boost_tells_when_no_service_takes_up_its_level() {
+        let spec = boost(json!({ "level": "debug" }));
+        assert!(in_force(Some(0), &spec).contains("no instance of shop"));
+        assert_eq!(in_force(Some(2), &spec), "in force on every engine");
+        assert_eq!(in_force(None, &spec), "in force on every engine");
     }
 
     #[test]

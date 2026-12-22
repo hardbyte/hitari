@@ -408,6 +408,7 @@ impl Sync {
                 continue;
             }
 
+            let spec = &boost.spec;
             let mut next = old.clone();
             let applied = pass.stable.set.policies.contains_key(&id);
             let matched = hits.get(&id).copied().or(old.matched);
@@ -421,11 +422,15 @@ impl Sync {
             } else if applied {
                 pass.wanted.insert(id);
                 next.phase = Phase::Active;
-                next.message = "in force on every engine".into();
+                let version = old.version.unwrap_or(pass.stable.version);
                 if count {
                     next.matched = matched;
+                    if let (Some(_), Some(service)) = (spec.level, &spec.r#match.service) {
+                        let raised = self.service.raised(service, version).await;
+                        next.instances = raised.or(old.instances);
+                    }
                 }
-                let version = old.version.unwrap_or(pass.stable.version);
+                next.message = boosts::in_force(next.instances, spec);
                 let entry = self.service.version(version).await;
                 next.version = Some(version);
                 next.recovered = entry.and_then(|entry| entry.recovered).or(old.recovered);
