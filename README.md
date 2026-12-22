@@ -153,16 +153,42 @@ remembers what it drops. Two engines are built on them:
 service. It compares each engine's version with the one it
 should have, once a second, so an engine that restarts or joins catches up by itself.
 
+## When something fails
+
+Nothing below needs tuning. `MEMORY_MIB`, or `memoryMib` of a `Pipeline`, is the one setting for
+how long an outage of the backend can last. It is 1024 MiB for each engine by default.
+
+| What fails | What happens |
+| --- | --- |
+| The backend | Engines hold what they keep and try again. Once half their memory is full they refuse more, and the collectors hold it. |
+| An engine crashes | It loses what it had not decided on yet, about 5 seconds of its share of the traces. The collectors send the rest to the others, and it catches up when it is back. |
+| An engine hangs | The same, without the loss. Changes go on without it. |
+| The engine that tries a change | The trial starts again on another one. If that fails too, the change is undone. |
+| The operator or policy service | Policies stay in force and temporary changes end on time. A trial that nobody watches ends by itself. |
+| The Kubernetes API server | The same. The operator finishes a trial that is under way, but no new changes can be made. |
+| DNS | Engines go on. Changes wait. |
+| The ConfigMap or Secret is broken or deleted | The operator writes it again. |
+
+A collector sends a batch again if it isn't sure that it arrived, so some spans can arrive
+twice after a failure.
+
+These claims are tested. `tests/model.rs` goes through every order of failures during a
+rollout, up to three of them. `tests/engine.rs` checks with random input that an engine loses
+nothing, sends nothing twice and keeps traces whole. `tests/chaos.sh` breaks each part
+on a real cluster and counts what arrives.
+
 ## Limits
 
-- An engine holds what is undecided in memory. If it crashes, it loses the last 5 seconds.
+- An engine holds what is undecided in memory only.
 - Log records wait for their trace, for up to 30 seconds, unless they are kept anyway.
-- Reaching back covers what fits in `HISTORY_MIB`, 256 MiB by default.
+- Reaching back covers what fits in a quarter of an engine's memory.
 - All spans and logs of a trace must reach the same engine. The collector's load balancing
   exporter doesn't do that for logs
   [by itself](https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/53563),
   so `config/alloy.alloy` routes by an attribute. When engines are added or removed, some
   traces in flight are split between two.
+- The load balancing exporter also drops what an engine doesn't take, unless it has a queue of
+  its own as in `config/alloy.alloy`. That queue is in memory too.
 - The operator rolls out one change at a time, so ten edits take ten trials.
 
 ## Development
@@ -172,7 +198,7 @@ should have, once a second, so an engine that restarts or joins catches up by it
     ENGINE=arrow ARROW_ENGINE=arrow-engine/target/release/arrow-engine cargo test --test control
 
 `tests/cluster.sh` tests the operator on a kind cluster that has the images `hitari:test`
-and `hitari-arrow:test`. After a change to `operator/src/crd.rs`, run
+and `hitari-arrow:test`, and `tests/chaos.sh` breaks that cluster. After a change to `operator/src/crd.rs`, run
 `cargo run -p hitari-operator --bin crdgen > chart/crds/hitari.yaml`.
 
 `./compare.sh small 5000` and `./compare.sh arrow 5000` put each engine under the same

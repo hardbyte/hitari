@@ -163,5 +163,5 @@ eventually 40 'Ended: *' phase unattended
 eventually 10 '{"policy/books":12,"policy/errors":100}' in_force
 
 step "Nothing was cut in pieces"
-eventually 1 '*"incomplete":0*' arrived
+eventually 1 '*"incomplete":0,"repeated":0*' arrived
 printf '\nAll passed with the engine %s\n' "$ENGINE"

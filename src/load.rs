@@ -4,9 +4,10 @@
 //! Each trace's kind is written into its ID, so the destination knows what it was sent
 //! without being told.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opentelemetry_proto::tonic::collector::logs::v1::logs_service_client::LogsServiceClient;
@@ -239,11 +240,15 @@ async fn retry<F: Future<Output = bool>>(export: impl Fn() -> F, sent: Arc<Mutex
 /// Counts the spans and log records it receives for each trace. The records without a
 /// trace are under an empty ID.
 #[derive(Clone, Default)]
-pub struct Sink(Arc<Mutex<HashMap<Vec<u8>, Received>>>);
+pub struct Sink {
+    received: Arc<Mutex<HashMap<Vec<u8>, Received>>>,
+    down: Arc<AtomicBool>,
+}
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Received {
-    spans: u64,
+    spans: HashSet<Vec<u8>>,
+    repeated: u64,
     records: u64,
 }
 
@@ -253,8 +258,10 @@ pub struct Arrived {
     pub plain: u64,
     pub errors: u64,
     pub customer: u64,
-    /// Traces with spans or log records missing or repeated.
+    /// Traces with spans or log records missing.
     pub incomplete: u64,
+    /// Traces with spans or log records that arrived more than once.
+    pub repeated: u64,
     /// Log records of plain traces, whether or not the spans arrived.
     pub plain_logs: u64,
     /// Log records without a trace.
@@ -264,7 +271,7 @@ pub struct Arrived {
 impl Sink {
     pub fn arrived(&self) -> Arrived {
         let mut arrived = Arrived::default();
-        for (id, received) in self.0.lock().unwrap().iter() {
+        for (id, received) in self.received.lock().unwrap().iter() {
             let Some(kind) = id.first() else {
                 arrived.loose_logs = received.records;
                 continue;
@@ -272,15 +279,29 @@ impl Sink {
             if *kind == PLAIN {
                 arrived.plain_logs += received.records;
             }
-            match (received.spans, received.records, *kind) {
-                (0, 0..=RECORDS, _) => {}
-                (SPANS, RECORDS, ERROR) => arrived.errors += 1,
-                (SPANS, RECORDS, CUSTOMER) => arrived.customer += 1,
-                (SPANS, RECORDS, _) => arrived.plain += 1,
-                _ => arrived.incomplete += 1,
+            let spans = received.spans.len() as u64;
+            arrived.repeated += u64::from(received.repeated > 0 || received.records > RECORDS);
+            match *kind {
+                _ if spans == 0 => {}
+                _ if spans < SPANS || received.records < RECORDS => arrived.incomplete += 1,
+                ERROR => arrived.errors += 1,
+                CUSTOMER => arrived.customer += 1,
+                _ => arrived.plain += 1,
             }
         }
         arrived
+    }
+
+    /// Refuses everything until it is called with `false`.
+    pub fn set_down(&self, down: bool) {
+        self.down.store(down, Relaxed);
+    }
+
+    fn receive(&self) -> Result<MutexGuard<'_, HashMap<Vec<u8>, Received>>, Status> {
+        match self.down.load(Relaxed) {
+            true => Err(Status::unavailable("this backend is down")),
+            false => Ok(self.received.lock().unwrap()),
+        }
     }
 
     pub async fn serve(self, address: SocketAddr) -> anyhow::Result<()> {
@@ -301,9 +322,10 @@ impl TraceService for Sink {
         &self,
         request: Request<ExportTraceServiceRequest>,
     ) -> Result<Response<ExportTraceServiceResponse>, Status> {
-        let mut received = self.0.lock().unwrap();
+        let mut received = self.receive()?;
         for span in request.into_inner().resource_spans.iter().flat_map(spans) {
-            received.entry(span.trace_id.clone()).or_default().spans += 1;
+            let trace = received.entry(span.trace_id.clone()).or_default();
+            trace.repeated += u64::from(!trace.spans.insert(span.span_id.clone()));
         }
         Ok(Response::new(ExportTraceServiceResponse::default()))
     }
@@ -315,7 +337,7 @@ impl LogsService for Sink {
         &self,
         request: Request<ExportLogsServiceRequest>,
     ) -> Result<Response<ExportLogsServiceResponse>, Status> {
-        let mut received = self.0.lock().unwrap();
+        let mut received = self.receive()?;
         for record in request.into_inner().resource_logs.iter().flat_map(records) {
             let trace = received.entry(record.trace_id.clone()).or_default();
             trace.records += 1;

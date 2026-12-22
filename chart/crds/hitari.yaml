@@ -86,12 +86,6 @@
                     "pattern": "^https?://[^\\s\"]+$",
                     "type": "string"
                   },
-                  "historyMib": {
-                    "default": 256,
-                    "description": "Memory of each engine, in MiB, for what was dropped and can be recovered.",
-                    "minimum": 1.0,
-                    "type": "integer"
-                  },
                   "image": {
                     "description": "The image with the engine. The operator has a default.",
                     "nullable": true,
@@ -105,10 +99,10 @@
                     "minimum": 0.0,
                     "type": "number"
                   },
-                  "pendingMib": {
-                    "default": 512,
-                    "description": "Memory of each engine, in MiB, for what waits for a decision.",
-                    "minimum": 1.0,
+                  "memoryMib": {
+                    "default": 1024,
+                    "description": "Memory of each engine, in MiB. Half of it is for what waits for a decision or for the\nbackend, and a quarter for what was dropped and can be recovered.",
+                    "minimum": 256.0,
                     "type": "integer"
                   },
                   "replicas": {

@@ -1,10 +1,12 @@
 //! `load` sends traces to `TARGETS` and counts what comes back on port 4319. It logs the
-//! count every 5 seconds, and prints it at the end.
+//! count every 5 seconds, and prints it at the end. It can be a backend that is down for a
+//! while.
 
 use std::time::Duration;
 
 use hitari::load::{Sink, generate};
 use hitari::setting;
+use tokio::time::Instant;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -20,6 +22,18 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("{}", serde_json::json!(watched.arrived()));
         }
     });
+    // Such as `20-80`, in seconds from now.
+    let outage: String = setting("SINK_DOWN", String::new())?;
+    if let Some((from, to)) = outage.split_once('-') {
+        let (from, to) = (from.parse()?, to.parse()?);
+        let (sink, started) = (sink.clone(), Instant::now());
+        tokio::spawn(async move {
+            tokio::time::sleep_until(started + Duration::from_secs(from)).await;
+            sink.set_down(true);
+            tokio::time::sleep_until(started + Duration::from_secs(to)).await;
+            sink.set_down(false);
+        });
+    }
     let rate = setting("TRACES_PER_SECOND", 1000)?;
     let sent = generate(&targets, rate, setting("SECONDS", 30)?).await?;
     // The last traces still wait for their decision.

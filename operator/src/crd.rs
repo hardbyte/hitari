@@ -44,7 +44,7 @@ pub struct PipelineSpec {
     /// Memory of each engine, in MiB. Half of it is for what waits for a decision or for the
     /// backend, and a quarter for what was dropped and can be recovered.
     #[serde(default = "memory_mib")]
-    #[schemars(range(min = 128))]
+    #[schemars(range(min = 256))]
     pub memory_mib: u32,
     /// How long each change runs on one engine first.
     #[serde(default = "ten_seconds")]

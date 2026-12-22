@@ -57,6 +57,23 @@ otelcol.exporter.loadbalancing "engines" {
 	routing_key        = "attributes"
 	routing_attributes = ["hitari.route"]
 
+	// What an engine doesn't take goes back to this queue, and from there to the engine that
+	// is responsible by then. Without it, or with a queue for each engine, it is lost with
+	// the engine.
+	timeout = "10s"
+
+	sending_queue {
+		sizer         = "bytes"
+		queue_size    = 268435456
+		num_consumers = 20
+	}
+
+	retry_on_failure {
+		initial_interval = "500ms"
+		max_interval     = "5s"
+		max_elapsed_time = "0s"
+	}
+
 	resolver {
 		dns {
 			hostname = "engine"
@@ -67,6 +84,16 @@ otelcol.exporter.loadbalancing "engines" {
 
 	protocol {
 		otlp {
+			timeout = "5s"
+
+			retry {
+				enabled = false
+			}
+
+			queue {
+				enabled = false
+			}
+
 			client {
 				compression = "none"
 

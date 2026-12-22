@@ -14,6 +14,8 @@ groups:
               protocols:
                 grpc:
                   listening_addr: "0.0.0.0:4317"
+                  # Otherwise the sender is told that all is well when the engine refuses.
+                  wait_for_result: true
           policies:
             type: urn:hitari:processor:policies
           retry:
