@@ -75,7 +75,7 @@ count() {
 policy() {
     k apply -f - >/dev/null <<EOF
 {"apiVersion": "hitari.dev/v1alpha1", "kind": "SamplingPolicy", "metadata": {"name": "$1"},
- "spec": {"gatewayRef": {"name": "main"}, "match": {"service": "$1"}, "keep": 50}}
+ "spec": {"gatewayRef": {"name": "main"}, "match": {"service": "$1"}, "samplingPercentage": 50}}
 EOF
 }
 applied() {

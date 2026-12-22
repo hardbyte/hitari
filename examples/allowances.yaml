@@ -8,7 +8,7 @@ spec:
     name: main
   decides: [traces, logs]
   services: [shop]
-  maxKeep: 100
+  maxSamplingPercentage: 100
   maxLevel: trace
   duration:
     default: 30m
@@ -26,7 +26,7 @@ spec:
   gatewayRef:
     name: main
   decides: [traces, logs]
-  maxKeep: 100
+  maxSamplingPercentage: 100
   duration:
     default: 1h
     max: 8h

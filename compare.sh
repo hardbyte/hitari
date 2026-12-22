@@ -18,8 +18,8 @@ version() {
   curl -sf --retry 5 --retry-connrefused -X PUT localhost:8080/version -o /dev/null \
     -H 'content-type: application/json' -d "{\"version\":$1,\"set\":{\"baseline\":{\"traces\":5,\"logs\":${LOGS:-100}},\"policies\":{$2}}}"
 }
-errors='"errors":{"owner":"compare","match":{"error":true},"keep":100}'
-customer='"customer":{"owner":"compare","match":{"attributes":{"customer.id":"42"}},"keep":100}'
+errors='"errors":{"owner":"compare","match":{"error":true},"samplingPercentage":100}'
+customer='"customer":{"owner":"compare","match":{"attributes":{"customer.id":"42"}},"samplingPercentage":100}'
 version 1 "$errors"
 SECONDS=0
 env TRACES_PER_SECOND="$2" SECONDS=30 target/release/load > "$work/result" &

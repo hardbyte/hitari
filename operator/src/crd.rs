@@ -122,7 +122,7 @@ pub struct Reference {
     status = "SamplingPolicyStatus",
     category = "hitari",
     printcolumn = r#"{"name":"Decides","type":"string","jsonPath":".spec.decides"}"#,
-    printcolumn = r#"{"name":"Keep","type":"number","jsonPath":".spec.keep"}"#,
+    printcolumn = r#"{"name":"Percentage","type":"number","jsonPath":".spec.sampling_percentage"}"#,
     printcolumn = r#"{"name":"Applied","type":"string","jsonPath":".status.conditions[?(@.type==\"Applied\")].status"}"#,
     printcolumn = r#"{"name":"Reason","type":"string","jsonPath":".status.conditions[?(@.type==\"Applied\")].reason"}"#
 )]
@@ -134,7 +134,7 @@ pub struct SamplingPolicySpec {
     pub r#match: Match,
     /// Sampling percentage for what matches.
     #[schemars(range(min = 0.0, max = 100.0))]
-    pub keep: f64,
+    pub sampling_percentage: f64,
     /// Why it exists, for whoever finds it later.
     #[serde(default)]
     pub reason: String,
@@ -147,7 +147,7 @@ impl SamplingPolicySpec {
             reason: self.reason.clone(),
             decides: self.decides,
             r#match: self.r#match.clone(),
-            keep: self.keep,
+            sampling_percentage: self.sampling_percentage,
             boost: false,
             level: None,
             targets: Vec::new(),
@@ -185,7 +185,7 @@ pub struct SamplingAllowanceSpec {
     pub services: Vec<String>,
     /// The highest sampling percentage that a boost may ask for.
     #[schemars(range(min = 0.0, max = 100.0))]
-    pub max_keep: f64,
+    pub max_sampling_percentage: f64,
     /// The most detailed level that a boost may raise a service to, such as `debug`. Without
     /// it, a boost can't raise any.
     pub max_level: Option<Severity>,
@@ -277,7 +277,7 @@ pub struct SamplingBoostSpec {
     pub r#match: Match,
     /// Sampling percentage for what matches.
     #[schemars(range(min = 0.0, max = 100.0))]
-    pub keep: f64,
+    pub sampling_percentage: f64,
     /// Also raises the service itself to this level, if it uses `hitari-tracing`. That needs
     /// `match.service`. Only what `match` covers is kept of what this adds.
     pub level: Option<Severity>,

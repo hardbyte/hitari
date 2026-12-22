@@ -225,10 +225,10 @@ fn set(baseline: Baseline, policy: Option<(bool, f64)>) -> PolicySet {
     let policy = policy.map(|(error, keep)| {
         let json = match error {
             true => serde_json::json!({
-                "owner": "test", "match": { "error": true }, "keep": keep,
+                "owner": "test", "match": { "error": true }, "samplingPercentage": keep,
             }),
             false => serde_json::json!({
-                "owner": "test", "decides": "logs", "match": { "minSeverity": "error" }, "keep": keep,
+                "owner": "test", "decides": "logs", "match": { "minSeverity": "error" }, "samplingPercentage": keep,
             }),
         };
         let policy: Policy = serde_json::from_value(json).unwrap();

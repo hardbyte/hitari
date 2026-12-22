@@ -195,12 +195,12 @@ fn engines_on(current: &Value, version: u64) -> usize {
 }
 
 fn errors() -> Value {
-    json!({"owner": "test", "reason": "errors", "match": {"error": true}, "keep": 100})
+    json!({"owner": "test", "reason": "errors", "match": {"error": true}, "samplingPercentage": 100})
 }
 
 fn customer() -> Value {
     let condition = json!({"attributes": {"customer.id": "42"}});
-    json!({"owner": "test", "reason": "slow orders", "match": condition, "keep": 100})
+    json!({"owner": "test", "reason": "slow orders", "match": condition, "samplingPercentage": 100})
 }
 
 #[tokio::test]
@@ -403,7 +403,7 @@ async fn services_hear_about_a_level_once_its_trial_is_over() {
         answers
     };
     let end = hitari::policy::now() + 600;
-    let boost = json!({"owner": "test", "match": {"service": "shop", "error": true}, "keep": 100,
+    let boost = json!({"owner": "test", "match": {"service": "shop", "error": true}, "samplingPercentage": 100,
         "boost": true, "level": "debug", "targets": ["shop::prices"], "expiresAt": end});
     let (status, changed) = lab.send("PUT", "/policies/loud", boost).await;
     assert_eq!(status, 200, "{changed}");
@@ -433,9 +433,9 @@ async fn wrong_and_excessive_changes_are_refused() {
     lab.traffic(3).await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
 
-    let typo = json!({"owner": "test", "match": {"errr": true}, "keep": 100});
+    let typo = json!({"owner": "test", "match": {"errr": true}, "samplingPercentage": 100});
     assert_eq!(lab.send("PUT", "/policies/x", typo).await.0, 422);
-    let all = json!({"owner": "test", "match": {}, "keep": 100});
+    let all = json!({"owner": "test", "match": {}, "samplingPercentage": 100});
     assert_eq!(lab.send("PUT", "/policies/x", all).await.0, 422);
     let (status, refusal) = lab.send("PUT", "/baseline/traces/90", Value::Null).await;
     assert_eq!(status, 409, "{refusal}");
@@ -507,7 +507,7 @@ async fn a_kept_trace_keeps_its_logs_and_an_error_record_keeps_its_trace() {
     tokio::time::sleep(Duration::from_secs(4)).await;
 
     let on_error = json!({
-        "owner": "test", "match": {"service": "shop", "minSeverity": "error"}, "keep": 100,
+        "owner": "test", "match": {"service": "shop", "minSeverity": "error"}, "samplingPercentage": 100,
     });
     let path = "/policies/error-logs?now=true&lookBack=true";
     let (status, changed) = lab.send("PUT", path, on_error).await;
@@ -532,7 +532,7 @@ async fn log_policies_drop_noise_and_reach_back() {
     let heartbeat = |keep| {
         json!({
             "owner": "test", "decides": "logs", "match": {"bodyContains": "heartbeat"},
-            "keep": keep,
+            "samplingPercentage": keep,
         })
     };
     let change = async |keep, options: &str| {

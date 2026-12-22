@@ -1,6 +1,6 @@
 //! Policies: small independent rules that say which traces and log records to keep.
 //!
-//! A trace is kept at the highest `keep` of the trace policies that match it, or at the
+//! A trace is kept at the highest `samplingPercentage` of the trace policies that match it, or at the
 //! baseline when none does. The result does not depend on their order. A log record has
 //! a share of its own in the same way, and is kept at the higher of that and its trace's.
 
@@ -80,7 +80,7 @@ pub struct Policy {
     pub decides: Decides,
     pub r#match: Match,
     /// Sampling percentage for what matches.
-    pub keep: f64,
+    pub sampling_percentage: f64,
     /// It can only raise a share, over the other policies and the baseline. Without it, a
     /// policy that matches also replaces the baseline with a lower share.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -219,7 +219,7 @@ impl PolicySet {
                 .filter(|(_, policy)| !policy.is_over(now))
                 .filter(|(_, policy)| matches(&policy.r#match))
                 .map(|(id, policy)| Share {
-                    percentage: policy.keep,
+                    percentage: policy.sampling_percentage,
                     policy: Some(id),
                 })
                 .max_by(|a, b| a.percentage.total_cmp(&b.percentage))
@@ -246,7 +246,7 @@ impl Policy {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        check_percentage("keep", self.keep)?;
+        check_percentage("samplingPercentage", self.sampling_percentage)?;
         let m = &self.r#match;
         if *m == Match::default() {
             return Err("it matches everything, use the baseline instead".into());
@@ -514,8 +514,8 @@ mod tests {
     #[test]
     fn the_highest_matching_keep_wins_and_the_baseline_is_the_fallback() {
         let set = set(r#"{"policies": {
-            "health": {"owner": "a", "match": {"spanName": "health"}, "keep": 0},
-            "errors": {"owner": "a", "match": {"error": true}, "keep": 100}}}"#);
+            "health": {"owner": "a", "match": {"spanName": "health"}, "samplingPercentage": 0},
+            "errors": {"owner": "a", "match": {"error": true}, "samplingPercentage": 100}}}"#);
         let policy = |name, code| set.trace_share(&trace(name, code), [].iter(), 0).policy;
         assert_eq!(policy("health", 2), Some("errors"));
         assert_eq!(policy("health", 1), Some("health"));
@@ -526,9 +526,9 @@ mod tests {
     fn a_boost_never_lowers_a_share() {
         for (keep, expected) in [(0.0, 5.0), (50.0, 50.0)] {
             let json = serde_json::json!({"baseline": {"traces": 5}, "policies": {
-                "x": {"owner": "a", "match": {"spanName": "x"}, "keep": keep, "boost": true},
-                "y": {"owner": "a", "match": {"spanName": "y"}, "keep": 90},
-                "z": {"owner": "a", "match": {"spanName": "y"}, "keep": keep, "boost": true}}});
+                "x": {"owner": "a", "match": {"spanName": "x"}, "samplingPercentage": keep, "boost": true},
+                "y": {"owner": "a", "match": {"spanName": "y"}, "samplingPercentage": 90},
+                "z": {"owner": "a", "match": {"spanName": "y"}, "samplingPercentage": keep, "boost": true}}});
             let set = set(&json.to_string());
             let share = |name| set.trace_share(&trace(name, 0), [].iter(), 0).percentage;
             assert_eq!(share("x"), expected);
@@ -540,9 +540,9 @@ mod tests {
     fn what_a_boost_adds_is_only_kept_by_a_boost() {
         let set = set(r#"{"policies": {
             "all": {"owner": "a", "decides": "logs", "match": {"minSeverity": "trace"},
-                "keep": 100},
+                "samplingPercentage": 100},
             "42": {"owner": "a", "decides": "logs", "match": {"bodyContains": "42"},
-                "keep": 100, "boost": true}}}"#);
+                "samplingPercentage": 100, "boost": true}}}"#);
         let record = |body| {
             let mut record = record("debug", body);
             let usual = set.log_share(None, &record, 0).percentage;
@@ -560,7 +560,7 @@ mod tests {
     fn only_a_boost_for_a_service_and_with_an_end_raises_a_level() {
         let set = |changes: serde_json::Value| {
             let mut boost = serde_json::json!({"owner": "a", "match": {"service": "shop"},
-                "keep": 100, "boost": true, "level": "debug", "expiresAt": 10});
+                "samplingPercentage": 100, "boost": true, "level": "debug", "expiresAt": 10});
             for (key, value) in changes.as_object().unwrap() {
                 boost[key] = value.clone();
             }
@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn an_expired_policy_stops_matching() {
         let set = set(r#"{"baseline": {"traces": 0}, "policies": {
-            "x": {"owner": "a", "match": {"spanName": "x"}, "keep": 100, "expiresAt": 10}}}"#);
+            "x": {"owner": "a", "match": {"spanName": "x"}, "samplingPercentage": 100, "expiresAt": 10}}}"#);
         let share = |now| set.trace_share(&trace("x", 0), [].iter(), now).percentage;
         assert_eq!((share(9), share(10)), (100.0, 0.0));
     }
@@ -593,8 +593,8 @@ mod tests {
     #[test]
     fn a_log_policy_decides_single_records() {
         let set = set(r#"{"baseline": {"logs": 10}, "policies": {
-            "noise": {"owner": "a", "decides": "logs", "match": {"bodyContains": "tick"}, "keep": 0},
-            "warnings": {"owner": "a", "decides": "logs", "match": {"minSeverity": "warn"}, "keep": 100}}}"#);
+            "noise": {"owner": "a", "decides": "logs", "match": {"bodyContains": "tick"}, "samplingPercentage": 0},
+            "warnings": {"owner": "a", "decides": "logs", "match": {"minSeverity": "warn"}, "samplingPercentage": 100}}}"#);
         let policy = |severity, body| set.log_share(None, &record(severity, body), 0).policy;
         assert_eq!(policy("INFO", "a tick"), Some("noise"));
         assert_eq!(policy("ERROR", "a tick"), Some("warnings"));
@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn a_trace_policy_can_match_a_log_record() {
         let set = set(r#"{"policies": {
-            "x": {"owner": "a", "match": {"spanName": "x", "minSeverity": "error"}, "keep": 100}}}"#);
+            "x": {"owner": "a", "match": {"spanName": "x", "minSeverity": "error"}, "samplingPercentage": 100}}}"#);
         let policy = |name, severity| {
             let logs = logs(record(severity, ""));
             set.trace_share(&trace(name, 0), logs.iter(), 0).policy
@@ -638,10 +638,11 @@ mod tests {
 
     #[test]
     fn policies_that_make_no_sense_are_refused() {
-        let everything = r#"{"policies": {"x": {"owner": "a", "match": {}, "keep": 1}}}"#;
+        let everything =
+            r#"{"policies": {"x": {"owner": "a", "match": {}, "samplingPercentage": 1}}}"#;
         assert!(set(everything).validate().is_err());
         let spans = r#"{"policies": {
-            "x": {"owner": "a", "decides": "logs", "match": {"error": true}, "keep": 1}}}"#;
+            "x": {"owner": "a", "decides": "logs", "match": {"error": true}, "samplingPercentage": 1}}}"#;
         assert!(set(spans).validate().is_err());
     }
 

@@ -321,8 +321,8 @@
             "type": "string"
           },
           {
-            "jsonPath": ".spec.keep",
-            "name": "Keep",
+            "jsonPath": ".spec.sampling_percentage",
+            "name": "Percentage",
             "type": "number"
           },
           {
@@ -362,13 +362,6 @@
                       "name"
                     ],
                     "type": "object"
-                  },
-                  "keep": {
-                    "description": "Sampling percentage for what matches.",
-                    "format": "double",
-                    "maximum": 100.0,
-                    "minimum": 0.0,
-                    "type": "number"
                   },
                   "match": {
                     "description": "Every condition must hold. For a trace, the conditions about spans must hold on one\nsame span, and those about log records on one same record. `service` and `attributes`\nare about both, and `minDurationMs` is about the whole trace.",
@@ -421,12 +414,19 @@
                     "default": "",
                     "description": "Why it exists, for whoever finds it later.",
                     "type": "string"
+                  },
+                  "samplingPercentage": {
+                    "description": "Sampling percentage for what matches.",
+                    "format": "double",
+                    "maximum": 100.0,
+                    "minimum": 0.0,
+                    "type": "number"
                   }
                 },
                 "required": [
                   "gatewayRef",
-                  "keep",
-                  "match"
+                  "match",
+                  "samplingPercentage"
                 ],
                 "type": "object"
               },
@@ -613,13 +613,6 @@
                     "minimum": 0.0,
                     "type": "integer"
                   },
-                  "maxKeep": {
-                    "description": "The highest sampling percentage that a boost may ask for.",
-                    "format": "double",
-                    "maximum": 100.0,
-                    "minimum": 0.0,
-                    "type": "number"
-                  },
                   "maxLevel": {
                     "description": "The most detailed level that a boost may raise a service to, such as `debug`. Without\nit, a boost can't raise any.",
                     "enum": [
@@ -633,6 +626,13 @@
                     ],
                     "nullable": true,
                     "type": "string"
+                  },
+                  "maxSamplingPercentage": {
+                    "description": "The highest sampling percentage that a boost may ask for.",
+                    "format": "double",
+                    "maximum": 100.0,
+                    "minimum": 0.0,
+                    "type": "number"
                   },
                   "services": {
                     "default": [],
@@ -651,7 +651,7 @@
                 "required": [
                   "decides",
                   "gatewayRef",
-                  "maxKeep"
+                  "maxSamplingPercentage"
                 ],
                 "type": "object"
               }
@@ -748,13 +748,6 @@
                     "nullable": true,
                     "type": "string"
                   },
-                  "keep": {
-                    "description": "Sampling percentage for what matches.",
-                    "format": "double",
-                    "maximum": 100.0,
-                    "minimum": 0.0,
-                    "type": "number"
-                  },
                   "level": {
                     "description": "Also raises the service itself to this level, if it uses `hitari-tracing`. That needs\n`match.service`. Only what `match` covers is kept of what this adds.",
                     "enum": [
@@ -828,6 +821,13 @@
                     "description": "Who asks. An admission policy should check it, see the chart.",
                     "type": "string"
                   },
+                  "samplingPercentage": {
+                    "description": "Sampling percentage for what matches.",
+                    "format": "double",
+                    "maximum": 100.0,
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
                   "skipTrial": {
                     "default": false,
                     "description": "Apply it to every engine at once.",
@@ -844,10 +844,10 @@
                 },
                 "required": [
                   "allowanceRef",
-                  "keep",
                   "match",
                   "reason",
-                  "requestedBy"
+                  "requestedBy",
+                  "samplingPercentage"
                 ],
                 "type": "object",
                 "x-kubernetes-validations": [

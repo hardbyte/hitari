@@ -54,14 +54,14 @@ applied() {
 }
 in_force() {
     k get configmap main-engines -o json | jq -c '.data["policies.json"] | fromjson
-        | .set.policies | map_values(.keep | floor)'
+        | .set.policies | map_values(.samplingPercentage | floor)'
 }
 decide() { # decide <boost> <user> <approved>
     k patch samplingboost "$1" --as="$2" --subresource=status --type=merge \
         -p "{\"status\": {\"decision\": {\"approved\": $3, \"by\": \"$2\"}}}"
 }
 arrived() { k logs load --tail=1 | grep -o '{.*}'; }
-customer='"match": {"service": "shop", "attributes": {"customer.id": "42"}}, "keep": 100'
+customer='"match": {"service": "shop", "attributes": {"customer.id": "42"}}, "samplingPercentage": 100'
 plain='"match": {"service": "shop", "spanName": "step-1"}'
 
 step "Install"
@@ -83,7 +83,7 @@ eventually 90 2 k get samplinggateway main -o jsonpath='{.status.readyEngines}'
 eventually 60 'Applied: *' applied errors
 eventually 60 '*"errors":[1-9]*' arrived
 
-step "A boost goes through its trial, reaches back and ends by itself"
+step "A boost goes through its trial, looks back and ends by itself"
 boost look ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $customer,
     \"duration\": \"35s\", \"lookBack\": true}"
 eventually 20 'Trial: runs*' phase look
@@ -94,13 +94,13 @@ eventually 40 'Ended: *' phase look
 eventually 10 '{"policy/errors":100}' in_force
 
 step "Limits hold"
-for spec in '"decides": "traces", "match": {"service": "stock"}, "keep": 50' \
+for spec in '"decides": "traces", "match": {"service": "stock"}, "samplingPercentage": 50' \
     "$customer, \"duration\": \"3h\"" "$customer, \"skipTrial\": true"; do
     k delete samplingboost over --ignore-not-found >/dev/null
     boost over ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $spec}" >/dev/null
     eventually 10 'Denied: *' phase over
 done
-boost much ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $plain, \"keep\": 100}"
+boost much ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $plain, \"samplingPercentage\": 100}"
 eventually 20 'Failed: would keep *over the limit*' phase much
 
 step "A boost raises the level of a service that runs"
@@ -110,7 +110,7 @@ eventually 30 'order 1 is ready' shop
 sleep 8 # What it logged so far is decided, exported and counted.
 eventually 1 0 extra
 boost loud ana '{"allowanceRef": {"name": "look-closer"}, "decides": "logs",
-    "match": {"service": "shop"}, "keep": 100, "level": "trace", "targets": ["shop"],
+    "match": {"service": "shop"}, "samplingPercentage": 100, "level": "trace", "targets": ["shop"],
     "duration": "40s"}'
 eventually 40 '[1-9]*' extra
 eventually 15 '1' status loud instances
@@ -128,7 +128,7 @@ refused 'requestedBy must be ana' boost x ana "{$allowance, $customer, \"request
 boost asked ana "{$allowance, $customer, \"skipTrial\": true}"
 eventually 10 'PendingApproval: *' phase asked
 eventually 10 '[1-9]*' status asked preview.wouldKeep
-refused "can't be edited" k patch samplingboost asked --type=merge -p '{"spec": {"keep": 1}}'
+refused "can't be edited" k patch samplingboost asked --type=merge -p '{"spec": {"samplingPercentage": 1}}'
 refused 'someone else' decide asked ana true
 refused 'dan may not approve' decide asked dan true
 refused 'only the operator' k patch samplingboost asked --as=ben --subresource=status \
@@ -152,7 +152,7 @@ step "A lasting policy that keeps too much is not applied, and the last good one
 policy() {
     k apply -f - <<EOF
 {"apiVersion": "hitari.dev/v1alpha1", "kind": "SamplingPolicy", "metadata": {"name": "books"},
- "spec": {"gatewayRef": {"name": "main"}, "match": {"spanName": "GET /books/{id}"}, "keep": $1}}
+ "spec": {"gatewayRef": {"name": "main"}, "match": {"spanName": "GET /books/{id}"}, "samplingPercentage": $1}}
 EOF
 }
 policy 10

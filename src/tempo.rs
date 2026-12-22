@@ -110,7 +110,11 @@ async fn search(engine: &Engine, job: &Job, progress: &Mutex<Progress>) -> Resul
         missed_some |= found.len() >= PAGE;
         let new: Vec<_> = found
             .into_iter()
-            .filter(|id| is_sampled(id, policy.keep) && !engine.has_kept(id) && seen.insert(*id))
+            .filter(|id| {
+                is_sampled(id, policy.sampling_percentage)
+                    && !engine.has_kept(id)
+                    && seen.insert(*id)
+            })
             .collect();
         let is_sparse = new.len() < PAGE / 4;
         let mut traces = stream::iter(new)
@@ -314,7 +318,7 @@ mod tests {
     use super::*;
 
     fn query_for(matches: serde_json::Value) -> Result<String, String> {
-        let policy = json!({ "owner": "test", "match": matches, "keep": 100 });
+        let policy = json!({ "owner": "test", "match": matches, "samplingPercentage": 100 });
         query(&serde_json::from_value(policy).unwrap())
     }
 

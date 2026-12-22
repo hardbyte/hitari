@@ -12,8 +12,8 @@ In OpenTelemetry's terms, it is the second tier of a
 [gateway deployment](https://opentelemetry.io/docs/collector/deploy/gateway/). A first tier of
 Collectors routes each trace to one of its instances, which are called engines here.
 
-- **Reach back.** A new policy can also recover matching traces and logs from the last
-  minutes that were not sampled, or traces from the last day, if a Tempo holds them.
+- **Look back.** What isn't sampled is held for a while before it is deleted, so a new policy can
+  still sample it. Engines hold minutes in memory, and a Tempo can hold a day of traces.
 - **Preview.** Each change is first tried on recently dropped data. One that would keep too
   much is refused.
 - **Turn a service up.** A boost can also raise the log and trace level inside a running
@@ -34,7 +34,7 @@ Keep only what is `info` or worse, except where a policy says otherwise:
 
     change() { curl -X "$1" "localhost:8090/$2" -H 'content-type: application/json' -d "$3"; }
     change PUT 'policies/info-logs?now=true' '{
-      "owner": "me", "decides": "logs", "match": {"minSeverity": "info"}, "keep": 100}'
+      "owner": "me", "decides": "logs", "match": {"minSeverity": "info"}, "samplingPercentage": 100}'
     change PUT 'baseline/logs/0?now=true'
 
 Send some traffic. Of these traces, 5% are kept, and all of their logs:
@@ -47,7 +47,7 @@ Now keep all of customer 42's traces for an hour, with those from the last few m
       "owner": "me",
       "reason": "slow orders",
       "match": {"attributes": {"customer.id": "42"}},
-      "keep": 100,
+      "samplingPercentage": 100,
       "expiresAt": '$(($(date +%s) + 3600))'}'
 
 The reply says what the policy would have kept. `curl localhost:8090/policies` shows the
@@ -115,7 +115,7 @@ and `?force=true` to skip the limits on how much is kept.
 
 ## Policies
 
-A policy has a `match`, a sampling percentage in `keep`, and a `reason`. In the HTTP API it also has
+A policy has a `match`, a `samplingPercentage`, and a `reason`. In the HTTP API it also has
 an `owner`, and optionally `expiresAt` in Unix seconds. It `decides` whole `traces`, which is
 the default, or single records in `logs`. All conditions in `match` must hold:
 
@@ -171,7 +171,7 @@ service itself, without a restart:
       requestedBy: ana
       reason: prices look wrong for customer 42
       match: {service: shop, attributes: {customer.id: "42"}}
-      keep: 100
+      samplingPercentage: 100
       level: trace
       targets: [shop]
 
@@ -258,7 +258,7 @@ on a real cluster and counts what arrives.
 - Only Rust services can be raised so far. `match` limits what is kept, not what the service does.
 - An engine holds what is undecided in memory only.
 - Log records wait for their trace, for up to 30 seconds, unless they are kept anyway.
-- Reaching back covers what fits in a quarter of an engine's memory, unless there is a Tempo.
+- Looking back covers what fits in a quarter of an engine's memory, unless there is a Tempo.
 - All spans and logs of a trace must reach the same engine. The collector's load balancing
   exporter doesn't do that for logs
   [by itself](https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/53563),

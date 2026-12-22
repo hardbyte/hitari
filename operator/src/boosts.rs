@@ -20,7 +20,7 @@ pub fn policy(spec: &SamplingBoostSpec, expires_at: &Time) -> Policy {
         reason: spec.reason.clone(),
         decides: spec.decides,
         r#match: spec.r#match.clone(),
-        keep: spec.keep,
+        sampling_percentage: spec.sampling_percentage,
         boost: true,
         level: spec.level,
         targets: spec.targets.clone(),
@@ -35,9 +35,9 @@ fn check(spec: &SamplingBoostSpec, allowance: &SamplingAllowanceSpec) -> Result<
     if !allowance.decides.contains(&spec.decides) {
         return Err(format!("{allowed} does not allow boosts for these signals"));
     }
-    let max = allowance.max_keep;
-    if spec.keep > max {
-        return Err(format!("{allowed} allows to keep at most {max}%"));
+    let max = allowance.max_sampling_percentage;
+    if spec.sampling_percentage > max {
+        return Err(format!("{allowed} allows to sample at most {max}%"));
     }
     if let Some(level) = spec.level
         && allowance
@@ -190,7 +190,7 @@ mod tests {
             "gatewayRef": { "name": "main" },
             "decides": ["traces"],
             "services": ["shop"],
-            "maxKeep": 50,
+            "maxSamplingPercentage": 50,
             "approval": { "mode": "Automatic" },
         });
         serde_json::from_value(merged(base, changes)).unwrap()
@@ -202,7 +202,7 @@ mod tests {
             "requestedBy": "ana",
             "reason": "checkout is slow",
             "match": { "service": "shop" },
-            "keep": 50,
+            "samplingPercentage": 50,
         });
         serde_json::from_value(merged(base, changes)).unwrap()
     }
@@ -234,7 +234,7 @@ mod tests {
     fn a_boost_outside_its_allowance_is_denied() {
         for (spec, message) in [
             (json!({ "decides": "logs" }), "signals"),
-            (json!({ "keep": 60 }), "at most 50%"),
+            (json!({ "samplingPercentage": 60 }), "at most 50%"),
             (
                 json!({ "match": { "service": "stock" } }),
                 "only the services shop",
