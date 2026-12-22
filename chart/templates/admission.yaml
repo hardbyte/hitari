@@ -1,5 +1,5 @@
 {{- if .Values.admission }}
-# Two verbs on a ChangeAllowance say who may do what with it: `use` to ask for changes, and
+# Two verbs on a SamplingAllowance say who may do what with it: `use` to ask for boosts, and
 # `approve` to decide on them.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -11,18 +11,18 @@ spec:
     resourceRules:
       - apiGroups: [hitari.dev]
         apiVersions: ["*"]
-        resources: [temporarychanges]
+        resources: [samplingboosts]
         operations: [CREATE]
   validations:
     - expression: object.spec.requestedBy == request.userInfo.username
       messageExpression: "'requestedBy must be ' + request.userInfo.username"
       reason: Forbidden
     - expression: >-
-        authorizer.group('hitari.dev').resource('changeallowances')
+        authorizer.group('hitari.dev').resource('samplingallowances')
         .namespace(request.namespace).name(object.spec.allowanceRef.name)
         .check('use').allowed()
       messageExpression: >-
-        request.userInfo.username + ' may not use the ChangeAllowance '
+        request.userInfo.username + ' may not use the SamplingAllowance '
         + object.spec.allowanceRef.name
       reason: Forbidden
 ---
@@ -44,7 +44,7 @@ spec:
     resourceRules:
       - apiGroups: [hitari.dev]
         apiVersions: ["*"]
-        resources: [temporarychanges/status]
+        resources: [samplingboosts/status]
         operations: [UPDATE]
   variables:
     - name: old
@@ -57,7 +57,7 @@ spec:
         || has(variables.new.decision) && variables.new.decision != variables.old.decision
     - name: manages
       expression: >-
-        authorizer.group('hitari.dev').resource('temporarychanges')
+        authorizer.group('hitari.dev').resource('samplingboosts')
         .namespace(request.namespace).name(request.name).check('manage').allowed()
   validations:
     - expression: "!variables.decides || has(variables.new.decision)"
@@ -76,11 +76,11 @@ spec:
       reason: Forbidden
     - expression: >-
         !variables.decides
-        || authorizer.group('hitari.dev').resource('changeallowances')
+        || authorizer.group('hitari.dev').resource('samplingallowances')
         .namespace(request.namespace).name(object.spec.allowanceRef.name)
         .check('approve').allowed()
       messageExpression: >-
-        request.userInfo.username + ' may not approve changes of '
+        request.userInfo.username + ' may not approve boosts of '
         + object.spec.allowanceRef.name
       reason: Forbidden
     - expression: >-

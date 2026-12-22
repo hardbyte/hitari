@@ -1,5 +1,5 @@
 apiVersion: hitari.dev/v1alpha1
-kind: TemporaryChange
+kind: SamplingBoost
 metadata:
   generateName: customer-42-
 spec:

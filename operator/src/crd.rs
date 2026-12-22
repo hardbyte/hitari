@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 #[kube(
     group = "hitari.dev",
     version = "v1alpha1",
-    kind = "Pipeline",
+    kind = "SamplingGateway",
     namespaced,
-    status = "PipelineStatus",
+    status = "SamplingGatewayStatus",
     category = "hitari",
     printcolumn = r#"{"name":"Engines","type":"integer","jsonPath":".status.readyEngines"}"#,
     printcolumn = r#"{"name":"Version","type":"integer","jsonPath":".status.version"}"#,
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
     printcolumn = r#"{"name":"Logs","type":"number","jsonPath":".spec.baseline.logs"}"#
 )]
 #[serde(rename_all = "camelCase")]
-pub struct PipelineSpec {
+pub struct SamplingGatewaySpec {
     #[serde(default)]
     pub engine: EngineKind,
     #[serde(default = "two")]
@@ -54,7 +54,7 @@ pub struct PipelineSpec {
     #[serde(default = "half")]
     #[schemars(range(min = 0.0, max = 1.0))]
     pub max_share: f64,
-    /// How long temporary changes stay after their end.
+    /// How long boosts stay after their end.
     #[serde(default = "three_days")]
     pub retention: String,
 }
@@ -87,7 +87,7 @@ fn half() -> f64 {
 
 #[derive(Clone, Debug, Default, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PipelineStatus {
+pub struct SamplingGatewayStatus {
     pub observed_generation: Option<i64>,
     /// The version of the policies that all engines run, or are being brought to.
     pub version: Option<u64>,
@@ -106,10 +106,10 @@ pub struct Reference {
 #[kube(
     group = "hitari.dev",
     version = "v1alpha1",
-    kind = "TelemetryPolicy",
-    plural = "telemetrypolicies",
+    kind = "SamplingPolicy",
+    plural = "samplingpolicies",
     namespaced,
-    status = "TelemetryPolicyStatus",
+    status = "SamplingPolicyStatus",
     category = "hitari",
     printcolumn = r#"{"name":"Decides","type":"string","jsonPath":".spec.decides"}"#,
     printcolumn = r#"{"name":"Keep","type":"number","jsonPath":".spec.keep"}"#,
@@ -117,8 +117,8 @@ pub struct Reference {
     printcolumn = r#"{"name":"Reason","type":"string","jsonPath":".status.conditions[?(@.type==\"Applied\")].reason"}"#
 )]
 #[serde(rename_all = "camelCase")]
-pub struct TelemetryPolicySpec {
-    pub pipeline_ref: Reference,
+pub struct SamplingPolicySpec {
+    pub gateway_ref: Reference,
     #[serde(default)]
     pub decides: Decides,
     pub r#match: Match,
@@ -130,14 +130,15 @@ pub struct TelemetryPolicySpec {
     pub reason: String,
 }
 
-impl TelemetryPolicySpec {
+impl SamplingPolicySpec {
     pub fn policy(&self, name: &str) -> Policy {
         Policy {
-            owner: format!("TelemetryPolicy {name}"),
+            owner: format!("SamplingPolicy {name}"),
             reason: self.reason.clone(),
             decides: self.decides,
             r#match: self.r#match.clone(),
             keep: self.keep,
+            boost: false,
             expires_at: None,
         }
     }
@@ -145,54 +146,47 @@ impl TelemetryPolicySpec {
 
 #[derive(Clone, Debug, Default, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TelemetryPolicyStatus {
+pub struct SamplingPolicyStatus {
     #[serde(default)]
     pub conditions: Vec<Condition>,
 }
 
-/// What temporary changes may do. Deleting it also ends the changes that it allowed.
+/// What boosts may do. Deleting it also ends the boosts that it allowed.
 #[derive(Clone, Debug, CustomResource, KubeSchema, Serialize, Deserialize)]
 #[kube(
     group = "hitari.dev",
     version = "v1alpha1",
-    kind = "ChangeAllowance",
+    kind = "SamplingAllowance",
     namespaced,
     category = "hitari",
-    printcolumn = r#"{"name":"Pipeline","type":"string","jsonPath":".spec.pipelineRef.name"}"#,
+    printcolumn = r#"{"name":"SamplingGateway","type":"string","jsonPath":".spec.gatewayRef.name"}"#,
     printcolumn = r#"{"name":"Max","type":"string","jsonPath":".spec.duration.max"}"#,
     printcolumn = r#"{"name":"Approval","type":"string","jsonPath":".spec.approval.mode"}"#
 )]
 #[serde(rename_all = "camelCase")]
-pub struct ChangeAllowanceSpec {
-    pub pipeline_ref: Reference,
-    /// What a change may decide: `traces`, `logs` or both.
+pub struct SamplingAllowanceSpec {
+    pub gateway_ref: Reference,
+    /// What a boost may decide: `traces`, `logs` or both.
     pub decides: Vec<Decides>,
-    /// A change must match one of these services. When empty, it may match any or all.
+    /// A boost must match one of these services. When empty, it may match any or all.
     #[serde(default)]
     pub services: Vec<String>,
-    pub keep: KeepRange,
+    /// The highest percentage that a boost may ask for.
+    #[schemars(range(min = 0.0, max = 100.0))]
+    pub max_keep: f64,
     #[serde(default)]
     pub duration: DurationRange,
-    /// Whether a change may bring back what was already dropped.
+    /// Whether a boost may bring back what was already dropped.
     #[serde(default)]
     pub look_back: bool,
-    /// Whether a change may go to every engine at once.
+    /// Whether a boost may go to every engine at once.
     #[serde(default)]
     pub skip_trial: bool,
-    /// Changes of this allowance that may be in force at the same time.
+    /// Boosts of this allowance that may be in force at the same time.
     #[serde(default = "five")]
     pub max_active: u32,
     #[serde(default)]
     pub approval: Approval,
-}
-
-/// Percentages. A minimum above the baseline keeps a change from hiding data.
-#[derive(Clone, Copy, Debug, JsonSchema, Serialize, Deserialize)]
-pub struct KeepRange {
-    #[schemars(range(min = 0.0, max = 100.0))]
-    pub min: f64,
-    #[schemars(range(min = 0.0, max = 100.0))]
-    pub max: f64,
 }
 
 #[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]
@@ -241,14 +235,14 @@ fn five() -> u32 {
     5
 }
 
-/// A change with an end. It can't be edited. Deleting it ends it early.
+/// More detail for a while. It only ever raises what is kept. It can't be edited. Deleting it ends it early.
 #[derive(Clone, Debug, CustomResource, KubeSchema, Serialize, Deserialize)]
 #[kube(
     group = "hitari.dev",
     version = "v1alpha1",
-    kind = "TemporaryChange",
+    kind = "SamplingBoost",
     namespaced,
-    status = "TemporaryChangeStatus",
+    status = "SamplingBoostStatus",
     category = "hitari",
     printcolumn = r#"{"name":"Phase","type":"string","jsonPath":".status.phase"}"#,
     printcolumn = r#"{"name":"By","type":"string","jsonPath":".spec.requestedBy"}"#,
@@ -257,8 +251,8 @@ fn five() -> u32 {
     printcolumn = r#"{"name":"Message","type":"string","jsonPath":".status.message"}"#
 )]
 #[serde(rename_all = "camelCase")]
-#[x_kube(validation = ("self == oldSelf", "a temporary change can't be edited, make another one"))]
-pub struct TemporaryChangeSpec {
+#[x_kube(validation = ("self == oldSelf", "a boost can't be edited, make another one"))]
+pub struct SamplingBoostSpec {
     pub allowance_ref: Reference,
     /// Who asks. An admission policy should check it, see the chart.
     pub requested_by: String,
@@ -295,7 +289,7 @@ pub enum Phase {
 
 #[derive(Clone, Debug, Default, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TemporaryChangeStatus {
+pub struct SamplingBoostStatus {
     #[serde(default)]
     pub phase: Phase,
     #[serde(default)]

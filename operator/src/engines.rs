@@ -1,4 +1,4 @@
-//! What runs the engines of a pipeline: a ConfigMap with the policies in force, a Secret
+//! What runs the engines of a gateway: a ConfigMap with the policies in force, a Secret
 //! with the token for the engines' API, a Service and a Deployment.
 
 use std::collections::BTreeMap;
@@ -16,12 +16,12 @@ use kube::{Api, Client, Resource, ResourceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::crd::{EngineKind, Pipeline};
+use crate::crd::{EngineKind, SamplingGateway};
 
 const MANAGER: &str = "hitari-operator";
 const ARROW_CONFIG: &str = include_str!("../../config/arrow-engine.yaml");
 
-/// The images for pipelines that name none.
+/// The images for gateways that name none.
 #[derive(Clone)]
 pub struct Images {
     pub small: String,
@@ -37,23 +37,23 @@ pub struct Saved {
     pub last: u64,
 }
 
-pub fn name(pipeline: &Pipeline) -> String {
-    format!("{}-engines", pipeline.name_any())
+pub fn name(gateway: &SamplingGateway) -> String {
+    format!("{}-engines", gateway.name_any())
 }
 
 /// `host:port` of the engines' API.
-pub fn address(pipeline: &Pipeline) -> String {
-    let namespace = pipeline.namespace().unwrap_or_default();
-    format!("{}.{namespace}.svc:8080", name(pipeline))
+pub fn address(gateway: &SamplingGateway) -> String {
+    let namespace = gateway.namespace().unwrap_or_default();
+    format!("{}.{namespace}.svc:8080", name(gateway))
 }
 
 /// What the ConfigMap holds, if it can be read, and its resource version.
 pub async fn read(
     client: &Client,
-    pipeline: &Pipeline,
+    gateway: &SamplingGateway,
 ) -> anyhow::Result<(Option<Saved>, Option<String>)> {
-    let configs = api::<ConfigMap>(client, pipeline);
-    let Some(config) = configs.get_opt(&name(pipeline)).await? else {
+    let configs = api::<ConfigMap>(client, gateway);
+    let Some(config) = configs.get_opt(&name(gateway)).await? else {
         return Ok((None, None));
     };
     let resource_version = config.resource_version();
@@ -66,21 +66,21 @@ pub async fn read(
     Ok((saved, resource_version))
 }
 
-/// A set of policies for a pipeline that has none saved.
+/// A set of policies for a gateway that has none saved.
 pub fn first(
-    pipeline: &Pipeline,
+    gateway: &SamplingGateway,
     policies: BTreeMap<String, hitari::policy::Policy>,
     now: u64,
 ) -> Saved {
     // Engines tell versions apart by number. If what was saved is lost, they may run any
     // number until now, and the time in seconds is higher than what counting gets to.
-    let had_one = pipeline.status.as_ref().and_then(|status| status.version);
+    let had_one = gateway.status.as_ref().and_then(|status| status.version);
     let version = had_one.map_or(1, |_| now);
     Saved {
         version: Version {
             version,
             set: PolicySet {
-                baseline: pipeline.spec.baseline,
+                baseline: gateway.spec.baseline,
                 policies,
             },
         },
@@ -91,11 +91,11 @@ pub fn first(
 /// Fails with a conflict if someone else wrote since `resource_version`. Returns the new one.
 pub async fn save(
     client: &Client,
-    pipeline: &Pipeline,
+    gateway: &SamplingGateway,
     saved: &Saved,
     resource_version: Option<&str>,
 ) -> Result<Option<String>, kube::Error> {
-    let mut metadata = metadata(pipeline);
+    let mut metadata = metadata(gateway);
     if let Some(version) = resource_version {
         metadata["resourceVersion"] = json!(version);
     }
@@ -104,22 +104,22 @@ pub async fn save(
         "data": {
             "policies.json": serde_json::to_string_pretty(saved).map_err(kube::Error::SerdeError)?,
             "arrow-engine.yaml": ARROW_CONFIG
-                .replace("http://backend:4317", &pipeline.spec.forward_to),
+                .replace("http://backend:4317", &gateway.spec.forward_to),
         },
     });
-    let config = apply::<ConfigMap>(client, pipeline, config).await?;
+    let config = apply::<ConfigMap>(client, gateway, config).await?;
     Ok(config.resource_version())
 }
 
 /// Makes the token once. Deleting the Secret replaces it.
-pub async fn token(client: &Client, pipeline: &Pipeline) -> anyhow::Result<String> {
-    let secrets = api::<Secret>(client, pipeline);
-    let secret = match secrets.get_opt(&name(pipeline)).await? {
+pub async fn token(client: &Client, gateway: &SamplingGateway) -> anyhow::Result<String> {
+    let secrets = api::<Secret>(client, gateway);
+    let secret = match secrets.get_opt(&name(gateway)).await? {
         Some(secret) => secret,
         None => {
             let token = format!("{:032x}", rand::random::<u128>());
             let secret = json!({
-                "metadata": metadata(pipeline),
+                "metadata": metadata(gateway),
                 "stringData": { "token": token },
             });
             let secret = serde_json::from_value(secret)?;
@@ -134,37 +134,37 @@ pub async fn token(client: &Client, pipeline: &Pipeline) -> anyhow::Result<Strin
 /// Returns how many engines are ready.
 pub async fn deploy(
     client: &Client,
-    pipeline: &Pipeline,
+    gateway: &SamplingGateway,
     images: &Images,
     token: &str,
     wait_ms: u128,
 ) -> anyhow::Result<i32> {
-    let applied = apply::<Service>(client, pipeline, service(pipeline)).await;
+    let applied = apply::<Service>(client, gateway, service(gateway)).await;
     applied.context("cannot apply the Service")?;
     // A drain takes one engine at a time, and can take the only one.
     let budget = json!({
-        "metadata": metadata(pipeline),
+        "metadata": metadata(gateway),
         "spec": {
             "maxUnavailable": 1,
-            "selector": { "matchLabels": labels(pipeline) },
+            "selector": { "matchLabels": labels(gateway) },
         },
     });
-    let applied = apply::<PodDisruptionBudget>(client, pipeline, budget).await;
+    let applied = apply::<PodDisruptionBudget>(client, gateway, budget).await;
     applied.context("cannot apply the PodDisruptionBudget")?;
-    let deployment = deployment(pipeline, images, token, wait_ms);
-    let applied = apply::<Deployment>(client, pipeline, deployment).await;
+    let deployment = deployment(gateway, images, token, wait_ms);
+    let applied = apply::<Deployment>(client, gateway, deployment).await;
     let deployment = applied.context("cannot apply the Deployment")?;
     let status = deployment.status.unwrap_or_default();
     Ok(status.ready_replicas.unwrap_or(0))
 }
 
-fn service(pipeline: &Pipeline) -> Value {
+fn service(gateway: &SamplingGateway) -> Value {
     json!({
-        "metadata": metadata(pipeline),
+        "metadata": metadata(gateway),
         "spec": {
             // Headless, so that the collectors in front and the operator see every engine.
             "clusterIP": "None",
-            "selector": labels(pipeline),
+            "selector": labels(gateway),
             "ports": [
                 { "name": "otlp-grpc", "port": 4317 },
                 { "name": "api", "port": 8080 },
@@ -173,8 +173,8 @@ fn service(pipeline: &Pipeline) -> Value {
     })
 }
 
-fn deployment(pipeline: &Pipeline, images: &Images, token: &str, wait_ms: u128) -> Value {
-    let spec = &pipeline.spec;
+fn deployment(gateway: &SamplingGateway, images: &Images, token: &str, wait_ms: u128) -> Value {
+    let spec = &gateway.spec;
     let (image, command) = match spec.engine {
         EngineKind::Small => (&images.small, vec!["hitari-engine"]),
         EngineKind::Arrow => (
@@ -194,13 +194,13 @@ fn deployment(pipeline: &Pipeline, images: &Images, token: &str, wait_ms: u128) 
     let mut hash = DefaultHasher::new();
     (token, &spec.forward_to).hash(&mut hash);
     json!({
-        "metadata": metadata(pipeline),
+        "metadata": metadata(gateway),
         "spec": {
             "replicas": spec.replicas,
-            "selector": { "matchLabels": labels(pipeline) },
+            "selector": { "matchLabels": labels(gateway) },
             "template": {
                 "metadata": {
-                    "labels": labels(pipeline),
+                    "labels": labels(gateway),
                     // Engines read these only when they start.
                     "annotations": { "hitari.dev/settings": format!("{:016x}", hash.finish()) },
                 },
@@ -221,7 +221,7 @@ fn deployment(pipeline: &Pipeline, images: &Images, token: &str, wait_ms: u128) 
                         "maxSkew": 1,
                         "topologyKey": "kubernetes.io/hostname",
                         "whenUnsatisfiable": "ScheduleAnyway",
-                        "labelSelector": { "matchLabels": labels(pipeline) },
+                        "labelSelector": { "matchLabels": labels(gateway) },
                     }],
                     "containers": [{
                         "name": "engine",
@@ -234,7 +234,7 @@ fn deployment(pipeline: &Pipeline, images: &Images, token: &str, wait_ms: u128) 
                             { "name": "DECISION_WAIT_MS", "value": wait_ms.to_string() },
                             { "name": "MEMORY_MIB", "value": spec.memory_mib.to_string() },
                             { "name": "API_TOKEN", "valueFrom": { "secretKeyRef": {
-                                "name": name(pipeline), "key": "token",
+                                "name": name(gateway), "key": "token",
                             } } },
                         ],
                         "ports": [
@@ -260,7 +260,7 @@ fn deployment(pipeline: &Pipeline, images: &Images, token: &str, wait_ms: u128) 
                         ],
                     }],
                     "volumes": [
-                        { "name": "policies", "configMap": { "name": name(pipeline) } },
+                        { "name": "policies", "configMap": { "name": name(gateway) } },
                         { "name": "data", "emptyDir": {} },
                     ],
                 },
@@ -269,31 +269,35 @@ fn deployment(pipeline: &Pipeline, images: &Images, token: &str, wait_ms: u128) 
     })
 }
 
-fn labels(pipeline: &Pipeline) -> Value {
+fn labels(gateway: &SamplingGateway) -> Value {
     json!({
         "app.kubernetes.io/name": "hitari-engine",
-        "app.kubernetes.io/instance": pipeline.name_any(),
+        "app.kubernetes.io/instance": gateway.name_any(),
     })
 }
 
-fn metadata(pipeline: &Pipeline) -> Value {
+fn metadata(gateway: &SamplingGateway) -> Value {
     json!({
-        "name": name(pipeline),
-        "labels": labels(pipeline),
-        "ownerReferences": [pipeline.controller_owner_ref(&())],
+        "name": name(gateway),
+        "labels": labels(gateway),
+        "ownerReferences": [gateway.controller_owner_ref(&())],
     })
 }
 
-fn api<K>(client: &Client, pipeline: &Pipeline) -> Api<K>
+fn api<K>(client: &Client, gateway: &SamplingGateway) -> Api<K>
 where
     K: Resource<DynamicType = (), Scope = k8s_openapi::NamespaceResourceScope>,
 {
-    let namespace = pipeline.namespace().unwrap_or_default();
+    let namespace = gateway.namespace().unwrap_or_default();
     Api::namespaced(client.clone(), &namespace)
 }
 
 /// Creates the object or corrects the fields that the operator sets.
-async fn apply<K>(client: &Client, pipeline: &Pipeline, mut object: Value) -> Result<K, kube::Error>
+async fn apply<K>(
+    client: &Client,
+    gateway: &SamplingGateway,
+    mut object: Value,
+) -> Result<K, kube::Error>
 where
     K: Resource<DynamicType = (), Scope = k8s_openapi::NamespaceResourceScope>
         + Clone
@@ -303,7 +307,7 @@ where
     object["apiVersion"] = json!(K::api_version(&()));
     object["kind"] = json!(K::kind(&()));
     let params = PatchParams::apply(MANAGER).force();
-    api::<K>(client, pipeline)
-        .patch(&name(pipeline), &params, &Patch::Apply(&object))
+    api::<K>(client, gateway)
+        .patch(&name(gateway), &params, &Patch::Apply(&object))
         .await
 }

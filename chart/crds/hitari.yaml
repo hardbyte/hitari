@@ -3,7 +3,7 @@
   "apiVersion": "apiextensions.k8s.io/v1",
   "kind": "CustomResourceDefinition",
   "metadata": {
-    "name": "pipelines.hitari.dev"
+    "name": "samplinggateways.hitari.dev"
   },
   "spec": {
     "group": "hitari.dev",
@@ -11,9 +11,9 @@
       "categories": [
         "hitari"
       ],
-      "kind": "Pipeline",
-      "plural": "pipelines",
-      "singular": "pipeline"
+      "kind": "SamplingGateway",
+      "plural": "samplinggateways",
+      "singular": "samplinggateway"
     },
     "scope": "Namespaced",
     "versions": [
@@ -43,7 +43,7 @@
         "name": "v1alpha1",
         "schema": {
           "openAPIV3Schema": {
-            "description": "Auto-generated derived type for PipelineSpec via `CustomResource`",
+            "description": "Auto-generated derived type for SamplingGatewaySpec via `CustomResource`",
             "properties": {
               "spec": {
                 "description": "The engines that decide what is kept, and what they keep when no policy matches.",
@@ -157,7 +157,7 @@
                   },
                   "retention": {
                     "default": "72h",
-                    "description": "How long temporary changes stay after their end.",
+                    "description": "How long boosts stay after their end.",
                     "type": "string"
                   },
                   "trial": {
@@ -240,7 +240,7 @@
             "required": [
               "spec"
             ],
-            "title": "Pipeline",
+            "title": "SamplingGateway",
             "type": "object"
           }
         },
@@ -258,7 +258,7 @@
   "apiVersion": "apiextensions.k8s.io/v1",
   "kind": "CustomResourceDefinition",
   "metadata": {
-    "name": "telemetrypolicies.hitari.dev"
+    "name": "samplingpolicies.hitari.dev"
   },
   "spec": {
     "group": "hitari.dev",
@@ -266,9 +266,9 @@
       "categories": [
         "hitari"
       ],
-      "kind": "TelemetryPolicy",
-      "plural": "telemetrypolicies",
-      "singular": "telemetrypolicy"
+      "kind": "SamplingPolicy",
+      "plural": "samplingpolicies",
+      "singular": "samplingpolicy"
     },
     "scope": "Namespaced",
     "versions": [
@@ -298,7 +298,7 @@
         "name": "v1alpha1",
         "schema": {
           "openAPIV3Schema": {
-            "description": "Auto-generated derived type for TelemetryPolicySpec via `CustomResource`",
+            "description": "Auto-generated derived type for SamplingPolicySpec via `CustomResource`",
             "properties": {
               "spec": {
                 "description": "A lasting policy.",
@@ -310,6 +310,17 @@
                       "logs"
                     ],
                     "type": "string"
+                  },
+                  "gatewayRef": {
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
                   },
                   "keep": {
                     "description": "Percentage of what matches to keep.",
@@ -365,17 +376,6 @@
                     },
                     "type": "object"
                   },
-                  "pipelineRef": {
-                    "properties": {
-                      "name": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "name"
-                    ],
-                    "type": "object"
-                  },
                   "reason": {
                     "default": "",
                     "description": "Why it exists, for whoever finds it later.",
@@ -383,9 +383,9 @@
                   }
                 },
                 "required": [
+                  "gatewayRef",
                   "keep",
-                  "match",
-                  "pipelineRef"
+                  "match"
                 ],
                 "type": "object"
               },
@@ -442,7 +442,7 @@
             "required": [
               "spec"
             ],
-            "title": "TelemetryPolicy",
+            "title": "SamplingPolicy",
             "type": "object"
           }
         },
@@ -460,7 +460,7 @@
   "apiVersion": "apiextensions.k8s.io/v1",
   "kind": "CustomResourceDefinition",
   "metadata": {
-    "name": "changeallowances.hitari.dev"
+    "name": "samplingallowances.hitari.dev"
   },
   "spec": {
     "group": "hitari.dev",
@@ -468,17 +468,17 @@
       "categories": [
         "hitari"
       ],
-      "kind": "ChangeAllowance",
-      "plural": "changeallowances",
-      "singular": "changeallowance"
+      "kind": "SamplingAllowance",
+      "plural": "samplingallowances",
+      "singular": "samplingallowance"
     },
     "scope": "Namespaced",
     "versions": [
       {
         "additionalPrinterColumns": [
           {
-            "jsonPath": ".spec.pipelineRef.name",
-            "name": "Pipeline",
+            "jsonPath": ".spec.gatewayRef.name",
+            "name": "SamplingGateway",
             "type": "string"
           },
           {
@@ -495,10 +495,10 @@
         "name": "v1alpha1",
         "schema": {
           "openAPIV3Schema": {
-            "description": "Auto-generated derived type for ChangeAllowanceSpec via `CustomResource`",
+            "description": "Auto-generated derived type for SamplingAllowanceSpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "What temporary changes may do. Deleting it also ends the changes that it allowed.",
+                "description": "What boosts may do. Deleting it also ends the boosts that it allowed.",
                 "properties": {
                   "approval": {
                     "default": {
@@ -523,7 +523,7 @@
                     "type": "object"
                   },
                   "decides": {
-                    "description": "What a change may decide: `traces`, `logs` or both.",
+                    "description": "What a boost may decide: `traces`, `logs` or both.",
                     "items": {
                       "enum": [
                         "traces",
@@ -550,40 +550,7 @@
                     },
                     "type": "object"
                   },
-                  "keep": {
-                    "description": "Percentages. A minimum above the baseline keeps a change from hiding data.",
-                    "properties": {
-                      "max": {
-                        "format": "double",
-                        "maximum": 100.0,
-                        "minimum": 0.0,
-                        "type": "number"
-                      },
-                      "min": {
-                        "format": "double",
-                        "maximum": 100.0,
-                        "minimum": 0.0,
-                        "type": "number"
-                      }
-                    },
-                    "required": [
-                      "max",
-                      "min"
-                    ],
-                    "type": "object"
-                  },
-                  "lookBack": {
-                    "default": false,
-                    "description": "Whether a change may bring back what was already dropped.",
-                    "type": "boolean"
-                  },
-                  "maxActive": {
-                    "default": 5,
-                    "description": "Changes of this allowance that may be in force at the same time.",
-                    "minimum": 0.0,
-                    "type": "integer"
-                  },
-                  "pipelineRef": {
+                  "gatewayRef": {
                     "properties": {
                       "name": {
                         "type": "string"
@@ -594,9 +561,27 @@
                     ],
                     "type": "object"
                   },
+                  "lookBack": {
+                    "default": false,
+                    "description": "Whether a boost may bring back what was already dropped.",
+                    "type": "boolean"
+                  },
+                  "maxActive": {
+                    "default": 5,
+                    "description": "Boosts of this allowance that may be in force at the same time.",
+                    "minimum": 0.0,
+                    "type": "integer"
+                  },
+                  "maxKeep": {
+                    "description": "The highest percentage that a boost may ask for.",
+                    "format": "double",
+                    "maximum": 100.0,
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
                   "services": {
                     "default": [],
-                    "description": "A change must match one of these services. When empty, it may match any or all.",
+                    "description": "A boost must match one of these services. When empty, it may match any or all.",
                     "items": {
                       "type": "string"
                     },
@@ -604,14 +589,14 @@
                   },
                   "skipTrial": {
                     "default": false,
-                    "description": "Whether a change may go to every engine at once.",
+                    "description": "Whether a boost may go to every engine at once.",
                     "type": "boolean"
                   }
                 },
                 "required": [
                   "decides",
-                  "keep",
-                  "pipelineRef"
+                  "gatewayRef",
+                  "maxKeep"
                 ],
                 "type": "object"
               }
@@ -619,7 +604,7 @@
             "required": [
               "spec"
             ],
-            "title": "ChangeAllowance",
+            "title": "SamplingAllowance",
             "type": "object"
           }
         },
@@ -634,7 +619,7 @@
   "apiVersion": "apiextensions.k8s.io/v1",
   "kind": "CustomResourceDefinition",
   "metadata": {
-    "name": "temporarychanges.hitari.dev"
+    "name": "samplingboosts.hitari.dev"
   },
   "spec": {
     "group": "hitari.dev",
@@ -642,9 +627,9 @@
       "categories": [
         "hitari"
       ],
-      "kind": "TemporaryChange",
-      "plural": "temporarychanges",
-      "singular": "temporarychange"
+      "kind": "SamplingBoost",
+      "plural": "samplingboosts",
+      "singular": "samplingboost"
     },
     "scope": "Namespaced",
     "versions": [
@@ -679,10 +664,10 @@
         "name": "v1alpha1",
         "schema": {
           "openAPIV3Schema": {
-            "description": "Auto-generated derived type for TemporaryChangeSpec via `CustomResource`",
+            "description": "Auto-generated derived type for SamplingBoostSpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "A change with an end. It can't be edited. Deleting it ends it early.",
+                "description": "More detail for a while. It only ever raises what is kept. It can't be edited. Deleting it ends it early.",
                 "properties": {
                   "allowanceRef": {
                     "properties": {
@@ -790,7 +775,7 @@
                 "type": "object",
                 "x-kubernetes-validations": [
                   {
-                    "message": "a temporary change can't be edited, make another one",
+                    "message": "a boost can't be edited, make another one",
                     "rule": "self == oldSelf"
                   }
                 ]
@@ -939,7 +924,7 @@
             "required": [
               "spec"
             ],
-            "title": "TemporaryChange",
+            "title": "SamplingBoost",
             "type": "object"
           }
         },

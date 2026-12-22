@@ -1,5 +1,5 @@
 apiVersion: hitari.dev/v1alpha1
-kind: Pipeline
+kind: SamplingGateway
 metadata:
   name: main
 spec:
@@ -11,11 +11,11 @@ spec:
     logs: 100
 ---
 apiVersion: hitari.dev/v1alpha1
-kind: TelemetryPolicy
+kind: SamplingPolicy
 metadata:
   name: errors
 spec:
-  pipelineRef:
+  gatewayRef:
     name: main
   match:
     error: true

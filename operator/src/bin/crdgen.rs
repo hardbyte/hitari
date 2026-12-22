@@ -1,15 +1,15 @@
 //! Prints the custom resource definitions, for the chart.
 
-use hitari_operator::crd::{ChangeAllowance, Pipeline, TelemetryPolicy, TemporaryChange};
+use hitari_operator::crd::{SamplingAllowance, SamplingBoost, SamplingGateway, SamplingPolicy};
 use kube::CustomResourceExt;
 use serde_json::Value;
 
 fn main() {
     let definitions = [
-        Pipeline::crd(),
-        TelemetryPolicy::crd(),
-        ChangeAllowance::crd(),
-        TemporaryChange::crd(),
+        SamplingGateway::crd(),
+        SamplingPolicy::crd(),
+        SamplingAllowance::crd(),
+        SamplingBoost::crd(),
     ];
     for definition in definitions {
         let mut definition = serde_json::to_value(definition).unwrap();

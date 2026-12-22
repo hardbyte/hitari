@@ -1,4 +1,4 @@
-//! Brings one pipeline's engines to what the resources say.
+//! Brings one gateway's engines to what the resources say.
 //!
 //! What should be in force follows from the resources alone, and what is in force from
 //! the ConfigMap. So the operator can stop at any point and go on from there. Changes are
@@ -21,10 +21,10 @@ use kube::{Api, Client, Resource, ResourceExt};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::changes::{self, admit, duration, finish, is_in_force, is_over};
+use crate::boosts::{self, admit, duration, finish, is_in_force, is_over};
 use crate::crd::{
-    ChangeAllowance, Phase, Pipeline, PipelineStatus, TelemetryPolicy, TemporaryChange,
-    TemporaryChangeStatus,
+    Phase, SamplingAllowance, SamplingBoost, SamplingBoostStatus, SamplingGateway,
+    SamplingGatewayStatus, SamplingPolicy,
 };
 use crate::engines::{self, Images, Saved};
 
@@ -43,10 +43,10 @@ const ALONE_FOR: Duration = Duration::from_secs(240);
 pub struct Context {
     pub client: Client,
     pub images: Images,
-    pub pipelines: Store<Pipeline>,
-    pub policies: Store<TelemetryPolicy>,
-    pub allowances: Store<ChangeAllowance>,
-    pub changes: Store<TemporaryChange>,
+    pub gateways: Store<SamplingGateway>,
+    pub policies: Store<SamplingPolicy>,
+    pub allowances: Store<SamplingAllowance>,
+    pub boosts: Store<SamplingBoost>,
 }
 
 struct Settings {
@@ -57,8 +57,8 @@ struct Settings {
 }
 
 impl Settings {
-    fn of(pipeline: &Pipeline) -> Result<Self, String> {
-        let spec = &pipeline.spec;
+    fn of(gateway: &SamplingGateway) -> Result<Self, String> {
+        let spec = &gateway.spec;
         let settings = Self {
             trial: duration(&spec.trial)?,
             wait: duration(&spec.decision_wait)?,
@@ -104,8 +104,8 @@ struct Todo {
 
 enum Of {
     Baseline,
-    Policy(Arc<TelemetryPolicy>),
-    Change(Arc<TemporaryChange>),
+    Policy(Arc<SamplingPolicy>),
+    Boost(Arc<SamplingBoost>),
 }
 
 impl Pass {
@@ -136,34 +136,34 @@ struct Sync {
     written: HashMap<String, Option<String>>,
 }
 
-pub async fn run(context: Context, key: ObjectRef<Pipeline>) {
+pub async fn run(context: Context, key: ObjectRef<SamplingGateway>) {
     let mut sync = None;
     let mut ticks = tokio::time::interval(Duration::from_secs(1));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        let Some(pipeline) = context.pipelines.get(&key) else {
-            tracing::info!(pipeline = %key, "The pipeline is gone");
+        let Some(gateway) = context.gateways.get(&key) else {
+            tracing::info!(gateway = %key, "The gateway is gone");
             return;
         };
-        if let Err(error) = step(&context, &pipeline, &mut sync).await {
-            tracing::warn!(pipeline = %key, "{error:#}");
+        if let Err(error) = step(&context, &gateway, &mut sync).await {
+            tracing::warn!(gateway = %key, "{error:#}");
         }
     }
 }
 
 async fn step(
     context: &Context,
-    pipeline: &Pipeline,
+    gateway: &SamplingGateway,
     sync: &mut Option<Sync>,
 ) -> anyhow::Result<()> {
-    let settings = match Settings::of(pipeline) {
+    let settings = match Settings::of(gateway) {
         Ok(settings) => settings,
         Err(reason) => {
-            let mut status = pipeline.status.clone().unwrap_or_default();
-            let generation = pipeline.metadata.generation;
+            let mut status = gateway.status.clone().unwrap_or_default();
+            let generation = gateway.metadata.generation;
             set_applied(&mut status.conditions, generation, "Invalid", &reason);
-            write(&context.client, pipeline, pipeline.status.as_ref(), &status).await?;
+            write(&context.client, gateway, gateway.status.as_ref(), &status).await?;
             // What runs goes on as it is.
             if let Some(sync) = sync {
                 sync.service.tick().await;
@@ -172,15 +172,15 @@ async fn step(
         }
     };
     if sync.is_none() {
-        *sync = Some(Sync::start(context, pipeline, &settings).await?);
+        *sync = Some(Sync::start(context, gateway, &settings).await?);
     }
     let current = sync.as_mut().unwrap();
     let result = tokio::time::timeout(PASS_TIMEOUT, async {
-        current.refresh(pipeline, &settings).await?;
-        if current.is_fresh(pipeline) {
-            current.changes(pipeline, &settings).await?;
+        current.refresh(gateway, &settings).await?;
+        if current.is_fresh(gateway) {
+            current.changes(gateway, &settings).await?;
         }
-        current.save(pipeline).await
+        current.save(gateway).await
     });
     let mut result = result
         .await
@@ -191,7 +191,7 @@ async fn step(
     if is_saved && !current.outdated && current.confirmed.elapsed() < ALONE_FOR {
         current.service.tick().await;
         if result.is_ok() {
-            result = current.save(pipeline).await;
+            result = current.save(gateway).await;
         }
     }
     if current.outdated {
@@ -203,26 +203,26 @@ async fn step(
 impl Sync {
     async fn start(
         context: &Context,
-        pipeline: &Pipeline,
+        gateway: &SamplingGateway,
         settings: &Settings,
     ) -> anyhow::Result<Self> {
         let client = &context.client;
-        let (saved, resource_version) = engines::read(client, pipeline).await?;
+        let (saved, resource_version) = engines::read(client, gateway).await?;
         let saved = match saved {
             Some(saved) => saved,
             None => {
                 // Nothing runs yet that a trial could protect.
-                let policies = policies(context, pipeline)
+                let policies = policies(context, gateway)
                     .into_iter()
                     .map(|policy| (id(&*policy), wanted(&policy)))
                     .filter(|(_, policy)| policy.validate().is_ok());
-                engines::first(pipeline, policies.collect(), hitari::policy::now())
+                engines::first(gateway, policies.collect(), hitari::policy::now())
             }
         };
-        let token = engines::token(client, pipeline).await?;
+        let token = engines::token(client, gateway).await?;
         Ok(Self {
             context: context.clone(),
-            service: service(pipeline, settings, &saved, &token)?,
+            service: service(gateway, settings, &saved, &token)?,
             config: (settings.trial, settings.max_share, token),
             saved,
             resource_version,
@@ -236,9 +236,13 @@ impl Sync {
         })
     }
 
-    /// Applies the engines' resources from time to time, and when the pipeline changed.
-    async fn refresh(&mut self, pipeline: &Pipeline, settings: &Settings) -> anyhow::Result<()> {
-        let generation = pipeline.metadata.generation;
+    /// Applies the engines' resources from time to time, and when the gateway changed.
+    async fn refresh(
+        &mut self,
+        gateway: &SamplingGateway,
+        settings: &Settings,
+    ) -> anyhow::Result<()> {
+        let generation = gateway.metadata.generation;
         if let Some((at, seen)) = self.refreshed
             && at.elapsed() < REFRESH
             && seen == generation
@@ -246,15 +250,15 @@ impl Sync {
             return Ok(());
         }
         let client = &self.context.client;
-        let token = engines::token(client, pipeline).await?;
-        self.write_saved(pipeline, self.saved.clone()).await?;
+        let token = engines::token(client, gateway).await?;
+        self.write_saved(gateway, self.saved.clone()).await?;
         let client = &self.context.client;
         let images = &self.context.images;
         let wait = settings.wait.as_millis();
-        self.ready = engines::deploy(client, pipeline, images, &token, wait).await?;
+        self.ready = engines::deploy(client, gateway, images, &token, wait).await?;
         let config = (settings.trial, settings.max_share, token);
         if config != self.config && self.service.is_idle().await && self.rolling.is_none() {
-            self.service = service(pipeline, settings, &self.saved, &config.2)?;
+            self.service = service(gateway, settings, &self.saved, &config.2)?;
             self.config = config;
         }
         self.refreshed = Some((Instant::now(), generation));
@@ -263,42 +267,42 @@ impl Sync {
 
     /// Whether the stores show what was written last. Acting on older statuses would
     /// repeat steps.
-    fn is_fresh(&mut self, pipeline: &Pipeline) -> bool {
+    fn is_fresh(&mut self, gateway: &SamplingGateway) -> bool {
         let context = &self.context;
         let mut seen: HashMap<String, Option<String>> = HashMap::new();
         seen.extend(context.policies.state().iter().map(|o| seen_as(&**o)));
-        seen.extend(context.changes.state().iter().map(|o| seen_as(&**o)));
-        seen.extend([seen_as(pipeline)]);
+        seen.extend(context.boosts.state().iter().map(|o| seen_as(&**o)));
+        seen.extend([seen_as(gateway)]);
         self.written
             .retain(|uid, before| seen.get(uid) == Some(before));
         self.written.is_empty()
     }
 
-    async fn save(&mut self, pipeline: &Pipeline) -> anyhow::Result<()> {
+    async fn save(&mut self, gateway: &SamplingGateway) -> anyhow::Result<()> {
         let saved = Saved {
             version: self.service.stable().await,
             last: self.service.last().await,
         };
         if saved != self.saved {
-            self.write_saved(pipeline, saved).await?;
+            self.write_saved(gateway, saved).await?;
         }
         Ok(())
     }
 
-    async fn write_saved(&mut self, pipeline: &Pipeline, new: Saved) -> anyhow::Result<()> {
+    async fn write_saved(&mut self, gateway: &SamplingGateway, new: Saved) -> anyhow::Result<()> {
         let client = &self.context.client;
         let version = self.resource_version.as_deref();
-        let mut written = engines::save(client, pipeline, &new, version).await;
+        let mut written = engines::save(client, gateway, &new, version).await;
         if let Err(kube::Error::Api(status)) = &written
             && status.code == 409
         {
             // Someone labelled, deleted or broke it, or there is another operator.
-            let (found, version) = engines::read(client, pipeline).await?;
+            let (found, version) = engines::read(client, gateway).await?;
             if found.is_some_and(|found| found != self.saved && found != new) {
                 self.outdated = true;
                 anyhow::bail!("another operator changed what is in force");
             }
-            written = engines::save(client, pipeline, &new, version.as_deref()).await;
+            written = engines::save(client, gateway, &new, version.as_deref()).await;
         }
         self.resource_version = written.context("cannot save what is in force")?;
         self.saved = new;
@@ -307,7 +311,11 @@ impl Sync {
     }
 
     /// One pass over the resources. It starts one change at most.
-    async fn changes(&mut self, pipeline: &Pipeline, settings: &Settings) -> anyhow::Result<()> {
+    async fn changes(
+        &mut self,
+        gateway: &SamplingGateway,
+        settings: &Settings,
+    ) -> anyhow::Result<()> {
         let mut pass = Pass {
             now: Timestamp::now(),
             stable: self.service.stable().await,
@@ -315,8 +323,8 @@ impl Sync {
             wanted: HashSet::new(),
             todo: Vec::new(),
         };
-        self.temporary(pipeline, settings, &mut pass).await?;
-        let mut conditions = self.lasting(pipeline, &mut pass).await?;
+        self.step_boosts(gateway, settings, &mut pass).await?;
+        let mut conditions = self.lasting(gateway, &mut pass).await?;
         // Until here, a write that failed makes the next pass see the failure again.
         if self.service.is_idle().await {
             self.rolling = None;
@@ -329,21 +337,18 @@ impl Sync {
             if !todo.options.now && !self.service.is_idle().await {
                 break;
             }
-            if self
-                .begin(pipeline, todo, &mut conditions, pass.now)
-                .await?
-            {
+            if self.begin(gateway, todo, &mut conditions, pass.now).await? {
                 break;
             }
         }
 
-        let next = PipelineStatus {
-            observed_generation: pipeline.metadata.generation,
+        let next = SamplingGatewayStatus {
+            observed_generation: gateway.metadata.generation,
             version: Some(self.service.stable().await.version),
             ready_engines: Some(self.ready),
             conditions,
         };
-        self.write(pipeline, pipeline.status.as_ref(), &next).await
+        self.write(gateway, gateway.status.as_ref(), &next).await
     }
 
     /// Why the last change was undone, if it was.
@@ -353,10 +358,10 @@ impl Sync {
         (entry.outcome == Outcome::RolledBack).then(|| (rolling, entry.reason.unwrap_or_default()))
     }
 
-    /// Takes the temporary changes a step further.
-    async fn temporary(
+    /// Takes the boosts a step further.
+    async fn step_boosts(
         &mut self,
-        pipeline: &Pipeline,
+        gateway: &SamplingGateway,
         settings: &Settings,
         pass: &mut Pass,
     ) -> anyhow::Result<()> {
@@ -366,40 +371,40 @@ impl Sync {
         if count {
             self.counted = Some(Instant::now());
         }
-        let mine = changes(&self.context, pipeline);
+        let mine = boosts(&self.context, gateway);
         let mut active: HashMap<String, u32> = HashMap::new();
-        for (change, _) in &mine {
-            if is_in_force(&status(change), pass.now) {
-                let allowance = change.spec.allowance_ref.name.clone();
+        for (boost, _) in &mine {
+            if is_in_force(&status(boost), pass.now) {
+                let allowance = boost.spec.allowance_ref.name.clone();
                 *active.entry(allowance).or_default() += 1;
             }
         }
-        for (change, allowance) in mine {
-            let id = id(&*change);
-            let old = status(&change);
+        for (boost, allowance) in mine {
+            let id = id(&*boost);
+            let old = status(&boost);
             if is_over(&old) {
                 let ended = old.ended_at.map_or(pass.now, |at| at.0);
                 if pass.now.duration_since(ended).unsigned_abs() > settings.retention {
-                    let api: Api<TemporaryChange> = api(&self.context.client, &*change);
+                    let api: Api<SamplingBoost> = api(&self.context.client, &*boost);
                     let params = DeleteParams::default();
-                    api.delete(&change.name_any(), &params).await?;
+                    api.delete(&boost.name_any(), &params).await?;
                 }
                 continue;
             }
             if matches!(old.phase, Phase::Pending | Phase::PendingApproval) {
                 let active = active.entry(allowance.name_any()).or_default();
-                let mut next = admit(&change.spec, &old, &allowance.spec, *active, pass.now);
+                let mut next = admit(&boost.spec, &old, &allowance.spec, *active, pass.now);
                 if next.phase == Phase::Trial {
                     *active += 1;
                 }
                 if next.phase == Phase::PendingApproval && next.preview.is_none() {
                     // For whoever decides. It may have to wait for the engines to start.
                     let mut set = pass.stable.set.clone();
-                    let policy = changes::policy(&change.spec, None);
+                    let policy = boosts::policy(&boost.spec, None);
                     set.policies.insert(id, policy);
                     next.preview = self.service.preview(&set).await.ok();
                 }
-                self.write(&*change, change.status.as_ref(), &next).await?;
+                self.write(&*boost, boost.status.as_ref(), &next).await?;
                 continue;
             }
 
@@ -429,30 +434,30 @@ impl Sync {
             } else {
                 pass.wanted.insert(id.clone());
                 pass.todo.push(Todo {
-                    policy: Some(changes::policy(&change.spec, old.expires_at.as_ref())),
+                    policy: Some(boosts::policy(&boost.spec, old.expires_at.as_ref())),
                     id,
                     options: Options {
-                        look_back: change.spec.look_back,
-                        now: change.spec.skip_trial,
+                        look_back: boost.spec.look_back,
+                        now: boost.spec.skip_trial,
                         ..Options::default()
                     },
-                    of: Of::Change(change),
+                    of: Of::Boost(boost),
                 });
                 continue;
             }
-            self.write(&*change, change.status.as_ref(), &next).await?;
+            self.write(&*boost, boost.status.as_ref(), &next).await?;
         }
         Ok(())
     }
 
     /// Compares the lasting policies and the baseline with what is in force. Returns the
-    /// pipeline's conditions.
+    /// gateway's conditions.
     async fn lasting(
         &mut self,
-        pipeline: &Pipeline,
+        gateway: &SamplingGateway,
         pass: &mut Pass,
     ) -> anyhow::Result<Vec<Condition>> {
-        for object in policies(&self.context, pipeline) {
+        for object in policies(&self.context, gateway) {
             let (id, policy) = (id(&*object), wanted(&object));
             pass.wanted.insert(id.clone());
             let mut next = object.status.clone().unwrap_or_default();
@@ -481,10 +486,10 @@ impl Sync {
             self.write(&*object, object.status.as_ref(), &next).await?;
         }
 
-        let status = pipeline.status.clone().unwrap_or_default();
+        let status = gateway.status.clone().unwrap_or_default();
         let mut conditions = status.conditions;
-        let generation = pipeline.metadata.generation;
-        if pass.stable.set.baseline == pipeline.spec.baseline {
+        let generation = gateway.metadata.generation;
+        if pass.stable.set.baseline == gateway.spec.baseline {
             set_applied(&mut conditions, generation, "Applied", "in force");
         } else if let Some(reason) = pass.failure_of(BASELINE) {
             let tried = pass
@@ -496,7 +501,7 @@ impl Sync {
             pass.todo.push(Todo {
                 id: BASELINE.into(),
                 policy: None,
-                // Whoever owns the pipeline may keep as much as they like.
+                // Whoever owns the gateway may keep as much as they like.
                 options: Options {
                     force: true,
                     ..Options::default()
@@ -542,7 +547,7 @@ impl Sync {
     /// Starts a change and tells so in its status. Returns whether it started.
     async fn begin(
         &mut self,
-        pipeline: &Pipeline,
+        gateway: &SamplingGateway,
         todo: Todo,
         conditions: &mut Vec<Condition>,
         now: Timestamp,
@@ -556,7 +561,7 @@ impl Sync {
         let changed = self.service.change(id.clone(), options, |set| {
             match policy {
                 Some(policy) => _ = set.policies.insert(id.clone(), policy),
-                None => set.baseline = pipeline.spec.baseline,
+                None => set.baseline = gateway.spec.baseline,
             }
             Ok(())
         });
@@ -572,16 +577,16 @@ impl Sync {
             self.rolling = Some(Rolling {
                 id,
                 generation: match &of {
-                    Of::Baseline => pipeline.metadata.generation,
+                    Of::Baseline => gateway.metadata.generation,
                     Of::Policy(object) => object.metadata.generation,
-                    Of::Change(object) => object.metadata.generation,
+                    Of::Boost(object) => object.metadata.generation,
                 },
                 version: changed.version,
             });
         }
         match of {
             Of::Baseline => {
-                set_applied(conditions, pipeline.metadata.generation, reason, &message);
+                set_applied(conditions, gateway.metadata.generation, reason, &message);
             }
             Of::Policy(object) => {
                 let mut next = object.status.clone().unwrap_or_default();
@@ -589,7 +594,7 @@ impl Sync {
                 set_applied(&mut next.conditions, generation, reason, &message);
                 self.write(&*object, object.status.as_ref(), &next).await?;
             }
-            Of::Change(object) => {
+            Of::Boost(object) => {
                 let mut next = status(&object);
                 match &changed {
                     Err(Error::Unavailable(_)) => next.message = message,
@@ -624,13 +629,13 @@ impl Sync {
 }
 
 fn service(
-    pipeline: &Pipeline,
+    gateway: &SamplingGateway,
     settings: &Settings,
     saved: &Saved,
     token: &str,
 ) -> anyhow::Result<Arc<Service>> {
     let config = Config {
-        engines: engines::address(pipeline),
+        engines: engines::address(gateway),
         canary: settings.trial,
         max_share: settings.max_share,
         file: None,
@@ -643,87 +648,87 @@ fn service(
 /// Resources of different kinds can have the same name.
 fn id<K: Resource<DynamicType = ()>>(object: &K) -> String {
     let kind = match &*K::kind(&()) {
-        "TelemetryPolicy" => "policy",
-        _ => "change",
+        "SamplingPolicy" => "policy",
+        _ => "boost",
     };
     format!("{kind}/{}", object.name_any())
 }
 
-fn wanted(policy: &TelemetryPolicy) -> Policy {
+fn wanted(policy: &SamplingPolicy) -> Policy {
     policy.spec.policy(&policy.name_any())
 }
 
-fn status(change: &TemporaryChange) -> TemporaryChangeStatus {
-    change.status.clone().unwrap_or_default()
+fn status(boost: &SamplingBoost) -> SamplingBoostStatus {
+    boost.status.clone().unwrap_or_default()
 }
 
-fn policies(context: &Context, pipeline: &Pipeline) -> Vec<Arc<TelemetryPolicy>> {
-    let (name, namespace) = (pipeline.name_any(), pipeline.namespace());
+fn policies(context: &Context, gateway: &SamplingGateway) -> Vec<Arc<SamplingPolicy>> {
+    let (name, namespace) = (gateway.name_any(), gateway.namespace());
     let mut policies = context.policies.state();
     policies
-        .retain(|policy| policy.namespace() == namespace && policy.spec.pipeline_ref.name == name);
+        .retain(|policy| policy.namespace() == namespace && policy.spec.gateway_ref.name == name);
     policies
 }
 
-/// The pipeline's changes, oldest first, with their allowances.
-fn changes(
+/// The gateway's boosts, oldest first, with their allowances.
+fn boosts(
     context: &Context,
-    pipeline: &Pipeline,
-) -> Vec<(Arc<TemporaryChange>, Arc<ChangeAllowance>)> {
-    let namespace = pipeline.namespace().unwrap_or_default();
+    gateway: &SamplingGateway,
+) -> Vec<(Arc<SamplingBoost>, Arc<SamplingAllowance>)> {
+    let namespace = gateway.namespace().unwrap_or_default();
     let mut mine: Vec<_> = context
-        .changes
+        .boosts
         .state()
         .into_iter()
-        .filter(|change| change.namespace().as_ref() == Some(&namespace))
-        .filter_map(|change| {
-            let name = &change.spec.allowance_ref.name;
+        .filter(|boost| boost.namespace().as_ref() == Some(&namespace))
+        .filter_map(|boost| {
+            let name = &boost.spec.allowance_ref.name;
             let allowance = context
                 .allowances
                 .get(&ObjectRef::new(name).within(&namespace))?;
-            (allowance.spec.pipeline_ref.name == pipeline.name_any()).then_some((change, allowance))
+            (allowance.spec.gateway_ref.name == gateway.name_any()).then_some((boost, allowance))
         })
         .collect();
-    mine.sort_by_key(|(change, _)| (change.creation_timestamp(), change.name_any()));
+    mine.sort_by_key(|(boost, _)| (boost.creation_timestamp(), boost.name_any()));
     mine
 }
 
-/// Tells about resources that belong to no pipeline.
+/// Tells about resources that belong to no gateway.
 pub async fn orphans(context: &Context) -> anyhow::Result<()> {
     let client = &context.client;
-    let has_pipeline = |name: &str, namespace: Option<String>| {
+    let has_gateway = |name: &str, namespace: Option<String>| {
         let key = ObjectRef::new(name).within(&namespace.unwrap_or_default());
-        context.pipelines.get(&key).is_some()
+        context.gateways.get(&key).is_some()
     };
     for policy in context.policies.state() {
-        let name = &policy.spec.pipeline_ref.name;
-        if !has_pipeline(name, policy.namespace()) {
+        let name = &policy.spec.gateway_ref.name;
+        if !has_gateway(name, policy.namespace()) {
             let mut next = policy.status.clone().unwrap_or_default();
-            let message = format!("there is no Pipeline {name}");
+            let message = format!("there is no SamplingGateway {name}");
             let generation = policy.metadata.generation;
-            set_applied(&mut next.conditions, generation, "NoPipeline", &message);
+            set_applied(&mut next.conditions, generation, "NoGateway", &message);
             write(client, &*policy, policy.status.as_ref(), &next).await?;
         }
     }
     let now = Timestamp::now();
-    for change in context.changes.state() {
-        let old = status(&change);
-        let name = &change.spec.allowance_ref.name;
-        let namespace = change.namespace();
+    for boost in context.boosts.state() {
+        let old = status(&boost);
+        let name = &boost.spec.allowance_ref.name;
+        let namespace = boost.namespace();
         let key = ObjectRef::new(name).within(namespace.as_deref().unwrap_or_default());
         let allowance = context.allowances.get(&key);
         let message = match allowance {
-            None => format!("there is no ChangeAllowance {name}"),
+            None => format!("there is no SamplingAllowance {name}"),
             Some(allowance) => {
-                let pipeline = &allowance.spec.pipeline_ref.name;
-                if has_pipeline(pipeline, namespace) {
+                let gateway = &allowance.spec.gateway_ref.name;
+                if has_gateway(gateway, namespace) {
                     continue;
                 }
-                format!("there is no Pipeline {pipeline}")
+                format!("there is no SamplingGateway {gateway}")
             }
         };
         // The others may be on their way, when all are created at the same time.
-        let age = change
+        let age = boost
             .creation_timestamp()
             .map(|at| now.duration_since(at.0));
         if is_over(&old) || age.is_none_or(|age| age.as_secs() < 30) {
@@ -734,7 +739,7 @@ pub async fn orphans(context: &Context) -> anyhow::Result<()> {
             _ => Phase::Failed,
         };
         let next = finish(old, phase, message, now);
-        write(client, &*change, change.status.as_ref(), &next).await?;
+        write(client, &*boost, boost.status.as_ref(), &next).await?;
     }
     Ok(())
 }

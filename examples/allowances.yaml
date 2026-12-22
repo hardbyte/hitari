@@ -1,16 +1,14 @@
 # For a quick look at one service. Nobody has to approve it.
 apiVersion: hitari.dev/v1alpha1
-kind: ChangeAllowance
+kind: SamplingAllowance
 metadata:
   name: look-closer
 spec:
-  pipelineRef:
+  gatewayRef:
     name: main
   decides: [traces, logs]
   services: [shop]
-  keep:
-    min: 5
-    max: 100
+  maxKeep: 100
   duration:
     default: 30m
     max: 2h
@@ -20,16 +18,14 @@ spec:
 ---
 # For anything else. Someone else has to approve it.
 apiVersion: hitari.dev/v1alpha1
-kind: ChangeAllowance
+kind: SamplingAllowance
 metadata:
   name: incident
 spec:
-  pipelineRef:
+  gatewayRef:
     name: main
   decides: [traces, logs]
-  keep:
-    min: 0
-    max: 100
+  maxKeep: 100
   duration:
     default: 1h
     max: 8h
@@ -44,10 +40,10 @@ metadata:
   name: hitari-requester
 rules:
   - apiGroups: [hitari.dev]
-    resources: [temporarychanges]
+    resources: [samplingboosts]
     verbs: [get, list, watch, create, delete]
   - apiGroups: [hitari.dev]
-    resources: [changeallowances]
+    resources: [samplingallowances]
     verbs: [get, list, watch, use]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -56,12 +52,12 @@ metadata:
   name: hitari-approver
 rules:
   - apiGroups: [hitari.dev]
-    resources: [temporarychanges]
+    resources: [samplingboosts]
     verbs: [get, list, watch]
   - apiGroups: [hitari.dev]
-    resources: [temporarychanges/status]
+    resources: [samplingboosts/status]
     verbs: [get, patch]
   - apiGroups: [hitari.dev]
-    resources: [changeallowances]
+    resources: [samplingallowances]
     resourceNames: [incident]
     verbs: [approve]

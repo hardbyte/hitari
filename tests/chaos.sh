@@ -48,11 +48,11 @@ setup() {
     k create configmap alloy --from-literal=config.alloy="$(
         sed 's/hostname = "engine"/hostname = "main-engines"/' "$ALLOY")" >/dev/null
     k apply -f - >/dev/null <<EOF
-{"apiVersion": "hitari.dev/v1alpha1", "kind": "Pipeline", "metadata": {"name": "main"},
+{"apiVersion": "hitari.dev/v1alpha1", "kind": "SamplingGateway", "metadata": {"name": "main"},
  "spec": {"engine": "$ENGINE", "forwardTo": "http://backend:4317", "trial": "8s",
           "baseline": {"traces": 100, "logs": 100}, "maxShare": 1, "memoryMib": ${4:-256}}}
 EOF
-    eventually 90 2 k get pipeline main -o jsonpath='{.status.readyEngines}'
+    eventually 90 2 k get samplinggateway main -o jsonpath='{.status.readyEngines}'
     sed '/^kind: RoleBinding/,$d; s/value: "36000"/value: "'"$2"'"/; s/value: "100"/value: "'"$1"'"/
         s/^          value: "'"$1"'"/&\n        - { name: SINK_DOWN, value: "'"$3"'" }\n        - { name: SETTLE_SECONDS, value: "45" }/
         s/^  terminationGracePeriodSeconds: 0/&\n  restartPolicy: Never/' tests/cluster/load.yaml |
@@ -74,12 +74,12 @@ count() {
 }
 policy() {
     k apply -f - >/dev/null <<EOF
-{"apiVersion": "hitari.dev/v1alpha1", "kind": "TelemetryPolicy", "metadata": {"name": "$1"},
- "spec": {"pipelineRef": {"name": "main"}, "match": {"service": "$1"}, "keep": 50}}
+{"apiVersion": "hitari.dev/v1alpha1", "kind": "SamplingPolicy", "metadata": {"name": "$1"},
+ "spec": {"gatewayRef": {"name": "main"}, "match": {"service": "$1"}, "keep": 50}}
 EOF
 }
 applied() {
-    k get telemetrypolicy "$1" -o jsonpath='{.status.conditions[?(@.type=="Applied")].reason}'
+    k get samplingpolicy "$1" -o jsonpath='{.status.conditions[?(@.type=="Applied")].reason}'
 }
 
 # Each engine holds up to five seconds of traces that it hasn't decided on, and what comes
@@ -122,7 +122,7 @@ canary-killed() {
     eventually 60 Applied applied other
     count $((HELD * 2))
 }
-# The parts that all pipelines share, one after the other.
+# The parts that all gateways share, one after the other.
 control-plane() {
     setup 50 220 ''
     local system='kubectl -n hitari-system' manifests=/etc/kubernetes/manifests

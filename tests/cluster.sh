@@ -15,7 +15,7 @@ k() { kubectl -n "$ns" "$@"; }
 step() { printf '\n== %s\n' "$*"; }
 fail() {
     echo "FAILED: $*" >&2
-    k get pipelines,telemetrypolicies,temporarychanges -o wide >&2
+    k get samplinggateways,samplingpolicies,samplingboosts -o wide >&2
     kubectl -n hitari-system logs deploy/hitari-operator --tail=8 | cut -c1-400 >&2
     exit 1
 }
@@ -40,24 +40,24 @@ refused() {
     [[ $got == *"$text"* ]] || fail "'$got' does not say '$text'"
     echo "ok: ${got:0:220}"
 }
-change() { # change <name> <user> <spec as JSON>
+boost() { # boost <name> <user> <spec as JSON>
     k create --as="$2" -f - <<EOF
-{"apiVersion": "hitari.dev/v1alpha1", "kind": "TemporaryChange", "metadata": {"name": "$1"},
+{"apiVersion": "hitari.dev/v1alpha1", "kind": "SamplingBoost", "metadata": {"name": "$1"},
  "spec": $(jq -c --arg by "$2" '{requestedBy: $by, reason: "a test"} + .' <<<"$3")}
 EOF
 }
-phase() { k get temporarychange "$1" -o jsonpath='{.status.phase}: {.status.message}'; }
-status() { k get temporarychange "$1" -o json | jq -r ".status.$2"; }
+phase() { k get samplingboost "$1" -o jsonpath='{.status.phase}: {.status.message}'; }
+status() { k get samplingboost "$1" -o json | jq -r ".status.$2"; }
 applied() {
-    k get telemetrypolicy "$1" \
+    k get samplingpolicy "$1" \
         -o jsonpath='{.status.conditions[0].reason}: {.status.conditions[0].message}'
 }
 in_force() {
     k get configmap main-engines -o json | jq -c '.data["policies.json"] | fromjson
         | .set.policies | map_values(.keep | floor)'
 }
-decide() { # decide <change> <user> <approved>
-    k patch temporarychange "$1" --as="$2" --subresource=status --type=merge \
+decide() { # decide <boost> <user> <approved>
+    k patch samplingboost "$1" --as="$2" --subresource=status --type=merge \
         -p "{\"status\": {\"decision\": {\"approved\": $3, \"by\": \"$2\"}}}"
 }
 arrived() { k logs load --tail=1 | grep -o '{.*}'; }
@@ -73,16 +73,16 @@ trap 'kubectl delete namespace "$ns" --wait=false >/dev/null' EXIT
 k create configmap alloy --from-literal=config.alloy="$(
     sed 's/hostname = "engine"/hostname = "main-engines"/' config/alloy.alloy)"
 k apply -f tests/cluster/load.yaml -f examples/allowances.yaml
-sed "s/engine: Small/engine: $ENGINE/; s/^  replicas: 2/  trial: 8s\n&/" examples/pipeline.yaml |
+sed "s/engine: Small/engine: $ENGINE/; s/^  replicas: 2/  trial: 8s\n&/" examples/gateway.yaml |
     k apply -f -
 
 step "The engines run and forward errors"
-eventually 90 2 k get pipeline main -o jsonpath='{.status.readyEngines}'
+eventually 90 2 k get samplinggateway main -o jsonpath='{.status.readyEngines}'
 eventually 60 'Applied: *' applied errors
 eventually 60 '*"errors":[1-9]*' arrived
 
-step "A temporary change goes through its trial, reaches back and ends by itself"
-change look ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $customer,
+step "A boost goes through its trial, reaches back and ends by itself"
+boost look ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $customer,
     \"duration\": \"35s\", \"lookBack\": true}"
 eventually 20 'Trial: runs*' phase look
 eventually 30 'Active: *' phase look
@@ -92,47 +92,47 @@ eventually 40 'Ended: *' phase look
 eventually 10 '{"policy/errors":100}' in_force
 
 step "Limits hold"
-for spec in '"decides": "traces", "match": {"service": "stock"}, "keep": 50' "$plain, \"keep\": 1" \
+for spec in '"decides": "traces", "match": {"service": "stock"}, "keep": 50' \
     "$customer, \"duration\": \"3h\"" "$customer, \"skipTrial\": true"; do
-    k delete temporarychange over --ignore-not-found >/dev/null
-    change over ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $spec}" >/dev/null
+    k delete samplingboost over --ignore-not-found >/dev/null
+    boost over ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $spec}" >/dev/null
     eventually 10 'Denied: *' phase over
 done
-change much ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $plain, \"keep\": 100}"
+boost much ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $plain, \"keep\": 100}"
 eventually 20 'Failed: would keep *over the limit*' phase much
 
 step "Only the right people ask and approve"
 allowance='"allowanceRef": {"name": "incident"}'
-refused 'dan may not use' change x dan "{$allowance, $customer}"
-refused 'requestedBy must be ana' change x ana "{$allowance, $customer, \"requestedBy\": \"ben\"}"
-change asked ana "{$allowance, $customer, \"skipTrial\": true}"
+refused 'dan may not use' boost x dan "{$allowance, $customer}"
+refused 'requestedBy must be ana' boost x ana "{$allowance, $customer, \"requestedBy\": \"ben\"}"
+boost asked ana "{$allowance, $customer, \"skipTrial\": true}"
 eventually 10 'PendingApproval: *' phase asked
 eventually 10 '[1-9]*' status asked preview.wouldKeep
-refused "can't be edited" k patch temporarychange asked --type=merge -p '{"spec": {"keep": 1}}'
+refused "can't be edited" k patch samplingboost asked --type=merge -p '{"spec": {"keep": 1}}'
 refused 'someone else' decide asked ana true
 refused 'dan may not approve' decide asked dan true
-refused 'only the operator' k patch temporarychange asked --as=ben --subresource=status \
+refused 'only the operator' k patch samplingboost asked --as=ben --subresource=status \
     --type=merge -p '{"status": {"phase": "Active"}}'
-refused 'decision.by must be ben' k patch temporarychange asked --as=ben --subresource=status \
+refused 'decision.by must be ben' k patch samplingboost asked --as=ben --subresource=status \
     --type=merge -p '{"status": {"decision": {"approved": true, "by": "ana"}}}'
 decide asked ben true
 # It skips the trial.
 eventually 6 'Active: *' phase asked
-change unwanted ana "{$allowance, $customer}"
+boost unwanted ana "{$allowance, $customer}"
 eventually 10 'PendingApproval: *' phase unwanted
 decide unwanted ben false
 eventually 10 'Denied: denied by ben' phase unwanted
 
-step "Deleting a change ends it"
-eventually 10 '*"change/asked":100*' in_force
-k delete temporarychange asked --as=ana
+step "Deleting a boost ends it"
+eventually 10 '*"boost/asked":100*' in_force
+k delete samplingboost asked --as=ana
 eventually 5 '{"policy/errors":100}' in_force
 
 step "A lasting policy that keeps too much is not applied, and the last good one stays"
 policy() {
     k apply -f - <<EOF
-{"apiVersion": "hitari.dev/v1alpha1", "kind": "TelemetryPolicy", "metadata": {"name": "books"},
- "spec": {"pipelineRef": {"name": "main"}, "match": {"spanName": "GET /books/{id}"}, "keep": $1}}
+{"apiVersion": "hitari.dev/v1alpha1", "kind": "SamplingPolicy", "metadata": {"name": "books"},
+ "spec": {"gatewayRef": {"name": "main"}, "match": {"spanName": "GET /books/{id}"}, "keep": $1}}
 EOF
 }
 policy 10
@@ -144,13 +144,13 @@ policy 12
 eventually 30 'Applied: *' applied books
 eventually 5 '{"policy/books":12,"policy/errors":100}' in_force
 
-step "A change ends while the operator is down"
-change unattended ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $customer, \"duration\": \"30s\"}"
+step "A boost ends while the operator is down"
+boost unattended ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $customer, \"duration\": \"30s\"}"
 eventually 25 'Active: *' phase unattended
 kubectl -n hitari-system scale deploy/hitari-operator --replicas=0 >/dev/null
 kubectl -n hitari-system wait --for=delete pod -l app.kubernetes.io/name=hitari-operator \
     --timeout=60s
-sleep 28 # The change ends, and the engines decide on what came before.
+sleep 28 # The boost ends, and the engines decide on what came before.
 before=$(arrived | jq .customer)
 sleep 11
 after=$(arrived | jq .customer)

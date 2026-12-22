@@ -52,18 +52,18 @@ metadata:
   name: {{ .Release.Name }}-operator
 rules:
   - apiGroups: [hitari.dev]
-    resources: [pipelines, telemetrypolicies, changeallowances, temporarychanges]
+    resources: [samplinggateways, samplingpolicies, samplingallowances, samplingboosts]
     verbs: [get, list, watch]
   - apiGroups: [hitari.dev]
-    resources: [pipelines/status, telemetrypolicies/status, temporarychanges/status]
+    resources: [samplinggateways/status, samplingpolicies/status, samplingboosts/status]
     verbs: [update]
   - apiGroups: [hitari.dev]
-    resources: [temporarychanges]
+    resources: [samplingboosts]
     # `manage` is not a verb of the API server. The admission policies ask for it.
     verbs: [delete, manage]
   - apiGroups: [hitari.dev]
-    # To own what it makes for a pipeline.
-    resources: [pipelines/finalizers]
+    # To own what it makes for a gateway.
+    resources: [samplinggateways/finalizers]
     verbs: [update]
   - apiGroups: [""]
     resources: [configmaps, services]

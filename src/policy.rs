@@ -80,6 +80,10 @@ pub struct Policy {
     pub r#match: Match,
     /// Percentage of what matches to keep.
     pub keep: f64,
+    /// It can only raise a share, over the other policies and the baseline. Without it, a
+    /// policy that matches also replaces the baseline with a lower share.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub boost: bool,
     /// Unix seconds. The policy stops matching at this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
@@ -167,23 +171,29 @@ impl PolicySet {
     }
 
     fn share(&self, decides: Decides, now: u64, matches: impl Fn(&Match) -> bool) -> Share<'_> {
-        self.policies
-            .iter()
-            .filter(|(_, policy)| policy.decides == decides)
-            .filter(|(_, policy)| policy.expires_at.is_none_or(|at| now < at))
-            .filter(|(_, policy)| matches(&policy.r#match))
-            .map(|(id, policy)| Share {
-                percentage: policy.keep,
-                policy: Some(id),
-            })
-            .max_by(|a, b| a.percentage.total_cmp(&b.percentage))
-            .unwrap_or(Share {
-                percentage: match decides {
-                    Decides::Traces => self.baseline.traces,
-                    Decides::Logs => self.baseline.logs,
-                },
-                policy: None,
-            })
+        let highest = |boost: bool| {
+            self.policies
+                .iter()
+                .filter(|(_, policy)| policy.boost == boost && policy.decides == decides)
+                .filter(|(_, policy)| policy.expires_at.is_none_or(|at| now < at))
+                .filter(|(_, policy)| matches(&policy.r#match))
+                .map(|(id, policy)| Share {
+                    percentage: policy.keep,
+                    policy: Some(id),
+                })
+                .max_by(|a, b| a.percentage.total_cmp(&b.percentage))
+        };
+        let share = highest(false).unwrap_or(Share {
+            percentage: match decides {
+                Decides::Traces => self.baseline.traces,
+                Decides::Logs => self.baseline.logs,
+            },
+            policy: None,
+        });
+        match highest(true) {
+            Some(boost) if boost.percentage > share.percentage => boost,
+            _ => share,
+        }
     }
 }
 
@@ -456,6 +466,20 @@ mod tests {
         assert_eq!(policy("health", 2), Some("errors"));
         assert_eq!(policy("health", 1), Some("health"));
         assert_eq!(policy("other", 1), None);
+    }
+
+    #[test]
+    fn a_boost_never_lowers_a_share() {
+        for (keep, expected) in [(0.0, 5.0), (50.0, 50.0)] {
+            let json = serde_json::json!({"baseline": {"traces": 5}, "policies": {
+                "x": {"owner": "a", "match": {"spanName": "x"}, "keep": keep, "boost": true},
+                "y": {"owner": "a", "match": {"spanName": "y"}, "keep": 90},
+                "z": {"owner": "a", "match": {"spanName": "y"}, "keep": keep, "boost": true}}});
+            let set = set(&json.to_string());
+            let share = |name| set.trace_share(&trace(name, 0), [].iter(), 0).percentage;
+            assert_eq!(share("x"), expected);
+            assert_eq!(share("y"), 90.0);
+        }
     }
 
     #[test]

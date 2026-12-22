@@ -1,4 +1,4 @@
-//! What a temporary change may do, and the steps of its life that need no engine.
+//! What a boost may do, and the steps of its life that need no engine.
 
 use std::time::Duration;
 
@@ -7,32 +7,31 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use k8s_openapi::jiff::Timestamp;
 
 use crate::crd::{
-    ApprovalMode, ChangeAllowanceSpec, Phase, TemporaryChangeSpec, TemporaryChangeStatus,
+    ApprovalMode, Phase, SamplingAllowanceSpec, SamplingBoostSpec, SamplingBoostStatus,
 };
 
-pub fn policy(spec: &TemporaryChangeSpec, expires_at: Option<&Time>) -> Policy {
+pub fn policy(spec: &SamplingBoostSpec, expires_at: Option<&Time>) -> Policy {
     Policy {
         owner: spec.requested_by.clone(),
         reason: spec.reason.clone(),
         decides: spec.decides,
         r#match: spec.r#match.clone(),
         keep: spec.keep,
+        boost: true,
         expires_at: expires_at.map(|at| at.0.as_second() as u64),
     }
 }
 
-/// Returns how long the change lasts, or why it is not allowed.
-fn check(spec: &TemporaryChangeSpec, allowance: &ChangeAllowanceSpec) -> Result<Duration, String> {
+/// Returns how long the boost lasts, or why it is not allowed.
+fn check(spec: &SamplingBoostSpec, allowance: &SamplingAllowanceSpec) -> Result<Duration, String> {
     let allowed = &spec.allowance_ref.name;
     policy(spec, None).validate()?;
     if !allowance.decides.contains(&spec.decides) {
-        return Err(format!(
-            "{allowed} does not allow changes for these signals"
-        ));
+        return Err(format!("{allowed} does not allow boosts for these signals"));
     }
-    let (min, max) = (allowance.keep.min, allowance.keep.max);
-    if !(min..=max).contains(&spec.keep) {
-        return Err(format!("{allowed} allows to keep from {min}% to {max}%"));
+    let max = allowance.max_keep;
+    if spec.keep > max {
+        return Err(format!("{allowed} allows to keep at most {max}%"));
     }
     let service = spec.r#match.service.as_ref();
     if !allowance.services.is_empty() && !service.is_some_and(|s| allowance.services.contains(s)) {
@@ -65,15 +64,15 @@ pub fn duration(text: &str) -> Result<Duration, String> {
     humantime::parse_duration(text).map_err(|error| format!("{text}: {error}"))
 }
 
-/// The next status of a change that is not in force yet. `active` counts the changes of
+/// The next status of a boost that is not in force yet. `active` counts the boosts of
 /// the same allowance that are.
 pub fn admit(
-    spec: &TemporaryChangeSpec,
-    status: &TemporaryChangeStatus,
-    allowance: &ChangeAllowanceSpec,
+    spec: &SamplingBoostSpec,
+    status: &SamplingBoostStatus,
+    allowance: &SamplingAllowanceSpec,
     active: u32,
     now: Timestamp,
-) -> TemporaryChangeStatus {
+) -> SamplingBoostStatus {
     let mut next = status.clone();
     // The allowance may have changed since the request, so it is checked at each step.
     let lasts = match check(spec, allowance) {
@@ -112,7 +111,7 @@ pub fn admit(
         }
     }
     if active >= allowance.max_active {
-        let reason = format!("{active} changes are in force, which is the most allowed");
+        let reason = format!("{active} boosts are in force, which is the most allowed");
         return finish(next, Phase::Denied, reason, now);
     }
     next.phase = Phase::Trial;
@@ -124,23 +123,23 @@ pub fn admit(
 }
 
 pub fn finish(
-    mut status: TemporaryChangeStatus,
+    mut status: SamplingBoostStatus,
     phase: Phase,
     message: String,
     now: Timestamp,
-) -> TemporaryChangeStatus {
+) -> SamplingBoostStatus {
     status.phase = phase;
     status.message = message;
     status.ended_at = Some(Time(Timestamp::from_second(now.as_second()).unwrap_or(now)));
     status
 }
 
-pub fn is_in_force(status: &TemporaryChangeStatus, now: Timestamp) -> bool {
+pub fn is_in_force(status: &SamplingBoostStatus, now: Timestamp) -> bool {
     matches!(status.phase, Phase::Trial | Phase::Active)
         && status.expires_at.as_ref().is_some_and(|at| now < at.0)
 }
 
-pub fn is_over(status: &TemporaryChangeStatus) -> bool {
+pub fn is_over(status: &SamplingBoostStatus) -> bool {
     matches!(status.phase, Phase::Ended | Phase::Denied | Phase::Failed)
 }
 
@@ -156,24 +155,24 @@ mod tests {
         base
     }
 
-    fn allowance(changes: Value) -> ChangeAllowanceSpec {
+    fn allowance(changes: Value) -> SamplingAllowanceSpec {
         let base = json!({
-            "pipelineRef": { "name": "main" },
+            "gatewayRef": { "name": "main" },
             "decides": ["traces"],
             "services": ["shop"],
-            "keep": { "min": 5, "max": 100 },
+            "maxKeep": 50,
             "approval": { "mode": "Automatic" },
         });
         serde_json::from_value(merged(base, changes)).unwrap()
     }
 
-    fn change(changes: Value) -> TemporaryChangeSpec {
+    fn boost(changes: Value) -> SamplingBoostSpec {
         let base = json!({
             "allowanceRef": { "name": "debug" },
             "requestedBy": "ana",
             "reason": "checkout is slow",
             "match": { "service": "shop" },
-            "keep": 100,
+            "keep": 50,
         });
         serde_json::from_value(merged(base, changes)).unwrap()
     }
@@ -182,13 +181,13 @@ mod tests {
         Timestamp::from_second(second).unwrap()
     }
 
-    fn admitted(spec: Value, allows: Value) -> TemporaryChangeStatus {
-        let status = TemporaryChangeStatus::default();
-        admit(&change(spec), &status, &allowance(allows), 0, at(1000))
+    fn admitted(spec: Value, allows: Value) -> SamplingBoostStatus {
+        let status = SamplingBoostStatus::default();
+        admit(&boost(spec), &status, &allowance(allows), 0, at(1000))
     }
 
     #[test]
-    fn a_change_within_its_allowance_goes_to_trial_with_an_end() {
+    fn a_boost_within_its_allowance_goes_to_trial_with_an_end() {
         let status = admitted(json!({}), json!({}));
         assert_eq!(status.phase, Phase::Trial);
         assert_eq!(status.expires_at, Some(Time(at(1000 + 3600))));
@@ -197,10 +196,10 @@ mod tests {
     }
 
     #[test]
-    fn a_change_outside_its_allowance_is_denied() {
+    fn a_boost_outside_its_allowance_is_denied() {
         for (spec, message) in [
             (json!({ "decides": "logs" }), "signals"),
-            (json!({ "keep": 1 }), "from 5% to 100%"),
+            (json!({ "keep": 60 }), "at most 50%"),
             (
                 json!({ "match": { "service": "stock" } }),
                 "only the services shop",
@@ -219,8 +218,8 @@ mod tests {
             assert_eq!(status.phase, Phase::Denied, "{spec}");
             assert!(status.message.contains(message), "{}", status.message);
         }
-        let none = TemporaryChangeStatus::default();
-        let status = admit(&change(json!({})), &none, &allowance(json!({})), 5, at(0));
+        let none = SamplingBoostStatus::default();
+        let status = admit(&boost(json!({})), &none, &allowance(json!({})), 5, at(0));
         assert_eq!(status.phase, Phase::Denied);
     }
 
@@ -228,10 +227,10 @@ mod tests {
     fn approval_comes_from_someone_else_and_in_time() {
         // The default asks for approval.
         let allows = allowance(json!({ "approval": {} }));
-        let spec = change(json!({}));
+        let spec = boost(json!({}));
         let next = |status: &_, now| admit(&spec, status, &allows, 0, at(now));
 
-        let waiting = next(&TemporaryChangeStatus::default(), 1000);
+        let waiting = next(&SamplingBoostStatus::default(), 1000);
         assert_eq!(waiting.phase, Phase::PendingApproval);
         assert_eq!(next(&waiting, 1010), waiting);
         assert_eq!(next(&waiting, 1000 + 900).phase, Phase::Denied);

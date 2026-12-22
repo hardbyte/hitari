@@ -22,25 +22,25 @@ async fn main() -> anyhow::Result<()> {
             small: setting("ENGINE_IMAGE", "hitari".to_owned())?,
             arrow: setting("ARROW_ENGINE_IMAGE", "hitari-arrow".to_owned())?,
         },
-        pipelines: watch(&client),
+        gateways: watch(&client),
         policies: watch(&client),
         allowances: watch(&client),
-        changes: watch(&client),
+        boosts: watch(&client),
         client,
     };
     // An unread resource must not look like a deleted one.
-    context.pipelines.wait_until_ready().await?;
+    context.gateways.wait_until_ready().await?;
     context.policies.wait_until_ready().await?;
     context.allowances.wait_until_ready().await?;
-    context.changes.wait_until_ready().await?;
+    context.boosts.wait_until_ready().await?;
     tracing::info!("Started");
 
     let mut running: HashMap<ObjectRef<_>, JoinHandle<()>> = HashMap::new();
     let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
         running.retain(|_, task| !task.is_finished());
-        for pipeline in context.pipelines.state() {
-            let key = ObjectRef::from_obj(&*pipeline);
+        for gateway in context.gateways.state() {
+            let key = ObjectRef::from_obj(&*gateway);
             running
                 .entry(key.clone())
                 .or_insert_with(|| tokio::spawn(sync::run(context.clone(), key)));

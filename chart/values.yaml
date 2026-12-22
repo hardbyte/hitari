@@ -1,6 +1,6 @@
 images:
   operator: hitari:latest
-  # For pipelines that name no image of their own.
+  # For gateways that name no image of their own.
   engine: hitari:latest
   arrowEngine: hitari-arrow:latest
   pullPolicy: IfNotPresent
@@ -12,6 +12,6 @@ resources:
   limits:
     memory: 256Mi
 
-# Checks who asks for a temporary change and who approves it. Without it, anyone who may
-# create a TemporaryChange can use every ChangeAllowance in its namespace.
+# Checks who asks for a boost and who approves it. Without it, anyone who may
+# create a SamplingBoost can use every SamplingAllowance in its namespace.
 admission: true

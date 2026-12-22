@@ -1,6 +1,6 @@
-//! Runs Hītari on Kubernetes: the engines of each `Pipeline`, and the policies in force.
+//! Runs Hītari on Kubernetes: the engines of each `SamplingGateway`, and the policies in force.
 
-pub mod changes;
+pub mod boosts;
 pub mod crd;
 pub mod engines;
 pub mod sync;

@@ -56,32 +56,32 @@ No images are published yet. Build them from the `Dockerfile`, and set `images` 
 
 | Resource | Says |
 | --- | --- |
-| `Pipeline` | which engines run, where they send what they keep, and the baseline |
-| `TelemetryPolicy` | a lasting policy |
-| `ChangeAllowance` | what temporary changes may do: services, percentages, duration, and whether someone must approve |
-| `TemporaryChange` | a change with an end, within an allowance |
+| `SamplingGateway` | which engines run, where they send what they keep, and the baseline |
+| `SamplingPolicy` | a lasting policy |
+| `SamplingAllowance` | what boosts may do: services, the highest percentage, duration, and whether someone must approve |
+| `SamplingBoost` | more detail for a while, within an allowance |
 
-`kubectl explain pipeline.spec` describes the fields, and `examples/` has one of each. The
-operator makes a Service `<pipeline>-engines` for the collector in front, which must route
+`kubectl explain samplinggateway.spec` describes the fields, and `examples/` has one of each. The
+operator makes a Service `<gateway>-engines` for the collector in front, which must route
 by trace as `config/alloy.alloy` does.
 
-    kubectl apply -f examples/pipeline.yaml -f examples/allowances.yaml
-    kubectl create -f examples/change.yaml
-    kubectl get temporarychanges --watch
+    kubectl apply -f examples/gateway.yaml -f examples/allowances.yaml
+    kubectl create -f examples/boost.yaml
+    kubectl get samplingboosts --watch
 
-A temporary change goes through these phases:
+A boost goes through these phases:
 
     Pending → PendingApproval → Trial → Active → Ended
                     ↓             ↓
                   Denied        Failed
 
 It gets its end before it reaches an engine, and engines hold to it even when the operator
-is down. A change can't be edited, and deleting it ends it early. To approve one:
+is down. A boost can't be edited, and deleting it ends it early. To approve one:
 
-    kubectl patch temporarychange NAME --subresource=status --type=merge \
+    kubectl patch samplingboost NAME --subresource=status --type=merge \
       -p '{"status": {"decision": {"approved": true, "by": "YOUR USER NAME"}}}'
 
-Who may do what follows from verbs on the `ChangeAllowance`: `use` to ask for changes and
+Who may do what follows from verbs on the `SamplingAllowance`: `use` to ask for boosts and
 `approve` to decide on them. Admission policies check them, that `requestedBy` and `by`
 are true, and that nobody approves their own request.
 
@@ -108,9 +108,9 @@ and `?force=true` to skip the limits on how much is kept.
 
 ## Policies
 
-A policy has a `match`, the percentage to `keep`, and a `reason`. In the HTTP API it also
-has an `owner`, and optionally `expiresAt` in Unix seconds. It `decides` whole `traces`, which is the default, or single
-records in `logs`. All conditions in `match` must hold:
+A policy has a `match`, the percentage to `keep`, and a `reason`. In the HTTP API it also has
+an `owner`, and optionally `expiresAt` in Unix seconds. It `decides` whole `traces`, which is
+the default, or single records in `logs`. All conditions in `match` must hold:
 
 | Condition | Holds when |
 | --- | --- |
@@ -126,10 +126,11 @@ For a trace, the conditions about spans must hold for one same span, and those a
 records for one same record. So a policy with `minSeverity: error` keeps each trace that
 logged an error. A policy for logs can't use the conditions about spans.
 
-What several policies match is kept at the highest percentage of them, so their order
-doesn't matter. What none matches is kept at the baseline: 5% of traces and all logs, unless
-changed. A log record is kept at the higher of its own percentage and its trace's, so a kept
-trace has all its logs.
+What several policies match is kept at the highest percentage of them, so their order doesn't
+matter. A `SamplingBoost`, or a policy with `"boost": true`, only ever raises the percentage.
+It can't hide anything, whatever it asks for. What none matches is kept at the baseline: 5% of
+traces and all logs, unless changed. A log record is kept at the higher of its own percentage
+and its trace's, so a kept trace has all its logs.
 
 The percentage is recorded on what is kept, so that counts can be corrected: as `ot=th:` in
 the trace state of spans, and as `sampling.threshold` on log records.
@@ -155,8 +156,9 @@ should have, once a second, so an engine that restarts or joins catches up by it
 
 ## When something fails
 
-Nothing below needs tuning. `MEMORY_MIB`, or `memoryMib` of a `Pipeline`, is the one setting for
-how long an outage of the backend can last. It is 1024 MiB for each engine by default.
+Nothing below needs tuning. `MEMORY_MIB`, or `memoryMib` of a `SamplingGateway`, is the one
+setting for how long an outage of the backend can last. It is 1024 MiB for each engine by
+default.
 
 | What fails | What happens |
 | --- | --- |
@@ -164,7 +166,7 @@ how long an outage of the backend can last. It is 1024 MiB for each engine by de
 | An engine crashes | It loses what it had not decided on yet, about 5 seconds of its share of the traces. The collectors send the rest to the others, and it catches up when it is back. |
 | An engine hangs | The same, without the loss. Changes go on without it. |
 | The engine that tries a change | The trial starts again on another one. If that fails too, the change is undone. |
-| The operator or policy service | Policies stay in force and temporary changes end on time. A trial that nobody watches ends by itself. |
+| The operator or policy service | Policies stay in force and boosts end on time. A trial that nobody watches ends by itself. |
 | The Kubernetes API server | The same. The operator finishes a trial that is under way, but no new changes can be made. |
 | DNS | Engines go on. Changes wait. |
 | The ConfigMap or Secret is broken or deleted | The operator writes it again. |
@@ -197,9 +199,11 @@ on a real cluster and counts what arrives.
     cargo build --release --manifest-path arrow-engine/Cargo.toml
     ENGINE=arrow ARROW_ENGINE=arrow-engine/target/release/arrow-engine cargo test --test control
 
-`tests/cluster.sh` tests the operator on a kind cluster that has the images `hitari:test`
-and `hitari-arrow:test`, and `tests/chaos.sh` breaks that cluster. After a change to `operator/src/crd.rs`, run
-`cargo run -p hitari-operator --bin crdgen > chart/crds/hitari.yaml`.
+`tests/cluster.sh` tests the operator on a kind cluster that has the images `hitari:test` and
+`hitari-arrow:test`, and `tests/chaos.sh` breaks that cluster. After a change to
+`operator/src/crd.rs`, write the resources again:
+
+    cargo run -p hitari-operator --bin crdgen > chart/crds/hitari.yaml
 
 `./compare.sh small 5000` and `./compare.sh arrow 5000` put each engine under the same
 load. Build both first, with `--target-dir target` for the OTel Arrow one.
