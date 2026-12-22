@@ -161,7 +161,7 @@ impl Lab {
 
     /// The outcome of a version, once it left the canary.
     async fn outcome(&self, version: u64) -> Value {
-        self.until(|current| current["canary_version"].is_null())
+        self.until(|current| current["canaryVersion"].is_null())
             .await;
         let (_, versions) = self.send("GET", "/versions", Value::Null).await;
         let mut versions = versions.as_array().unwrap().iter();
@@ -195,11 +195,11 @@ async fn a_change_goes_through_a_canary_and_reaches_back() {
     tokio::time::sleep(Duration::from_secs(4)).await;
 
     let (status, changed) = lab
-        .send("PUT", "/policies/customer-42?look_back=true", customer())
+        .send("PUT", "/policies/customer-42?lookBack=true", customer())
         .await;
     assert_eq!((status, &changed["outcome"]), (200, &json!("canary")));
     assert!(
-        changed["preview"]["by_policy"]["customer-42"].as_u64() > Some(0),
+        changed["preview"]["byPolicy"]["customer-42"].as_u64() > Some(0),
         "{changed}"
     );
     let current = lab.until(|current| engines_on(current, 2) == 1).await;
@@ -259,7 +259,7 @@ async fn a_change_is_undone_when_the_canary_dies_and_a_new_engine_catches_up() {
     let canary = canary.unwrap();
     lab.engines[canary].process = None;
     let entry = lab.outcome(3).await;
-    assert_eq!(entry["outcome"], "rolled_back", "{entry}");
+    assert_eq!(entry["outcome"], "rolledBack", "{entry}");
 
     // It saved the version that was undone, and must not go on with it.
     lab.start_engine(canary);
@@ -279,7 +279,7 @@ async fn a_change_that_keeps_too_much_is_rolled_back_and_versions_can_be_restore
     assert_eq!(status, 200);
     let traffic = lab.traffic(8);
     let entry = lab.outcome(2).await;
-    assert_eq!(entry["outcome"], "rolled_back", "{entry}");
+    assert_eq!(entry["outcome"], "rolledBack", "{entry}");
     assert!(
         entry["reason"].as_str().unwrap().contains("over the limit"),
         "{entry}"
@@ -306,13 +306,13 @@ async fn a_kept_trace_keeps_its_logs_and_an_error_record_keeps_its_trace() {
     tokio::time::sleep(Duration::from_secs(4)).await;
 
     let on_error = json!({
-        "owner": "test", "match": {"service": "shop", "min_severity": "error"}, "keep": 100,
+        "owner": "test", "match": {"service": "shop", "minSeverity": "error"}, "keep": 100,
     });
-    let path = "/policies/error-logs?now=true&look_back=true";
+    let path = "/policies/error-logs?now=true&lookBack=true";
     let (status, changed) = lab.send("PUT", path, on_error).await;
     assert_eq!(status, 200, "{changed}");
     assert!(
-        changed["preview"]["would_keep_logs"].as_u64() > Some(0),
+        changed["preview"]["wouldKeepLogs"].as_u64() > Some(0),
         "{changed}"
     );
 
@@ -330,7 +330,7 @@ async fn log_policies_drop_noise_and_reach_back() {
     let lab = Lab::start("log-policies").await;
     let heartbeat = |keep| {
         json!({
-            "owner": "test", "decides": "logs", "match": {"body_contains": "heartbeat"},
+            "owner": "test", "decides": "logs", "match": {"bodyContains": "heartbeat"},
             "keep": keep,
         })
     };
@@ -350,7 +350,7 @@ async fn log_policies_drop_noise_and_reach_back() {
     let plain = sent.traces - 2 * 4 * PER_SECOND;
     assert_eq!(arrived.plain_logs, 3 * plain, "{arrived:?}");
 
-    change(100, "&look_back=true&force=true").await;
+    change(100, "&lookBack=true&force=true").await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(lab.sink.arrived().loose_logs, sent.traces / 10);
 }

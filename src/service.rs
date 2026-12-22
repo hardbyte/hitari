@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use crate::engine::{Preview, Version};
+use crate::engine::{Hits, Preview, Recovered, Version};
 use crate::policy::{PolicySet, now};
 
 pub struct Config {
@@ -30,14 +30,17 @@ pub struct Config {
     /// The largest share, from 0 to 1, that a change may keep without `force`. It holds for
     /// traces and for log records apart, and gives way to a baseline that is higher.
     pub max_share: f64,
-    pub file: PathBuf,
+    /// Where the versions are saved. The operator saves them itself.
+    pub file: Option<PathBuf>,
+    /// What the engines ask for as `API_TOKEN`.
+    pub token: Option<String>,
 }
 
 /// The versions kept to go back to.
 const VERSIONS: usize = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum Outcome {
     Canary,
     Applied,
@@ -55,6 +58,9 @@ pub struct Entry {
     /// Why it was rolled back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What it brought back, once it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered: Option<Recovered>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -78,7 +84,7 @@ struct Canary {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Options {
     /// Also bring back matching traces that were already dropped.
     pub look_back: bool,
@@ -89,14 +95,16 @@ pub struct Options {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Status {
     started: u64,
     version: u64,
     counters: Counters,
-    decided_by: Value,
+    decided_by: Hits,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Counters {
     traces_kept: u64,
     traces_dropped: u64,
@@ -113,6 +121,8 @@ pub enum Error {
     /// The change is understood, but not allowed now.
     Refused(String),
     NotFound(String),
+    /// An engine did not answer, so try again later.
+    Unavailable(String),
     Internal(String),
 }
 
@@ -128,6 +138,8 @@ struct State {
     rollout: Option<Rollout>,
     /// Set when an applied change should also reach back.
     look_back: Option<u64>,
+    /// What each policy decided, over all engines that answered last.
+    hits: Hits,
 }
 
 pub struct Service {
@@ -137,23 +149,22 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn load(config: Config, first: PolicySet) -> anyhow::Result<Arc<Self>> {
-        let mut saved = if config.file.exists() {
-            serde_json::from_slice(&std::fs::read(&config.file)?)?
-        } else {
-            Saved {
-                stable: 1,
+    /// Goes on with the saved versions, or starts with `first`.
+    pub fn load(config: Config, first: Version) -> anyhow::Result<Arc<Self>> {
+        let file = config.file.as_ref().filter(|file| file.exists());
+        let mut saved = match file {
+            Some(file) => serde_json::from_slice(&std::fs::read(file)?)?,
+            None => Saved {
+                stable: first.version,
                 entries: vec![Entry {
-                    version: Version {
-                        version: 1,
-                        set: first,
-                    },
+                    version: first,
                     at: now(),
                     change: "initial".into(),
                     outcome: Outcome::Applied,
                     reason: None,
+                    recovered: None,
                 }],
-            }
+            },
         };
         // How the canary was doing is not saved, so an unfinished change is undone.
         for entry in &mut saved.entries {
@@ -169,6 +180,7 @@ impl Service {
                 saved,
                 rollout: None,
                 look_back: None,
+                hits: Hits::new(),
             }),
         }))
     }
@@ -200,10 +212,28 @@ impl Service {
         }
         serde_json::json!({
             "version": stable.version,
-            "canary_version": canary,
+            "canaryVersion": canary,
             "set": stable.set,
             "engines": engines,
         })
+    }
+
+    pub async fn stable(&self) -> Version {
+        self.state.lock().await.saved.stable_entry().version.clone()
+    }
+
+    /// Whether a change can start.
+    pub async fn is_idle(&self) -> bool {
+        self.state.lock().await.rollout.is_none()
+    }
+
+    pub async fn version(&self, version: u64) -> Option<Entry> {
+        self.state.lock().await.saved.entry(version).cloned()
+    }
+
+    /// What each policy decided since it last changed, over all engines.
+    pub async fn hits(&self) -> Hits {
+        self.state.lock().await.hits.clone()
     }
 
     pub async fn versions(&self) -> Vec<Entry> {
@@ -218,7 +248,7 @@ impl Service {
             let preview: Preview = self
                 .send(self.client.post(url(engine, "preview")).json(set))
                 .await
-                .map_err(|error| Error::Refused(format!("no preview from {engine}: {error}")))?;
+                .map_err(|error| Error::Unavailable(format!("no preview from {engine}: {error}")))?;
             total.examined += preview.examined;
             total.examined_logs += preview.examined_logs;
             total.would_keep_logs += preview.would_keep_logs;
@@ -330,6 +360,7 @@ impl Service {
             change,
             outcome,
             reason: None,
+            recovered: None,
         });
         if options.now {
             saved.stable = version;
@@ -359,15 +390,20 @@ impl Service {
     }
 
     fn save(&self, saved: &Saved) -> Result<(), Error> {
+        let Some(file) = &self.config.file else {
+            return Ok(());
+        };
         let write = || -> std::io::Result<()> {
-            let temporary = self.config.file.with_extension("tmp");
+            let temporary = file.with_extension("tmp");
             std::fs::write(&temporary, serde_json::to_vec_pretty(saved)?)?;
-            std::fs::rename(&temporary, &self.config.file)
+            std::fs::rename(&temporary, file)
         };
         write().map_err(|error| Error::Internal(format!("cannot save the policies: {error}")))
     }
 
-    async fn tick(&self) {
+    /// Compares every engine with the version it should run, and corrects it. It is meant
+    /// to be called about once a second.
+    pub async fn tick(&self) {
         let engines = self.engines().await;
         let mut statuses = Vec::new();
         for engine in engines {
@@ -380,6 +416,10 @@ impl Service {
         // Held to the end, so that a change cannot start between judging and applying.
         let mut state = self.state.lock().await;
         self.judge(&mut state, &statuses);
+        state.hits.clear();
+        for (policy, count) in statuses.iter().flat_map(|(_, status)| &status.decided_by) {
+            *state.hits.entry(policy.clone()).or_default() += count;
+        }
         let stable = state.saved.stable;
         for (engine, status) in &statuses {
             let rollout = state.rollout.as_mut();
@@ -413,12 +453,23 @@ impl Service {
         }
 
         if let Some(version) = state.look_back.take_if(|version| *version == stable) {
+            let mut total = Recovered::default();
             for (engine, _) in &statuses {
                 let request = self.client.post(url(*engine, "look-back"));
-                match self.send::<Value>(request).await {
-                    Ok(reply) => tracing::info!(%engine, version, %reply, "Looked back"),
+                match self.send::<Recovered>(request).await {
+                    Ok(recovered) => {
+                        total.traces += recovered.traces;
+                        total.logs += recovered.logs;
+                    }
                     Err(error) => tracing::warn!(%engine, error, "Could not look back"),
                 }
+            }
+            tracing::info!(version, ?total, "Looked back");
+            if let Some(entry) = state.saved.entry_mut(version) {
+                entry.recovered = Some(total);
+            }
+            if let Err(error) = self.save(&state.saved) {
+                tracing::error!(?error, "What was recovered is only in memory");
             }
         }
     }
@@ -496,6 +547,10 @@ impl Service {
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<T, String> {
+        let request = match &self.config.token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        };
         let response = request.send().await.map_err(|error| error.to_string())?;
         if !response.status().is_success() {
             let status = response.status();
@@ -516,7 +571,7 @@ impl Canary {
         if status.started != self.before.started || status.version != version {
             return Some("the canary restarted".into());
         }
-        let failures = |status: &Status| status.counters.others.get("forward_failures").copied();
+        let failures = |status: &Status| status.counters.others.get("forwardFailures").copied();
         if failures(status) > failures(&self.before) {
             return Some("the canary could not forward what it kept".into());
         }
@@ -565,17 +620,19 @@ impl Saved {
             .find(|entry| entry.version.version == version)
     }
 
+    fn entry_mut(&mut self, version: u64) -> Option<&mut Entry> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.version.version == version)
+    }
+
     fn stable_entry(&self) -> &Entry {
         self.entry(self.stable)
             .expect("the stable version is never removed")
     }
 
     fn finish(&mut self, version: u64, outcome: Outcome, reason: Option<String>) {
-        let entry = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.version.version == version);
-        if let Some(entry) = entry {
+        if let Some(entry) = self.entry_mut(version) {
             entry.outcome = outcome;
             entry.reason = reason;
         }

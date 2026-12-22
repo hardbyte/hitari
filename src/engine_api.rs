@@ -1,17 +1,21 @@
 //! The HTTP API through which the policy service drives an engine.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::StatusCode;
+use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use crate::engine::{Engine, Preview, Recovered, Version};
 use crate::policy::{Baseline, PolicySet};
+use crate::setting;
 
 struct App {
     engine: Arc<Engine>,
@@ -23,21 +27,29 @@ struct App {
 type Shared = State<Arc<App>>;
 type Reply<T> = Result<Json<T>, (StatusCode, String)>;
 
-/// The version saved in `file`, or version 0 with only a baseline. An engine starts from
-/// its own copy, so that it does not depend on the policy service being up.
-pub fn load(file: &Path, baseline: Baseline) -> Version {
-    let saved = std::fs::read(file).ok().and_then(|bytes| {
+/// The version to start with: the newest of the engine's own copy and, if there is one, the
+/// copy in `FIRST_POLICIES`. So it does not depend on the control plane being up. Without
+/// either, it is version 0 with only a baseline.
+pub fn load(file: &Path) -> anyhow::Result<Version> {
+    let first: PathBuf = setting("FIRST_POLICIES", String::new())?.into();
+    let read = |file: &Path| {
+        let bytes = std::fs::read(file).ok()?;
         serde_json::from_slice(&bytes)
             .inspect_err(|error| tracing::warn!(%error, "Ignored the saved policies"))
             .ok()
-    });
-    saved.unwrap_or(Version {
+    };
+    let saved: [Option<Version>; 2] = [read(file), read(&first)];
+    let newest = saved
+        .into_iter()
+        .flatten()
+        .max_by_key(|saved| saved.version);
+    Ok(newest.unwrap_or(Version {
         version: 0,
         set: PolicySet {
-            baseline,
+            baseline: Baseline::from_env()?,
             ..PolicySet::default()
         },
-    })
+    }))
 }
 
 pub fn router(engine: Arc<Engine>, file: PathBuf) -> Router {
@@ -53,6 +65,20 @@ pub fn router(engine: Arc<Engine>, file: PathBuf) -> Router {
         .route("/preview", post(preview))
         .route("/look-back", post(look_back))
         .with_state(Arc::new(app))
+        .layer(middleware::from_fn(check_token))
+        .route("/ready", get(async || "ready"))
+}
+
+/// With `API_TOKEN` set, everything but `/ready` asks for it.
+async fn check_token(headers: HeaderMap, request: Request, next: Next) -> Response {
+    static TOKEN: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("API_TOKEN").ok());
+    let given = headers.get(AUTHORIZATION).map(HeaderValue::as_bytes);
+    match &*TOKEN {
+        Some(token) if given != Some(format!("Bearer {token}").as_bytes()) => {
+            StatusCode::UNAUTHORIZED.into_response()
+        }
+        _ => next.run(request).await,
+    }
 }
 
 fn internal(error: impl ToString) -> (StatusCode, String) {
@@ -64,7 +90,7 @@ fn describe(app: &App) -> Json<Value> {
         "started": app.started,
         "version": app.engine.current.load().version,
         "counters": app.engine.counters,
-        "decided_by": *app.engine.hits.lock().unwrap(),
+        "decidedBy": *app.engine.hits.lock().unwrap(),
     }))
 }
 

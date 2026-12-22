@@ -12,7 +12,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use hitari::engine::{Config, Engine, Full, Kept};
-use hitari::policy::Baseline;
 use hitari::{engine_api, setting};
 use linkme::distributed_slice;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
@@ -75,7 +74,6 @@ fn shared() -> anyhow::Result<Shared> {
 fn start() -> anyhow::Result<Shared> {
     let config = Config::from_env()?;
     let file: PathBuf = setting("POLICY_FILE", "engine-policies.json".to_owned())?.into();
-    let baseline = Baseline::from_env()?;
     let address = setting("API", "0.0.0.0:8080".to_owned())?;
     let listener = std::net::TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
@@ -86,7 +84,7 @@ fn start() -> anyhow::Result<Shared> {
         .build()?;
     let guard = runtime.enter();
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    let (engine, kept) = Engine::start(config, engine_api::load(&file, baseline));
+    let (engine, kept) = Engine::start(config, engine_api::load(&file)?);
     let router = engine_api::router(engine.clone(), file);
     runtime.spawn(async move { axum::serve(listener, router).await });
     drop(guard);

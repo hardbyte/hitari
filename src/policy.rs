@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::setting;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PolicySet {
     #[serde(default)]
     pub baseline: Baseline,
@@ -26,7 +27,8 @@ pub struct PolicySet {
 
 /// Percentages of the traces and of the log records that no policy matches.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Baseline {
     pub traces: f64,
     pub logs: f64,
@@ -55,6 +57,7 @@ impl Baseline {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Decides {
     /// Whole traces. Their log records are kept with them.
@@ -65,7 +68,8 @@ pub enum Decides {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Policy {
     /// Who asked for it and why, for whoever finds it later.
     pub owner: String,
@@ -83,9 +87,10 @@ pub struct Policy {
 
 /// Every condition must hold. For a trace, the conditions about spans must hold on one
 /// same span, and those about log records on one same record. `service` and `attributes`
-/// are about both, and `min_duration_ms` is about the whole trace.
+/// are about both, and `minDurationMs` is about the whole trace.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Match {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
@@ -106,6 +111,7 @@ pub struct Match {
 
 /// The values are the lowest OpenTelemetry severity numbers of each.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Trace = 1,
@@ -186,12 +192,12 @@ impl Policy {
         check_percentage("keep", self.keep)?;
         let m = &self.r#match;
         if *m == Match::default() {
-            return Err("matches everything, use the baseline instead".into());
+            return Err("it matches everything, use the baseline instead".into());
         }
         if self.decides == Decides::Logs
             && (m.span_name.is_some() || m.error.is_some() || m.min_duration_ms.is_some())
         {
-            return Err("a policy for logs can't match on spans".into());
+            return Err("it decides logs, so it can't match on spans".into());
         }
         Ok(())
     }
@@ -444,7 +450,7 @@ mod tests {
     #[test]
     fn the_highest_matching_keep_wins_and_the_baseline_is_the_fallback() {
         let set = set(r#"{"policies": {
-            "health": {"owner": "a", "match": {"span_name": "health"}, "keep": 0},
+            "health": {"owner": "a", "match": {"spanName": "health"}, "keep": 0},
             "errors": {"owner": "a", "match": {"error": true}, "keep": 100}}}"#);
         let policy = |name, code| set.trace_share(&trace(name, code), [].iter(), 0).policy;
         assert_eq!(policy("health", 2), Some("errors"));
@@ -455,7 +461,7 @@ mod tests {
     #[test]
     fn an_expired_policy_stops_matching() {
         let set = set(r#"{"baseline": {"traces": 0}, "policies": {
-            "x": {"owner": "a", "match": {"span_name": "x"}, "keep": 100, "expires_at": 10}}}"#);
+            "x": {"owner": "a", "match": {"spanName": "x"}, "keep": 100, "expiresAt": 10}}}"#);
         let share = |now| set.trace_share(&trace("x", 0), [].iter(), now).percentage;
         assert_eq!((share(9), share(10)), (100.0, 0.0));
     }
@@ -463,8 +469,8 @@ mod tests {
     #[test]
     fn a_log_policy_decides_single_records() {
         let set = set(r#"{"baseline": {"logs": 10}, "policies": {
-            "noise": {"owner": "a", "decides": "logs", "match": {"body_contains": "tick"}, "keep": 0},
-            "warnings": {"owner": "a", "decides": "logs", "match": {"min_severity": "warn"}, "keep": 100}}}"#);
+            "noise": {"owner": "a", "decides": "logs", "match": {"bodyContains": "tick"}, "keep": 0},
+            "warnings": {"owner": "a", "decides": "logs", "match": {"minSeverity": "warn"}, "keep": 100}}}"#);
         let policy = |severity, body| set.log_share(None, &record(severity, body), 0).policy;
         assert_eq!(policy("INFO", "a tick"), Some("noise"));
         assert_eq!(policy("ERROR", "a tick"), Some("warnings"));
@@ -475,7 +481,7 @@ mod tests {
     #[test]
     fn a_trace_policy_can_match_a_log_record() {
         let set = set(r#"{"policies": {
-            "x": {"owner": "a", "match": {"span_name": "x", "min_severity": "error"}, "keep": 100}}}"#);
+            "x": {"owner": "a", "match": {"spanName": "x", "minSeverity": "error"}, "keep": 100}}}"#);
         let policy = |name, severity| {
             let logs = logs(record(severity, ""));
             set.trace_share(&trace(name, 0), logs.iter(), 0).policy

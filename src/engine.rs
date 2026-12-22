@@ -104,6 +104,7 @@ struct Dropped {
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Counters {
     pub spans_received: AtomicU64,
     pub traces_kept: AtomicU64,
@@ -129,7 +130,7 @@ pub struct Engine {
     shards: Vec<Mutex<Shard>>,
     pub current: ArcSwap<Version>,
     pub counters: Counters,
-    /// Traces and log records decided by each policy since the current version was applied.
+    /// Traces and log records decided by each policy since it last changed.
     pub hits: Mutex<Hits>,
     out: mpsc::Sender<Kept>,
 }
@@ -137,7 +138,9 @@ pub struct Engine {
 /// Counts by policy ID, or by `baseline.traces` and `baseline.logs`.
 pub type Hits = HashMap<String, u64>;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct Preview {
     /// The dropped traces and log records examined, and the seconds they reach back.
     pub examined: usize,
@@ -149,7 +152,9 @@ pub struct Preview {
     pub by_policy: Hits,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct Recovered {
     pub traces: usize,
     pub logs: usize,
@@ -324,8 +329,14 @@ impl Engine {
 
     /// Puts a version in force for everything that is not decided yet.
     pub fn apply(&self, version: Version) {
-        self.current.store(Arc::new(version));
-        self.hits.lock().unwrap().clear();
+        let version = Arc::new(version);
+        let before = self.current.swap(version.clone());
+        let (old, new) = (&before.set.policies, &version.set.policies);
+        let mut hits = self.hits.lock().unwrap();
+        hits.retain(|id, _| {
+            old.get(id)
+                .is_some_and(|policy| new.get(id) == Some(policy))
+        });
     }
 
     /// What one shard dropped recently. It is examined after the lock is released, so that

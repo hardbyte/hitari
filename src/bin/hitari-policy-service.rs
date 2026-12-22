@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use hitari::engine::Preview;
+use hitari::engine::{Preview, Version};
 use hitari::policy::{Baseline, Decides, Policy, PolicySet};
 use hitari::service::{Changed, Config, Entry, Error, Options, Service};
 use hitari::setting;
@@ -21,6 +21,7 @@ fn refusal(error: Error) -> (StatusCode, Json<Value>) {
         Error::Invalid(error) => (StatusCode::UNPROCESSABLE_ENTITY, error),
         Error::Refused(error) => (StatusCode::CONFLICT, error),
         Error::NotFound(error) => (StatusCode::NOT_FOUND, error),
+        Error::Unavailable(error) => (StatusCode::SERVICE_UNAVAILABLE, error),
         Error::Internal(error) => (StatusCode::INTERNAL_SERVER_ERROR, error),
     };
     (status, Json(json!({ "error": error })))
@@ -33,11 +34,15 @@ async fn main() -> anyhow::Result<()> {
         engines: setting("ENGINES", "localhost:8080".to_owned())?,
         canary: Duration::from_secs(setting("CANARY_SECONDS", 10)?),
         max_share: setting("MAX_SHARE", 0.5)?,
-        file: setting("POLICY_FILE", "policies.json".to_owned())?.into(),
+        file: Some(setting("POLICY_FILE", "policies.json".to_owned())?.into()),
+        token: std::env::var("API_TOKEN").ok(),
     };
-    let first = PolicySet {
-        baseline: Baseline::from_env()?,
-        ..PolicySet::default()
+    let first = Version {
+        version: 1,
+        set: PolicySet {
+            baseline: Baseline::from_env()?,
+            ..PolicySet::default()
+        },
     };
     let service = Service::load(config, first)?;
     tokio::spawn(service.clone().run());

@@ -26,7 +26,7 @@ Keep only what is `info` or worse, except where a policy says otherwise:
 
     change() { curl -X "$1" "localhost:8090/$2" -H 'content-type: application/json' -d "$3"; }
     change PUT 'policies/info-logs?now=true' '{
-      "owner": "me", "decides": "logs", "match": {"min_severity": "info"}, "keep": 100}'
+      "owner": "me", "decides": "logs", "match": {"minSeverity": "info"}, "keep": 100}'
     change PUT 'baseline/logs/0?now=true'
 
 Send some traffic. Of these traces, 5% are kept, and all of their logs:
@@ -35,12 +35,12 @@ Send some traffic. Of these traces, 5% are kept, and all of their logs:
 
 Now keep all of customer 42's traces for an hour, with those from the last few minutes:
 
-    change PUT 'policies/customer-42?look_back=true' '{
+    change PUT 'policies/customer-42?lookBack=true' '{
       "owner": "me",
       "reason": "slow orders",
       "match": {"attributes": {"customer.id": "42"}},
       "keep": 100,
-      "expires_at": '$(($(date +%s) + 3600))'}'
+      "expiresAt": '$(($(date +%s) + 3600))'}'
 
 The reply says what the policy would have kept. `curl localhost:8090/policies` shows the
 change on one engine, and after 10 seconds on both. In Grafana, look for
@@ -49,21 +49,21 @@ change on one engine, and after 10 seconds on both. In Grafana, look for
 ## Policies
 
 A policy has an `owner`, a `reason`, a `match`, the percentage to `keep`, and optionally
-`expires_at` in Unix seconds. It `decides` whole `traces`, which is the default, or single
+`expiresAt` in Unix seconds. It `decides` whole `traces`, which is the default, or single
 records in `logs`. All conditions in `match` must hold:
 
 | Condition | Holds when |
 | --- | --- |
 | `service` | it comes from this service |
 | `attributes` | it has all of these attributes |
-| `span_name` | a span has this name |
+| `spanName` | a span has this name |
 | `error` | a span has an error status, or for `false`, has none |
-| `min_duration_ms` | the whole trace took at least this long |
-| `min_severity` | a log record is this severe or worse: `trace`, `debug`, `info`, `warn`, `error` or `fatal` |
-| `body_contains` | a log record's text contains this |
+| `minDurationMs` | the whole trace took at least this long |
+| `minSeverity` | a log record is this severe or worse: `trace`, `debug`, `info`, `warn`, `error` or `fatal` |
+| `bodyContains` | a log record's text contains this |
 
 For a trace, the conditions about spans must hold for one same span, and those about log
-records for one same record. So a policy with `min_severity: error` keeps each trace that
+records for one same record. So a policy with `minSeverity: error` keeps each trace that
 logged an error. A policy for logs can't use the conditions about spans.
 
 What several policies match is kept at the highest percentage of them, so their order
@@ -86,7 +86,7 @@ the trace state of spans, and as `sampling.threshold` on log records.
 | `GET /versions` | Lists every change and how it ended |
 | `POST /versions/{version}/restore` | Goes back at once, on every engine |
 
-Changes take `?look_back=true` to recover what was dropped, `?now=true` to skip the trial,
+Changes take `?lookBack=true` to recover what was dropped, `?now=true` to skip the trial,
 and `?force=true` to skip the limits on how much is kept.
 
 ## How it works
