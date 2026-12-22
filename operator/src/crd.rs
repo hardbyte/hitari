@@ -2,6 +2,7 @@
 
 use hitari::engine::{Preview, Recovered};
 use hitari::policy::{Baseline, Decides, Match, Policy, Severity};
+use hitari::tempo::{Progress, Tempo};
 use k8s_openapi::api::core::v1::ResourceRequirements;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use kube::{CustomResource, KubeSchema};
@@ -54,9 +55,18 @@ pub struct SamplingGatewaySpec {
     #[serde(default = "half")]
     #[schemars(range(min = 0.0, max = 1.0))]
     pub max_share: f64,
+    /// Where boosts look back. Without it, only in the engines' memory.
+    #[serde(default)]
+    pub look_back: LookBack,
     /// How long boosts stay after their end.
     #[serde(default = "three_days")]
     pub retention: String,
+}
+
+#[derive(Clone, Debug, Default, JsonSchema, Serialize, Deserialize)]
+pub struct LookBack {
+    /// A Tempo that holds every trace for a while. The collectors have to send them there.
+    pub tempo: Option<Tempo>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, JsonSchema, Serialize, Deserialize)]
@@ -324,6 +334,9 @@ pub struct SamplingBoostStatus {
     pub version: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovered: Option<Recovered>,
+    /// What it brought back from Tempo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_tempo: Option<Progress>,
     /// The traces or log records that it matched. An engine that restarts counts anew.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched: Option<u64>,

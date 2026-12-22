@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::policy::{
-    PolicySet, is_sampled, is_valid, now, records, sample_record, spans, trace_state,
+    self, Baseline, Policy, PolicySet, is_sampled, is_valid, now, records, sample_record, spans,
+    trace_state,
 };
 use crate::setting;
 
@@ -293,7 +294,7 @@ impl Engine {
         self.held.load(Relaxed)
     }
 
-    fn is_full(&self) -> bool {
+    pub fn is_full(&self) -> bool {
         self.held() > self.config.pending_bytes
     }
 
@@ -369,6 +370,35 @@ impl Engine {
             old.get(id)
                 .is_some_and(|policy| new.get(id) == Some(policy))
         });
+    }
+
+    /// Whether this engine kept a trace, as far as it remembers.
+    pub fn has_kept(&self, id: &TraceId) -> bool {
+        let decided = self.shard(id).lock().unwrap().decided.get(id).copied();
+        decided.is_some_and(|share| is_sampled(id, share))
+    }
+
+    /// Forwards a whole trace that was dropped long ago, if `policy` would keep it.
+    pub fn bring_back(&self, spans: Vec<ResourceSpans>, policy: &Policy) -> bool {
+        let id = spans.iter().flat_map(policy::spans).next();
+        let id = id.and_then(|span| TraceId::try_from(&*span.trace_id).ok());
+        let set = PolicySet {
+            baseline: Baseline {
+                traces: 0.0,
+                logs: 0.0,
+            },
+            policies: [(String::new(), policy.clone())].into(),
+        };
+        let unit = Unit {
+            spans,
+            ..Unit::default()
+        };
+        let settled = unit.settle(&set, id, None, now(), &mut Hits::new());
+        let is_kept = !settled.kept.spans.is_empty();
+        let recovered = &self.counters.traces_recovered;
+        recovered.fetch_add(u64::from(is_kept), Relaxed);
+        self.send(settled.kept);
+        is_kept
     }
 
     /// What one shard dropped recently. It is examined after the lock is released, so that

@@ -1,11 +1,11 @@
 //! The HTTP API through which the policy service drives an engine.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path as Segment, Query, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use axum::middleware::{self, Next};
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::engine::{Engine, Preview, Recovered, Version};
 use crate::policy::{Baseline, PolicySet, now};
 use crate::setting;
+use crate::tempo::{self, Job, Progress};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +36,8 @@ struct App {
     /// Tells the policy service that an engine restarted.
     started: u64,
     raised: Mutex<HashMap<(String, String), Raised>>,
+    /// By the version of the policies that they are for.
+    look_backs: Mutex<BTreeMap<u64, Arc<Mutex<Progress>>>>,
 }
 
 /// The last time that an instance of a service was told to raise its level.
@@ -50,6 +53,8 @@ const HEARD_OF_FOR: Duration = Duration::from_secs(16);
 /// Anyone can ask, under any name.
 const MOST_INSTANCES: usize = 10_000;
 const LONGEST_INSTANCE: usize = 64;
+/// How many look-backs in Tempo to remember.
+const LOOK_BACKS: usize = 20;
 
 type Shared = State<Arc<App>>;
 type Reply<T> = Result<Json<T>, (StatusCode, String)>;
@@ -87,6 +92,7 @@ pub fn router(engine: Arc<Engine>, file: PathBuf) -> Router {
         before_trial: Mutex::default(),
         started: started.map_or(0, |elapsed| elapsed.as_millis() as u64),
         raised: Mutex::default(),
+        look_backs: Mutex::default(),
     };
     let app = Arc::new(app);
     // Services ask this, and have no token. It says nothing about who asked, or why.
@@ -98,6 +104,7 @@ pub fn router(engine: Arc<Engine>, file: PathBuf) -> Router {
         .route("/version", put(apply))
         .route("/preview", post(preview))
         .route("/look-back", post(look_back))
+        .route("/look-back/{version}", post(look_back_in_tempo))
         .with_state(app)
         .layer(middleware::from_fn(check_token))
         .route("/ready", get(async || "ready"))
@@ -130,6 +137,11 @@ fn describe(app: &App) -> Json<Value> {
             instances.insert(instance.clone(), last.version);
         }
     }
+    let look_backs = app.look_backs.lock().unwrap();
+    let look_backs: BTreeMap<u64, Progress> = look_backs
+        .iter()
+        .map(|(version, progress)| (*version, progress.lock().unwrap().clone()))
+        .collect();
     Json(json!({
         "started": app.started,
         "version": app.engine.current.load().version,
@@ -137,6 +149,7 @@ fn describe(app: &App) -> Json<Value> {
         "counters": app.engine.counters,
         "decidedBy": *app.engine.hits.lock().unwrap(),
         "raised": raised,
+        "lookBacks": look_backs,
     }))
 }
 
@@ -229,4 +242,28 @@ async fn preview(State(app): Shared, Json(set): Json<PolicySet>) -> Reply<Previe
 
 async fn look_back(State(app): Shared) -> Json<Recovered> {
     Json(app.engine.clone().look_back().await)
+}
+
+/// Starts to look back in Tempo, one at a time. `/status` tells how far it is.
+async fn look_back_in_tempo(
+    State(app): Shared,
+    Segment(version): Segment<u64>,
+    Json(job): Json<Job>,
+) -> Reply<Value> {
+    {
+        let mut look_backs = app.look_backs.lock().unwrap();
+        let is_busy = look_backs
+            .values()
+            .any(|progress| !progress.lock().unwrap().done);
+        if is_busy {
+            return Err((StatusCode::CONFLICT, "another one is going on".into()));
+        }
+        while look_backs.len() >= LOOK_BACKS {
+            look_backs.pop_first();
+        }
+        let progress = Arc::default();
+        look_backs.insert(version, Arc::clone(&progress));
+        tokio::spawn(tempo::look_back(app.engine.clone(), job, progress));
+    }
+    Ok(describe(&app))
 }

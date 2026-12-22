@@ -71,8 +71,10 @@ helm upgrade --install hitari chart -n hitari-system --create-namespace --wait \
 kubectl create namespace "$ns" >/dev/null
 trap 'kubectl delete namespace "$ns" --wait=false >/dev/null' EXIT
 k create configmap alloy --from-literal=config.alloy="$(
-    sed 's/hostname = "engine"/hostname = "main-engines"/' config/alloy.alloy)"
-k apply -f tests/cluster/load.yaml -f examples/allowances.yaml
+    sed -e 's/hostname = "engine"/hostname = "main-engines"/' \
+        -e '0,/traces = \[/s//&\n\t\t\totelcol.exporter.otlp.look_back.input,/' config/alloy.alloy
+    cat config/look-back.alloy)"
+k apply -f tests/cluster/load.yaml -f tests/cluster/tempo.yaml -f examples/allowances.yaml
 sed "s/engine: Small/engine: $ENGINE/; s/^  replicas: 2/  trial: 8s\n&/" examples/gateway.yaml |
     k apply -f -
 
@@ -182,4 +184,21 @@ eventually 10 '{"policy/books":12,"policy/errors":100}' in_force
 
 step "Nothing was cut in pieces"
 eventually 1 '*"incomplete":0,*"repeated":0*' arrived
+
+step "A boost looks back in Tempo, past what the engines remember"
+k rollout restart deploy/main-engines
+k rollout status deploy/main-engines --timeout=120s | tail -1
+k patch samplinggateway main --type=merge -p \
+    '{"spec": {"lookBack": {"tempo": {"url": "http://tempo:3200", "tenant": "recent"}}}}'
+before=$(arrived | jq .customer)
+boost older ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $customer, \"lookBack\": true}"
+eventually 40 'Active: *' phase older
+# There was one of these traces each second since the start, minutes ago.
+eventually 60 '{*"done":true,"traces":[1-9][0-9][0-9]}' status older 'fromTempo | tojson'
+eventually 1 'Active: in force on every engine' phase older
+echo "ok: from memory $(status older 'recovered | tojson')"
+sleep 3
+after=$(arrived | jq .customer)
+[ $((after - before)) -gt 80 ] || fail "only $((after - before)) old traces arrived"
+echo "ok: $((after - before)) old traces arrived"
 printf '\nAll passed with the engine %s\n' "$ENGINE"

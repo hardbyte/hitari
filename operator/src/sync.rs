@@ -12,6 +12,7 @@ use anyhow::Context as _;
 use hitari::engine::Version;
 use hitari::policy::Policy;
 use hitari::service::{Config, Error, Options, Outcome, Service};
+use hitari::tempo::Tempo;
 use k8s_openapi::NamespaceResourceScope;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use k8s_openapi::jiff::Timestamp;
@@ -54,6 +55,7 @@ struct Settings {
     wait: Duration,
     retention: Duration,
     max_share: f64,
+    tempo: Option<Tempo>,
 }
 
 impl Settings {
@@ -64,6 +66,7 @@ impl Settings {
             wait: duration(&spec.decision_wait)?,
             retention: duration(&spec.retention)?,
             max_share: spec.max_share,
+            tempo: spec.look_back.tempo.clone(),
         };
         if settings.trial <= settings.wait {
             return Err("trial must be longer than decisionWait".into());
@@ -119,7 +122,7 @@ struct Sync {
     context: Context,
     service: Arc<Service>,
     /// What the service was made with.
-    config: (Duration, f64, String),
+    config: (Duration, f64, Option<Tempo>, String),
     saved: Saved,
     /// The version of the ConfigMap that holds it.
     resource_version: Option<String>,
@@ -223,7 +226,7 @@ impl Sync {
         Ok(Self {
             context: context.clone(),
             service: service(gateway, settings, &saved, &token)?,
-            config: (settings.trial, settings.max_share, token),
+            config: config(settings, token),
             saved,
             resource_version,
             confirmed: Instant::now(),
@@ -256,9 +259,9 @@ impl Sync {
         let images = &self.context.images;
         let wait = settings.wait.as_millis();
         self.ready = engines::deploy(client, gateway, images, &token, wait).await?;
-        let config = (settings.trial, settings.max_share, token);
+        let config = config(settings, token);
         if config != self.config && self.service.is_idle().await && self.rolling.is_none() {
-            self.service = service(gateway, settings, &self.saved, &config.2)?;
+            self.service = service(gateway, settings, &self.saved, &config.3)?;
             self.config = config;
         }
         self.refreshed = Some((Instant::now(), generation));
@@ -430,7 +433,11 @@ impl Sync {
                         next.instances = raised.or(old.instances);
                     }
                 }
-                next.message = boosts::in_force(next.instances, spec);
+                let look_back = self.service.look_back(version).await;
+                if count || look_back.as_ref().is_some_and(|look_back| look_back.done) {
+                    next.from_tempo = look_back.or(old.from_tempo);
+                }
+                next.message = boosts::in_force(&next, spec);
                 let entry = self.service.version(version).await;
                 next.version = Some(version);
                 next.recovered = entry.and_then(|entry| entry.recovered).or(old.recovered);
@@ -636,6 +643,11 @@ impl Sync {
     }
 }
 
+fn config(settings: &Settings, token: String) -> (Duration, f64, Option<Tempo>, String) {
+    let tempo = settings.tempo.clone();
+    (settings.trial, settings.max_share, tempo, token)
+}
+
 fn service(
     gateway: &SamplingGateway,
     settings: &Settings,
@@ -647,6 +659,7 @@ fn service(
         canary: settings.trial,
         max_share: settings.max_share,
         file: None,
+        tempo: settings.tempo.clone(),
         token: Some(token.to_owned()),
         last: saved.last,
     };

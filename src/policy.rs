@@ -216,7 +216,7 @@ impl PolicySet {
             self.policies
                 .iter()
                 .filter(|(_, policy)| policy.boost == boost && policy.decides == decides)
-                .filter(|(_, policy)| policy.expires_at.is_none_or(|at| now < at))
+                .filter(|(_, policy)| !policy.is_over(now))
                 .filter(|(_, policy)| matches(&policy.r#match))
                 .map(|(id, policy)| Share {
                     percentage: policy.keep,
@@ -241,6 +241,10 @@ impl PolicySet {
 }
 
 impl Policy {
+    pub fn is_over(&self, now: u64) -> bool {
+        self.expires_at.is_some_and(|at| at <= now)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         check_percentage("keep", self.keep)?;
         let m = &self.r#match;

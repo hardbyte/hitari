@@ -2,12 +2,21 @@
 //!
 //! `ENGINE=arrow` runs the same tests on the OTel Arrow engine, from `ARROW_ENGINE`.
 
+use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::get;
+use axum::{Json, Router};
 use hitari::load::{Sent, Sink, generate};
+use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value};
+use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans, Span, TracesData};
 use serde_json::{Value, json};
 
 const RATE: u64 = 200;
@@ -52,6 +61,11 @@ impl Lab {
 
     /// `logs` is the percentage of log records to keep at first.
     async fn with_logs(name: &str, logs: u32) -> Self {
+        Self::with(name, logs, None).await
+    }
+
+    /// `tempo` says where to look back.
+    async fn with(name: &str, logs: u32, tempo: Option<Value>) -> Self {
         let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
@@ -77,6 +91,7 @@ impl Lab {
             .env("CANARY_SECONDS", "4")
             .env("BASELINE_LOGS", logs.to_string())
             .env("POLICY_FILE", directory.join("policies.json"))
+            .envs(tempo.map(|tempo| ("LOOK_BACK_TEMPO", tempo.to_string())))
             .spawn()
             .unwrap();
         let mut lab = Self {
@@ -224,6 +239,150 @@ async fn a_change_goes_through_a_canary_and_reaches_back() {
         "also those from before the change"
     );
     assert!(arrived.plain < 16 * RATE / 5, "{arrived:?}");
+}
+
+/// Stands in for Tempo. Each trace is an ID with the second it is from.
+struct FakeTempo {
+    traces: Vec<([u8; 16], u64)>,
+    searches: AtomicU64,
+}
+
+impl FakeTempo {
+    async fn search(
+        State(tempo): State<Arc<Self>>,
+        headers: HeaderMap,
+        Query(query): Query<HashMap<String, String>>,
+    ) -> Result<Json<Value>, StatusCode> {
+        assert_eq!(headers["x-scope-orgid"], "recent");
+        assert_eq!(
+            query["q"],
+            r#"{ (span."customer.id" = "42" || span."customer.id" = 42) }"#
+        );
+        if tempo.searches.fetch_add(1, Relaxed) == 0 {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let number = |name: &str| query[name].parse::<u64>().unwrap();
+        let (start, end) = (number("start"), number("end"));
+        let found = tempo
+            .traces
+            .iter()
+            .filter(|(_, at)| (start..=end).contains(at))
+            .take(number("limit") as usize)
+            .map(|(id, _)| json!({ "traceID": format!("{:x}", u128::from_be_bytes(*id)) }));
+        Ok(Json(json!({ "traces": found.collect::<Vec<_>>() })))
+    }
+
+    /// Those whose second byte is 1 turn out to be of another customer.
+    async fn trace(Path(id): Path<String>) -> Vec<u8> {
+        assert_eq!(id.len(), 32);
+        let id = u128::from_str_radix(&id, 16).unwrap().to_be_bytes();
+        let customer = AnyValue {
+            value: Some(any_value::Value::IntValue(if id[1] == 1 { 7 } else { 42 })),
+        };
+        let spans = (1..=10_u64).map(|index| Span {
+            trace_id: id.to_vec(),
+            span_id: index.to_be_bytes().to_vec(),
+            attributes: vec![KeyValue {
+                key: "customer.id".into(),
+                value: Some(customer.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let trace = TracesData {
+            resource_spans: vec![ResourceSpans {
+                scope_spans: vec![ScopeSpans {
+                    spans: spans.collect(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        // The trace is the first field of the reply.
+        let mut reply = Vec::new();
+        prost::encoding::message::encode(1, &trace, &mut reply);
+        reply
+    }
+
+    async fn start(traces: Vec<([u8; 16], u64)>) -> String {
+        let app = Router::new()
+            .route("/api/search", get(Self::search))
+            .route("/api/v2/traces/{id}", get(Self::trace))
+            .with_state(Arc::new(Self {
+                traces,
+                searches: AtomicU64::new(0),
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async { axum::serve(listener, app).await });
+        url
+    }
+}
+
+/// Waits for the look-back of version 2 to end, and returns what it says.
+async fn looked_back(lab: &Lab) -> Value {
+    let progress = |current: &Value| {
+        let engines = current["engines"].as_object().unwrap().values();
+        let told: Vec<_> = engines
+            .map(|engine| engine["lookBacks"]["2"].clone())
+            .filter(|progress| !progress.is_null())
+            .collect();
+        assert!(told.len() < 2, "two engines do the same: {told:?}");
+        told.first().cloned().unwrap_or_default()
+    };
+    progress(&lab.until(|current| progress(current)["done"] == true).await)
+}
+
+/// IDs that the sink takes for traces of customer 42.
+fn old_traces(count: u32, other: bool, at: u64) -> impl Iterator<Item = ([u8; 16], u64)> {
+    (0..count).map(move |number| {
+        let mut id = [0; 16];
+        (id[0], id[1]) = (3, u8::from(other));
+        id[2..5].copy_from_slice(&(at as u32).to_be_bytes()[1..]);
+        id[6..10].copy_from_slice(&number.to_be_bytes());
+        (id, at + u64::from(number) % 10)
+    })
+}
+
+#[tokio::test]
+async fn a_look_back_in_tempo_brings_back_all_that_matches() {
+    let now = hitari::policy::now();
+    // More at once than a search returns, three hours ago.
+    let mut traces: Vec<_> = old_traces(2500, false, now - 3 * 3600).collect();
+    traces.extend(old_traces(20, true, now - 3600));
+    traces.extend(old_traces(30, false, now - 23 * 3600));
+    traces.extend(old_traces(40, false, now - 26 * 3600));
+    let tempo = json!({"url": FakeTempo::start(traces).await, "tenant": "recent"});
+    let lab = Lab::with("tempo", 100, Some(tempo)).await;
+    let (status, changed) = lab
+        .send("PUT", "/policies/slow?lookBack=true&now=true", customer())
+        .await;
+    assert_eq!(status, 200, "{changed}");
+    let progress = looked_back(&lab).await;
+    assert_eq!(progress, json!({"traces": 2530, "done": true}));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let arrived = lab.sink.arrived();
+    // Tempo has no log records to go with them.
+    assert_eq!(arrived.incomplete, 2530, "{arrived:?}");
+    assert_eq!(arrived.repeated, 0, "{arrived:?}");
+}
+
+#[tokio::test]
+async fn a_look_back_in_tempo_has_a_limit_and_starts_with_the_newest() {
+    let now = hitari::policy::now();
+    let mut traces: Vec<_> = old_traces(300, false, now - 3600).collect();
+    traces.extend(old_traces(300, false, now - 7200));
+    let url = FakeTempo::start(traces).await;
+    let tempo = json!({"url": url, "tenant": "recent", "maxTraces": 350});
+    let lab = Lab::with("tempo-limit", 100, Some(tempo)).await;
+    let (status, changed) = lab
+        .send("PUT", "/policies/slow?lookBack=true&now=true", customer())
+        .await;
+    assert_eq!(status, 200, "{changed}");
+    let progress = looked_back(&lab).await;
+    assert_eq!(progress["traces"], 350);
+    let problem = progress["problem"].as_str().unwrap();
+    assert!(problem.contains("more than 350 traces"), "{problem}");
 }
 
 #[tokio::test]

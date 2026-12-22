@@ -6,6 +6,7 @@ pub mod otlp;
 pub mod policy;
 pub mod rollout;
 pub mod service;
+pub mod tempo;
 
 /// Reads a setting from the environment.
 pub fn setting<T: std::str::FromStr>(name: &str, default: T) -> anyhow::Result<T> {

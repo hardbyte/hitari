@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use hitari::policy::Policy;
+use hitari::tempo::Progress;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use k8s_openapi::jiff::Timestamp;
 
@@ -146,11 +147,19 @@ pub fn finish(
     status
 }
 
-/// The message of an active boost. `instances` counts those that took up its level.
-pub fn in_force(instances: Option<u32>, spec: &SamplingBoostSpec) -> String {
+/// The message of an active boost.
+pub fn in_force(status: &SamplingBoostStatus, spec: &SamplingBoostSpec) -> String {
     let mut message = "in force on every engine".to_owned();
-    if let (Some(0), Some(service)) = (instances, &spec.r#match.service) {
+    if let (Some(0), Some(service)) = (status.instances, &spec.r#match.service) {
         message += &format!(", but no instance of {service} asks for its level");
+    }
+    match &status.from_tempo {
+        Some(Progress { done: false, .. }) => message += ", and looks back in Tempo",
+        Some(Progress {
+            problem: Some(problem),
+            ..
+        }) => message += &format!(". Looking back in Tempo stopped early: {problem}"),
+        _ => {}
     }
     message
 }
@@ -254,9 +263,16 @@ mod tests {
     #[test]
     fn an_active_boost_tells_when_no_service_takes_up_its_level() {
         let spec = boost(json!({ "level": "debug" }));
-        assert!(in_force(Some(0), &spec).contains("no instance of shop"));
-        assert_eq!(in_force(Some(2), &spec), "in force on every engine");
-        assert_eq!(in_force(None, &spec), "in force on every engine");
+        let message = |instances| {
+            let status = SamplingBoostStatus {
+                instances,
+                ..SamplingBoostStatus::default()
+            };
+            in_force(&status, &spec)
+        };
+        assert!(message(Some(0)).contains("no instance of shop"));
+        assert_eq!(message(Some(2)), "in force on every engine");
+        assert_eq!(message(None), "in force on every engine");
     }
 
     #[test]

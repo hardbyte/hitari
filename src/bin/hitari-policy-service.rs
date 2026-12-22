@@ -30,11 +30,16 @@ fn refusal(error: Error) -> (StatusCode, Json<Value>) {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     hitari::log();
+    let tempo = std::env::var("LOOK_BACK_TEMPO").ok();
+    let tempo = tempo
+        .map(|tempo| serde_json::from_str(&tempo))
+        .transpose()?;
     let config = Config {
         engines: setting("ENGINES", "localhost:8080".to_owned())?,
         canary: Duration::from_secs(setting("CANARY_SECONDS", 10)?),
         max_share: setting("MAX_SHARE", 0.5)?,
         file: Some(setting("POLICY_FILE", "policies.json".to_owned())?.into()),
+        tempo,
         token: std::env::var("API_TOKEN").ok(),
         last: 0,
     };

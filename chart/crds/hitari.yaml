@@ -91,6 +91,47 @@
                     "nullable": true,
                     "type": "string"
                   },
+                  "lookBack": {
+                    "default": {
+                      "tempo": null
+                    },
+                    "description": "Where boosts look back. Without it, only in the engines' memory.",
+                    "properties": {
+                      "tempo": {
+                        "description": "A Tempo that holds every trace for a while. The collectors have to send them there.",
+                        "nullable": true,
+                        "properties": {
+                          "hours": {
+                            "default": 24,
+                            "description": "How far to look back, in hours. It should be what the tenant retains.",
+                            "minimum": 1.0,
+                            "type": "integer"
+                          },
+                          "maxTraces": {
+                            "default": 10000,
+                            "description": "The most traces that one policy brings back. The newest come first.",
+                            "minimum": 0.0,
+                            "type": "integer"
+                          },
+                          "tenant": {
+                            "description": "The tenant that holds everything.",
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "url": {
+                            "description": "The HTTP address of its query frontend, such as `http://tempo:3200`.",
+                            "pattern": "^http://[^\\s\"]+$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "url"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "type": "object"
+                  },
                   "maxShare": {
                     "default": 0.5,
                     "description": "The largest share, from 0 to 1, that a change may keep of traces or of log records.\nA higher baseline replaces it.",
@@ -857,6 +898,30 @@
                     "format": "date-time",
                     "nullable": true,
                     "type": "string"
+                  },
+                  "fromTempo": {
+                    "description": "What it brought back from Tempo.",
+                    "nullable": true,
+                    "properties": {
+                      "done": {
+                        "type": "boolean"
+                      },
+                      "problem": {
+                        "description": "Why it stopped before it went through everything.",
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "traces": {
+                        "description": "Traces that were found and forwarded. Some may have been kept before.",
+                        "minimum": 0.0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "done",
+                      "traces"
+                    ],
+                    "type": "object"
                   },
                   "instances": {
                     "description": "With `level`, the running instances of the service that were told to raise it.",

@@ -8,7 +8,7 @@ seconds, decides whether to keep them, and forwards them whole. The policies it 
 change through an API, in seconds, without a deploy or a new collector config.
 
 - **Reach back.** A new policy can also recover matching traces and logs that were just
-  dropped.
+  dropped, or traces from the last day, if a Tempo holds them.
 - **Preview.** Each change is first tried on recently dropped data. One that would keep too
   much is refused.
 - **Turn a service up.** A boost can also raise the log and trace level inside a running
@@ -105,7 +105,7 @@ control, except for one `API_TOKEN` that it shares with the engines, so don't ex
 | `GET /versions` | Lists every change and how it ended |
 | `POST /versions/{version}/restore` | Goes back at once, on every engine |
 
-Changes take `?lookBack=true` to recover what was dropped, `?now=true` to skip the trial,
+Changes take `?lookBack=true` to [recover what was dropped](#look-back-a-day), `?now=true` to skip the trial,
 and `?force=true` to skip the limits on how much is kept.
 
 ## Policies
@@ -192,6 +192,36 @@ In the HTTP API, a policy can have `level` and `targets` too, if it has `"boost"
 `expiresAt` and `match.service`. Services ask at `GET /levels?service=NAME` on the engines'
 port 8080. It needs no token, and doesn't say who asked for a boost, or why.
 
+## Look back a day
+
+A boost with `lookBack: true` brings back what the engines still hold in memory, which is
+minutes. To go back further, let a [Tempo](https://grafana.com/docs/tempo/) hold every trace for
+a day, and tell the gateway where it is:
+
+    spec:
+      lookBack:
+        tempo:
+          url: http://tempo:3200
+          tenant: recent
+
+The collector sends each trace there too, as `config/look-back.alloy` shows. The engines send
+what they keep to `forwardTo` as before, which can be another tenant of the same Tempo.
+`tests/cluster/tempo.yaml` has a tenant that keeps a day.
+
+When a boost becomes active, one engine searches Tempo from now back to `hours` ago, 24 by
+default. The policy decides about each whole trace that the search finds, and what it would have
+kept goes to `forwardTo`. The boost's status shows it under `fromTempo`, and its message says when
+it stopped early, and why.
+
+- **It has a limit.** One boost brings back at most `maxTraces`, 10,000 by default. The newest
+  come first.
+- **Some traces can arrive twice,** if they were kept before. Tempo merges them.
+- **It brings back traces only.** Tempo has no logs, so those only come from memory. A policy for
+  logs, or with `minSeverity` or `bodyContains`, doesn't look in Tempo.
+- **It speaks plain HTTP,** without a login.
+
+Without Kubernetes, set `LOOK_BACK_TEMPO` of the policy service to the same fields as JSON.
+
 ## When something fails
 
 Nothing below needs tuning. `MEMORY_MIB`, or `memoryMib` of a `SamplingGateway`, is the one
@@ -206,6 +236,7 @@ default.
 | The engine that tries a change | The trial starts again on another one. If that fails too, the change is undone. |
 | The operator or policy service | Policies stay in force and boosts end on time. A trial that nobody watches ends by itself. |
 | The Kubernetes API server | The same. The operator finishes a trial that is under way, but no new changes can be made. |
+| The Tempo that boosts look back in | They bring back what is in memory, and say that Tempo didn't answer. Nothing else depends on it. |
 | DNS | Engines go on. Changes wait. |
 | The ConfigMap or Secret is broken or deleted | The operator writes it again. |
 
@@ -222,7 +253,7 @@ on a real cluster and counts what arrives.
 - Only Rust services can be raised so far. `match` limits what is kept, not what the service does.
 - An engine holds what is undecided in memory only.
 - Log records wait for their trace, for up to 30 seconds, unless they are kept anyway.
-- Reaching back covers what fits in a quarter of an engine's memory.
+- Reaching back covers what fits in a quarter of an engine's memory, unless there is a Tempo.
 - All spans and logs of a trace must reach the same engine. The collector's load balancing
   exporter doesn't do that for logs
   [by itself](https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/53563),

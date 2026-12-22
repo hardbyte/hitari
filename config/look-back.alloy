@@ -1,0 +1,13 @@
+// Sends every trace to a Tempo that keeps them for a day, for boosts that look back. Add
+// `otelcol.exporter.otlp.look_back.input` to the traces of `otelcol.receiver.otlp`.
+
+otelcol.exporter.otlp "look_back" {
+	client {
+		endpoint = "tempo:4317"
+		headers  = { "X-Scope-OrgID" = "recent" }
+
+		tls {
+			insecure = true
+		}
+	}
+}

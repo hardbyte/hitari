@@ -4,7 +4,7 @@
 //! sends them what they should run, and saves the versions. Traces are spread over the
 //! engines by trace ID, so each one sees a fair sample of all traffic.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,6 +20,7 @@ use crate::engine::{Hits, Preview, Recovered, Version};
 use crate::policy::{Baseline, PolicySet, now};
 pub use crate::rollout::{Entry, Options, Outcome};
 use crate::rollout::{Report, Rollouts, Saved};
+use crate::tempo::{Job, Progress, Tempo};
 
 pub struct Config {
     /// `host:port` of the engines, separated by commas. Every address that a host
@@ -33,6 +34,8 @@ pub struct Config {
     pub max_share: f64,
     /// Where the versions are saved. The operator saves them itself.
     pub file: Option<PathBuf>,
+    /// Where to look back further than the engines' memory.
+    pub tempo: Option<Tempo>,
     /// What the engines ask for as `API_TOKEN`.
     pub token: Option<String>,
     /// New versions get a higher number than this, for an owner that saves them itself. An
@@ -59,6 +62,8 @@ pub struct Status {
     decided_by: Hits,
     #[serde(default)]
     raised: Raised,
+    #[serde(default)]
+    look_backs: BTreeMap<u64, Progress>,
     /// The largest shares of traces and of log records that a trial may keep. The control
     /// plane sets them.
     #[serde(skip)]
@@ -95,12 +100,31 @@ pub struct Changed {
     pub preview: Preview,
 }
 
+/// A look-back in Tempo, which one engine does for all.
+struct LookBack {
+    job: Job,
+    /// How long no engine has told about it, since it was started.
+    unheard: Option<Duration>,
+    attempts: u32,
+}
+
+/// An engine that is quiet for this long about a look-back has lost it.
+const UNHEARD_FOR: Duration = Duration::from_secs(20);
+const ATTEMPTS: u32 = 3;
+const LOOK_BACKS: usize = 50;
+
 struct State {
     rollouts: Rollouts<SocketAddr, Status>,
     /// What each policy decided, over all engines that answered last.
     hits: Hits,
     /// `None` until an engine answers.
     raised: Option<Raised>,
+    /// The version that each engine reported last.
+    running: Vec<(SocketAddr, u64)>,
+    /// The look-backs in Tempo that are not done, by the version of the policies they are for.
+    unfinished: BTreeMap<u64, LookBack>,
+    /// How far they and the last ones are.
+    look_backs: BTreeMap<u64, Progress>,
     ticked: Option<Instant>,
 }
 
@@ -134,6 +158,9 @@ impl Service {
                 rollouts: Rollouts::new(config.canary, config.last, saved),
                 hits: Hits::new(),
                 raised: None,
+                running: Vec::new(),
+                unfinished: BTreeMap::new(),
+                look_backs: BTreeMap::new(),
                 ticked: None,
             }),
             config,
@@ -212,6 +239,11 @@ impl Service {
         self.state.lock().await.hits.clone()
     }
 
+    /// How far the look-back in Tempo is that belongs to a version, if it has one.
+    pub async fn look_back(&self, version: u64) -> Option<Progress> {
+        self.state.lock().await.look_backs.get(&version).cloned()
+    }
+
     /// How many instances of a service were told lately to raise their level, by the policies of
     /// `version` or later. `None` if no engine answered yet.
     pub async fn raised(&self, service: &str, version: u64) -> Option<u32> {
@@ -277,6 +309,12 @@ impl Service {
         };
         edit(&mut set)?;
         set.validate().map_err(Error::Invalid)?;
+        let old = self.stable().await.set.policies;
+        let new = set.policies.iter();
+        let new = new.filter(|(id, policy)| old.get(*id) != Some(policy));
+        let look_backs: Vec<_> = new
+            .map(|(id, policy)| (id.clone(), policy.clone()))
+            .collect();
 
         let preview = match self.preview(&set).await {
             // A forced change must work while an engine is down.
@@ -310,7 +348,23 @@ impl Service {
                 "the policies changed meanwhile, try again".into(),
             ));
         }
-        self.start(&mut state, change, set, options, preview)
+        let changed = self.start(&mut state, change, set, options, preview)?;
+        if let Some(tempo) = self.config.tempo.as_ref().filter(|_| options.look_back) {
+            // Changes come one at a time, so there is one policy at most.
+            for (id, policy) in look_backs {
+                let look_back = LookBack {
+                    job: Job {
+                        id,
+                        policy,
+                        tempo: tempo.clone(),
+                    },
+                    unheard: None,
+                    attempts: 0,
+                };
+                state.unfinished.insert(changed.version, look_back);
+            }
+        }
+        Ok(changed)
     }
 
     /// Goes back to an earlier version on every engine at once, and stops a change that
@@ -413,6 +467,7 @@ impl Service {
             state.ticked = Some(Instant::now());
             // After a pause, such as of the whole machine, nobody has watched the canary.
             let passed = passed.min(MOST_BETWEEN_TICKS);
+            state.hear_about_look_backs(&reports, passed);
             let (orders, changed) = state.rollouts.observe(reports, passed);
             if changed && let Err(error) = self.save(&state.rollouts.saved) {
                 tracing::error!(?error, "The outcome is only in memory");
@@ -450,6 +505,7 @@ impl Service {
             state.rollouts.look_backs()
         };
         if look_backs.is_empty() {
+            self.look_back_in_tempo().await;
             return;
         }
 
@@ -470,6 +526,35 @@ impl Service {
         }
         if let Err(error) = self.save(&state.rollouts.saved) {
             tracing::error!(?error, "What was recovered is only in memory");
+        }
+    }
+
+    /// Starts what no engine is doing yet. An engine that recovered from its memory first
+    /// knows what not to fetch again.
+    async fn look_back_in_tempo(&self) {
+        let wanted = self.state.lock().await.look_back_to_start();
+        let Some((version, job, engines)) = wanted else {
+            return;
+        };
+        for engine in engines {
+            let path = format!("look-back/{version}");
+            let request = self.client.post(url(engine, &path)).json(&job);
+            let reply = self
+                .send::<Status>(request.timeout(ORDER_TIMEOUT))
+                .await
+                .map(drop);
+            match reply {
+                Ok(()) => {
+                    tracing::info!(%engine, version, "Looks back in Tempo");
+                    let mut state = self.state.lock().await;
+                    if let Some(look_back) = state.unfinished.get_mut(&version) {
+                        look_back.unheard = Some(Duration::ZERO);
+                        look_back.attempts += 1;
+                    }
+                    return;
+                }
+                Err(error) => tracing::warn!(%engine, error, "Can't look back in Tempo now"),
+            }
         }
     }
 
@@ -567,6 +652,83 @@ impl Report for Status {
 }
 
 impl State {
+    fn hear_about_look_backs(&mut self, reports: &[(SocketAddr, Status)], passed: Duration) {
+        self.running = reports
+            .iter()
+            .map(|(engine, status)| (*engine, status.version))
+            .collect();
+        let mut heard: BTreeMap<u64, &Progress> = BTreeMap::new();
+        for (version, progress) in reports.iter().flat_map(|(_, status)| &status.look_backs) {
+            // Two engines do the same one if the first only seemed to be gone.
+            let best = heard.entry(*version).or_insert(progress);
+            if (progress.done, progress.traces) > (best.done, best.traces) {
+                *best = progress;
+            }
+        }
+        self.unfinished.retain(|version, look_back| {
+            let Some(unheard) = &mut look_back.unheard else {
+                return true;
+            };
+            if let Some(progress) = heard.get(version) {
+                *unheard = Duration::ZERO;
+                return !progress.done;
+            }
+            *unheard += passed;
+            if *unheard > UNHEARD_FOR {
+                look_back.unheard = None;
+            }
+            true
+        });
+        for (version, progress) in heard {
+            self.look_backs.insert(version, progress.clone());
+        }
+        while self.look_backs.len() > LOOK_BACKS {
+            self.look_backs.pop_first();
+        }
+    }
+
+    /// The next look-back that no engine is doing, and the engines that could.
+    fn look_back_to_start(&mut self) -> Option<(u64, Job, Vec<SocketAddr>)> {
+        let saved = &self.rollouts.saved;
+        let mut given_up = Vec::new();
+        self.unfinished.retain(|version, look_back| {
+            let entry = saved.entry(*version).map(|entry| entry.outcome);
+            let policies = &saved.stable_entry().version.set.policies;
+            let is_in_force = policies.get(&look_back.job.id) == Some(&look_back.job.policy);
+            match entry {
+                Some(Outcome::Canary) => true,
+                Some(Outcome::Applied) if !is_in_force => {
+                    given_up.push((*version, "it ended first"));
+                    false
+                }
+                Some(Outcome::Applied)
+                    if look_back.unheard.is_none() && look_back.attempts >= ATTEMPTS =>
+                {
+                    given_up.push((*version, "the engines that looked back stopped"));
+                    false
+                }
+                Some(Outcome::Applied) => true,
+                _ => false,
+            }
+        });
+        for (version, problem) in given_up {
+            let progress = self.look_backs.entry(version).or_default();
+            progress.done = true;
+            progress.problem = Some(problem.into());
+        }
+        let is_applied = |version| {
+            let entry = saved.entry(version);
+            entry.is_some_and(|entry| entry.outcome == Outcome::Applied)
+        };
+        let waiting = |(version, look_back): &(&u64, &LookBack)| {
+            look_back.unheard.is_none() && is_applied(**version)
+        };
+        let (version, look_back) = self.unfinished.iter().find(waiting)?;
+        let engines = self.running.iter().filter(|(_, runs)| runs >= version);
+        let engines = engines.map(|(engine, _)| *engine).collect();
+        Some((*version, look_back.job.clone(), engines))
+    }
+
     fn check_idle(&self, options: Options) -> Result<(), Error> {
         match self.rollouts.on_trial() {
             Some(version) if !options.now => Err(Error::Refused(format!(
