@@ -46,14 +46,14 @@
             "description": "Auto-generated derived type for SamplingGatewaySpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "The engines that decide what is kept, and what they keep when no policy matches.",
+                "description": "A tail sampling gateway: the engines, and what they sample when no policy matches.",
                 "properties": {
                   "baseline": {
                     "default": {
                       "logs": 100.0,
                       "traces": 5.0
                     },
-                    "description": "Percentages to keep of what no policy matches.",
+                    "description": "Sampling percentages for what no policy matches.",
                     "properties": {
                       "logs": {
                         "default": 100.0,
@@ -82,7 +82,7 @@
                     "type": "string"
                   },
                   "forwardTo": {
-                    "description": "Where the engines send what they keep, as an OTLP/gRPC URL.",
+                    "description": "Where the engines export what is sampled, as an OTLP/gRPC URL.",
                     "pattern": "^https?://[^\\s\"]+$",
                     "type": "string"
                   },
@@ -342,7 +342,7 @@
             "description": "Auto-generated derived type for SamplingPolicySpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "A lasting policy.",
+                "description": "A lasting sampling policy.",
                 "properties": {
                   "decides": {
                     "default": "traces",
@@ -364,7 +364,7 @@
                     "type": "object"
                   },
                   "keep": {
-                    "description": "Percentage of what matches to keep.",
+                    "description": "Sampling percentage for what matches.",
                     "format": "double",
                     "maximum": 100.0,
                     "minimum": 0.0,
@@ -614,7 +614,7 @@
                     "type": "integer"
                   },
                   "maxKeep": {
-                    "description": "The highest percentage that a boost may ask for.",
+                    "description": "The highest sampling percentage that a boost may ask for.",
                     "format": "double",
                     "maximum": 100.0,
                     "minimum": 0.0,
@@ -722,7 +722,7 @@
             "description": "Auto-generated derived type for SamplingBoostSpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "More detail for a while. It only ever raises what is kept. It can't be edited. Deleting it ends it early.",
+                "description": "More detail for a while. It only ever raises the sampling percentage. It can't be edited. Deleting it ends it early.",
                 "properties": {
                   "allowanceRef": {
                     "properties": {
@@ -749,7 +749,7 @@
                     "type": "string"
                   },
                   "keep": {
-                    "description": "Percentage of what matches to keep.",
+                    "description": "Sampling percentage for what matches.",
                     "format": "double",
                     "maximum": 100.0,
                     "minimum": 0.0,

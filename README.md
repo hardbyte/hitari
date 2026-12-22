@@ -1,14 +1,19 @@
 # Hītari
 
-Hītari changes which traces and logs are kept while everything is running. Its name is a
-[Māori word](https://maoridictionary.co.nz/word/41222) for a sieve.
+Hītari is a tail sampling gateway for traces and logs, whose sampling policies change while
+everything is running. Its name is a [Māori word](https://maoridictionary.co.nz/word/41222) for a
+sieve.
 
-Services send everything. A stage in the pipeline holds each trace and its logs for a few
-seconds, decides whether to keep them, and forwards them whole. The policies it decides by
-change through an API, in seconds, without a deploy or a new collector config.
+Services export all of their telemetry. The gateway holds each trace and its logs for a few
+seconds, decides whether they are sampled, and exports them whole. Its policies change through
+an API, in seconds, without a deploy or a new Collector config.
+
+In OpenTelemetry's terms, it is the second tier of a
+[gateway deployment](https://opentelemetry.io/docs/collector/deploy/gateway/). A first tier of
+Collectors routes each trace to one of its instances, which are called engines here.
 
 - **Reach back.** A new policy can also recover matching traces and logs that were just
-  dropped, or traces from the last day, if a Tempo holds them.
+  not sampled, or traces from the last day, if a Tempo holds them.
 - **Preview.** Each change is first tried on recently dropped data. One that would keep too
   much is refused.
 - **Turn a service up.** A boost can also raise the log and trace level inside a running
@@ -58,8 +63,8 @@ No images are published yet. Build them from the `Dockerfile`, and set `images` 
 
 | Resource | Says |
 | --- | --- |
-| `SamplingGateway` | which engines run, where they send what they keep, and the baseline |
-| `SamplingPolicy` | a lasting policy |
+| `SamplingGateway` | which engines run, where they export to, and the baseline |
+| `SamplingPolicy` | a lasting sampling policy |
 | `SamplingAllowance` | what boosts may do: services, the highest percentage and level, duration, and whether someone must approve |
 | `SamplingBoost` | more detail for a while, within an allowance |
 
@@ -110,7 +115,7 @@ and `?force=true` to skip the limits on how much is kept.
 
 ## Policies
 
-A policy has a `match`, the percentage to `keep`, and a `reason`. In the HTTP API it also has
+A policy has a `match`, a sampling percentage in `keep`, and a `reason`. In the HTTP API it also has
 an `owner`, and optionally `expiresAt` in Unix seconds. It `decides` whole `traces`, which is
 the default, or single records in `logs`. All conditions in `match` must hold:
 
@@ -121,21 +126,21 @@ the default, or single records in `logs`. All conditions in `match` must hold:
 | `spanName` | a span has this name |
 | `error` | a span has an error status, or for `false`, has none |
 | `minDurationMs` | the whole trace took at least this long |
-| `minSeverity` | a log record is this severe or worse: `trace`, `debug`, `info`, `warn`, `error` or `fatal` |
-| `bodyContains` | a log record's text contains this |
+| `minSeverity` | a log record has this severity or a higher one: `trace`, `debug`, `info`, `warn`, `error` or `fatal` |
+| `bodyContains` | a log record's body contains this |
 
 For a trace, the conditions about spans must hold for one same span, and those about log
 records for one same record. So a policy with `minSeverity: error` keeps each trace that
 logged an error. A policy for logs can't use the conditions about spans.
 
-What several policies match is kept at the highest percentage of them, so their order doesn't
+What several policies match is sampled at the highest percentage of them, so their order doesn't
 matter. A `SamplingBoost`, or a policy with `"boost": true`, only ever raises the percentage.
-It can't hide anything, whatever it asks for. What none matches is kept at the baseline: 5% of
-traces and all logs, unless changed. A log record is kept at the higher of its own percentage
-and its trace's, so a kept trace has all its logs.
+It can't hide anything, whatever it asks for. What none matches is sampled at the baseline: 5% of
+traces and all logs, unless changed. A log record is sampled at the higher of its own
+percentage and its trace's, so a sampled trace has all its logs.
 
-The percentage is recorded on what is kept, so that counts can be corrected: as `ot=th:` in
-the trace state of spans, and as `sampling.threshold` on log records.
+The sampling threshold is recorded on what is sampled, so that counts can be corrected: as
+`ot=th:` in the trace state of spans, and as `sampling.threshold` on log records.
 
 ## How it works
 

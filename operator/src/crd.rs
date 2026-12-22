@@ -9,7 +9,7 @@ use kube::{CustomResource, KubeSchema};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The engines that decide what is kept, and what they keep when no policy matches.
+/// A tail sampling gateway: the engines, and what they sample when no policy matches.
 #[derive(Clone, Debug, CustomResource, KubeSchema, Serialize, Deserialize)]
 #[kube(
     group = "hitari.dev",
@@ -33,10 +33,10 @@ pub struct SamplingGatewaySpec {
     /// The image with the engine. The operator has a default.
     pub image: Option<String>,
     pub resources: Option<ResourceRequirements>,
-    /// Where the engines send what they keep, as an OTLP/gRPC URL.
+    /// Where the engines export what is sampled, as an OTLP/gRPC URL.
     #[schemars(regex(pattern = r#"^https?://[^\s"]+$"#))]
     pub forward_to: String,
-    /// Percentages to keep of what no policy matches.
+    /// Sampling percentages for what no policy matches.
     #[serde(default)]
     pub baseline: Baseline,
     /// How long an engine waits for a trace to finish.
@@ -111,7 +111,7 @@ pub struct Reference {
     pub name: String,
 }
 
-/// A lasting policy.
+/// A lasting sampling policy.
 #[derive(Clone, Debug, CustomResource, KubeSchema, Serialize, Deserialize)]
 #[kube(
     group = "hitari.dev",
@@ -132,7 +132,7 @@ pub struct SamplingPolicySpec {
     #[serde(default)]
     pub decides: Decides,
     pub r#match: Match,
-    /// Percentage of what matches to keep.
+    /// Sampling percentage for what matches.
     #[schemars(range(min = 0.0, max = 100.0))]
     pub keep: f64,
     /// Why it exists, for whoever finds it later.
@@ -183,7 +183,7 @@ pub struct SamplingAllowanceSpec {
     /// A boost must match one of these services. When empty, it may match any or all.
     #[serde(default)]
     pub services: Vec<String>,
-    /// The highest percentage that a boost may ask for.
+    /// The highest sampling percentage that a boost may ask for.
     #[schemars(range(min = 0.0, max = 100.0))]
     pub max_keep: f64,
     /// The most detailed level that a boost may raise a service to, such as `debug`. Without
@@ -250,7 +250,7 @@ fn five() -> u32 {
     5
 }
 
-/// More detail for a while. It only ever raises what is kept. It can't be edited. Deleting it ends it early.
+/// More detail for a while. It only ever raises the sampling percentage. It can't be edited. Deleting it ends it early.
 #[derive(Clone, Debug, CustomResource, KubeSchema, Serialize, Deserialize)]
 #[kube(
     group = "hitari.dev",
@@ -275,7 +275,7 @@ pub struct SamplingBoostSpec {
     #[serde(default)]
     pub decides: Decides,
     pub r#match: Match,
-    /// Percentage of what matches to keep.
+    /// Sampling percentage for what matches.
     #[schemars(range(min = 0.0, max = 100.0))]
     pub keep: f64,
     /// Also raises the service itself to this level, if it uses `hitari-tracing`. That needs

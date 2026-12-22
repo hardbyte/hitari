@@ -26,7 +26,7 @@ pub struct PolicySet {
     pub policies: BTreeMap<String, Policy>,
 }
 
-/// Percentages of the traces and of the log records that no policy matches.
+/// Sampling percentages for the traces and log records that no policy matches.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
@@ -79,7 +79,7 @@ pub struct Policy {
     #[serde(default)]
     pub decides: Decides,
     pub r#match: Match,
-    /// Percentage of what matches to keep.
+    /// Sampling percentage for what matches.
     pub keep: f64,
     /// It can only raise a share, over the other policies and the baseline. Without it, a
     /// policy that matches also replaces the baseline with a lower share.
