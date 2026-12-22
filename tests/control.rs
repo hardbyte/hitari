@@ -243,7 +243,7 @@ async fn wrong_and_excessive_changes_are_refused() {
 }
 
 #[tokio::test]
-async fn a_change_is_undone_when_the_canary_dies_and_a_new_engine_catches_up() {
+async fn a_trial_moves_on_when_the_canary_dies_and_a_new_engine_catches_up() {
     let mut lab = Lab::start("dies").await;
     let traffic = lab.traffic(14);
     let (status, _) = lab.send("PUT", "/policies/errors?now=true", errors()).await;
@@ -258,12 +258,12 @@ async fn a_change_is_undone_when_the_canary_dies_and_a_new_engine_catches_up() {
         .position(|engine| current["engines"][format!("127.0.0.1:{}", engine.api)]["version"] == 3);
     let canary = canary.unwrap();
     lab.engines[canary].process = None;
+    // The trial starts again on the other engine, since a crash can have any cause.
     let entry = lab.outcome(3).await;
-    assert_eq!(entry["outcome"], "rolledBack", "{entry}");
+    assert_eq!(entry["outcome"], "applied", "{entry}");
 
-    // It saved the version that was undone, and must not go on with it.
     lab.start_engine(canary);
-    lab.until(|current| engines_on(current, 2) == 2).await;
+    lab.until(|current| engines_on(current, 3) == 2).await;
     assert_eq!(
         traffic.await.unwrap().lost_batches,
         0,

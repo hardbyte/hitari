@@ -30,3 +30,5 @@ tracing = "0.1"
 
 [profile.release]
 debug = 1
+# See the other engine.
+panic = "abort"

@@ -20,11 +20,15 @@ groups:
             type: processor:retry
             config:
               initial_interval: 200ms
-              max_elapsed_time: 5s
+              max_interval: 5s
+              # As long as a backend may be away. Memory fills up long before that, and then
+              # the engine refuses what comes in, so the collectors keep it.
+              max_elapsed_time: 1h
           exporter:
             type: exporter:otlp_grpc
             config:
               grpc_endpoint: "http://backend:4317"
+              timeout: 10s
         connections:
           - from: receiver
             to: policies

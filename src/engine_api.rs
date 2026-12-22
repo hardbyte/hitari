@@ -1,25 +1,36 @@
 //! The HTTP API through which the policy service drives an engine.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::engine::{Engine, Preview, Recovered, Version};
 use crate::policy::{Baseline, PolicySet};
 use crate::setting;
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Apply {
+    /// A version on trial is not saved, as it may be what crashes the engine. Without
+    /// another order in this time, the engine goes back to the version before.
+    trial_seconds: Option<u64>,
+}
+
 struct App {
     engine: Arc<Engine>,
     file: PathBuf,
+    /// What was in force before the trial that is going on.
+    before_trial: Mutex<Option<Version>>,
     /// Tells the policy service that an engine restarted.
     started: u64,
 }
@@ -57,6 +68,7 @@ pub fn router(engine: Arc<Engine>, file: PathBuf) -> Router {
     let app = App {
         engine,
         file,
+        before_trial: Mutex::default(),
         started: started.map_or(0, |elapsed| elapsed.as_millis() as u64),
     };
     Router::new()
@@ -89,6 +101,7 @@ fn describe(app: &App) -> Json<Value> {
     Json(json!({
         "started": app.started,
         "version": app.engine.current.load().version,
+        "onTrial": app.before_trial.lock().unwrap().is_some(),
         "counters": app.engine.counters,
         "decidedBy": *app.engine.hits.lock().unwrap(),
     }))
@@ -99,16 +112,48 @@ async fn status(State(app): Shared) -> Json<Value> {
 }
 
 /// Replies with the status right after the change, for a canary to be measured from.
-async fn apply(State(app): Shared, Json(version): Json<Version>) -> Reply<Value> {
+async fn apply(
+    State(app): Shared,
+    Query(Apply { trial_seconds }): Query<Apply>,
+    Json(version): Json<Version>,
+) -> Reply<Value> {
     version
         .set
         .validate()
         .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error))?;
-    let bytes = serde_json::to_vec(&version).map_err(internal)?;
-    std::fs::write(&app.file, bytes).map_err(internal)?;
+    let mut before = app.before_trial.lock().unwrap();
+    if let Some(seconds) = trial_seconds {
+        before.get_or_insert_with(|| app.engine.current.load().as_ref().clone());
+        tokio::spawn(end_trial(app.clone(), version.version, seconds));
+    } else {
+        *before = None;
+        // A disk that is full must not keep a change from being applied.
+        let bytes = serde_json::to_vec(&version).map_err(internal)?;
+        let temporary = app.file.with_extension("tmp");
+        let saved = std::fs::write(&temporary, bytes);
+        let saved = saved.and_then(|()| std::fs::rename(&temporary, &app.file));
+        if let Err(error) = saved {
+            tracing::warn!(%error, "Could not save the policies for the next start");
+        }
+    }
     tracing::info!(version = version.version, "Applied policies");
     app.engine.apply(version);
+    drop(before);
     Ok(describe(&app))
+}
+
+async fn end_trial(app: Arc<App>, version: u64, seconds: u64) {
+    tokio::time::sleep(Duration::from_secs(seconds)).await;
+    let mut before = app.before_trial.lock().unwrap();
+    if app.engine.current.load().version == version
+        && let Some(before) = before.take()
+    {
+        tracing::warn!(
+            version,
+            "Nobody ended the trial, so the version before is back"
+        );
+        app.engine.apply(before);
+    }
 }
 
 async fn preview(State(app): Shared, Json(set): Json<PolicySet>) -> Reply<Preview> {

@@ -4,6 +4,7 @@ pub mod engine_api;
 pub mod load;
 pub mod otlp;
 pub mod policy;
+pub mod rollout;
 pub mod service;
 
 /// Reads a setting from the environment.

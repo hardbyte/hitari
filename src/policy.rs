@@ -520,4 +520,17 @@ mod tests {
             "x": {"owner": "a", "decides": "logs", "match": {"error": true}, "keep": 1}}}"#;
         assert!(set(spans).validate().is_err());
     }
+
+    /// A larger share keeps all that a smaller one keeps, so that raising a share only adds
+    /// traces, and services that sample at different shares still keep whole ones.
+    #[test]
+    fn a_larger_share_rejects_no_more() {
+        let share = |step: u64| step as f64 / 1000.0;
+        assert_eq!(rejection_threshold(share(0)), RANGE);
+        assert_eq!(rejection_threshold(share(100_000)), 0);
+        for step in 0..100_000 {
+            let (smaller, larger) = (share(step), share(step + 1));
+            assert!(rejection_threshold(larger) < rejection_threshold(smaller));
+        }
+    }
 }

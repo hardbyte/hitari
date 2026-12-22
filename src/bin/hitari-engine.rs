@@ -1,6 +1,7 @@
 //! The small engine: OTLP in on 4317, decisions, OTLP out.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use hitari::engine::{Config, Engine};
 use hitari::{engine_api, otlp, setting};
@@ -13,7 +14,12 @@ use tonic::transport::{Channel, Server};
 async fn main() -> anyhow::Result<()> {
     hitari::log();
     let forward_to = setting("FORWARD_TO", "http://localhost:4319".to_owned())?;
-    let channel = Channel::from_shared(forward_to)?.connect_lazy();
+    // A backend that vanished without closing its connection is noticed by its silence.
+    let channel = Channel::from_shared(forward_to)?
+        .connect_timeout(Duration::from_secs(5))
+        .http2_keep_alive_interval(Duration::from_secs(10))
+        .keep_alive_timeout(Duration::from_secs(5))
+        .connect_lazy();
     let file: PathBuf = setting("POLICY_FILE", "engine-policies.json".to_owned())?.into();
     let current = engine_api::load(&file)?;
     let (engine, kept) = Engine::start(Config::from_env()?, current);

@@ -5,15 +5,15 @@
 //! Log records wait with their trace, because they are kept when it is. The exceptions
 //! are those that are kept anyway, which go straight through, and those without a trace.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
-use opentelemetry_proto::tonic::common::v1::KeyValue;
+use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value};
 use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans};
@@ -33,6 +33,8 @@ type TraceId = [u8; 16];
 pub struct Kept {
     pub spans: Vec<ResourceSpans>,
     pub logs: Vec<ResourceLogs>,
+    /// The memory it takes, for [`Engine::sent`].
+    pub bytes: usize,
 }
 
 /// Too much waits for a decision. The sender should try again later.
@@ -41,8 +43,8 @@ pub struct Full;
 
 pub struct Config {
     pub wait: Duration,
-    /// Bytes that wait for a decision, over all shards. Beyond it, exports are refused as
-    /// retryable, so the sender keeps them.
+    /// Memory for what waits for a decision or to be forwarded. Beyond it, exports are
+    /// refused as retryable, so the sender keeps them.
     pub pending_bytes: usize,
     /// Bytes of what was dropped, kept for preview and look-back, over all shards.
     pub history_bytes: usize,
@@ -50,10 +52,12 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
+        // The rest is for exports on their way in, for decisions and for the allocator.
+        let memory = setting("MEMORY_MIB", 1024_usize)? << 20;
         Ok(Self {
             wait: Duration::from_millis(setting("DECISION_WAIT_MS", 5_000)?),
-            pending_bytes: setting("PENDING_MIB", 512)? << 20,
-            history_bytes: setting("HISTORY_MIB", 256)? << 20,
+            pending_bytes: memory / 2,
+            history_bytes: memory / 4,
         })
     }
 }
@@ -70,7 +74,6 @@ struct Shard {
     pending: HashMap<TraceId, Pending>,
     /// When to look at each trace, oldest first.
     order: VecDeque<(Instant, TraceId)>,
-    pending_bytes: usize,
     /// The share at which each trace was decided.
     decided: HashMap<TraceId, f64>,
     decided_order: VecDeque<TraceId>,
@@ -110,6 +113,8 @@ pub struct Counters {
     pub traces_kept: AtomicU64,
     pub traces_dropped: AtomicU64,
     pub traces_recovered: AtomicU64,
+    /// Spans that came after their trace was dropped.
+    pub late_spans_dropped: AtomicU64,
     pub logs_received: AtomicU64,
     pub logs_kept: AtomicU64,
     pub logs_dropped: AtomicU64,
@@ -119,10 +124,10 @@ pub struct Counters {
 }
 
 /// A numbered policy set. The control plane numbers them.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Version {
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Version<S = PolicySet> {
     pub version: u64,
-    pub set: PolicySet,
+    pub set: S,
 }
 
 pub struct Engine {
@@ -132,7 +137,9 @@ pub struct Engine {
     pub counters: Counters,
     /// Traces and log records decided by each policy since it last changed.
     pub hits: Mutex<Hits>,
-    out: mpsc::Sender<Kept>,
+    /// The memory taken by what waits for a decision or to be forwarded.
+    held: AtomicUsize,
+    out: mpsc::UnboundedSender<Kept>,
 }
 
 /// Counts by policy ID, or by `baseline.traces` and `baseline.logs`.
@@ -152,7 +159,7 @@ pub struct Preview {
     pub by_policy: Hits,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Recovered {
@@ -163,14 +170,15 @@ pub struct Recovered {
 impl Engine {
     /// Returns the engine and what it keeps, for the caller to forward. It must run inside
     /// a tokio runtime.
-    pub fn start(config: Config, current: Version) -> (Arc<Self>, mpsc::Receiver<Kept>) {
-        let (out, kept) = mpsc::channel(10_000);
+    pub fn start(config: Config, current: Version) -> (Arc<Self>, mpsc::UnboundedReceiver<Kept>) {
+        let (out, kept) = mpsc::unbounded_channel();
         let engine = Arc::new(Self {
             config,
             shards: (0..SHARDS).map(|_| Mutex::default()).collect(),
             current: ArcSwap::from_pointee(current),
             counters: Counters::default(),
             hits: Mutex::default(),
+            held: AtomicUsize::new(0),
             out,
         });
         tokio::spawn({
@@ -179,7 +187,7 @@ impl Engine {
                 let mut ticks = tokio::time::interval(Duration::from_millis(200));
                 loop {
                     ticks.tick().await;
-                    engine.decide_due(Instant::now()).await;
+                    engine.decide_due(Instant::now());
                 }
             }
         });
@@ -187,7 +195,7 @@ impl Engine {
     }
 
     /// Takes in spans, or refuses them all when too much waits for a decision.
-    pub async fn accept_spans(&self, request: ExportTraceServiceRequest) -> Result<(), Full> {
+    pub fn accept_spans(&self, request: ExportTraceServiceRequest) -> Result<(), Full> {
         self.check_room()?;
         let mut late = Kept::default();
         for (id, group, count) in split_spans(request) {
@@ -197,20 +205,28 @@ impl Engine {
                 Some(share) if is_sampled(&id, share) => {
                     late.spans.extend(stamped(vec![group], share));
                 }
-                Some(_) => {}
-                None => shard.wait(id, |unit| {
-                    let bytes = group.encoded_len();
-                    unit.spans.push(group);
-                    bytes
-                }),
+                Some(_) => {
+                    // A look-back brings back the whole trace, so it needs this too.
+                    self.counters.late_spans_dropped.fetch_add(count, Relaxed);
+                    let rest = Unit {
+                        spans: vec![group],
+                        ..Unit::default()
+                    };
+                    shard.hold(Some(id), now(), rest, self.config.history_bytes / SHARDS);
+                }
+                None => {
+                    let bytes = spans_size(&group);
+                    self.held.fetch_add(bytes, Relaxed);
+                    shard.wait(id, bytes, |unit| unit.spans.push(group));
+                }
             }
         }
-        self.send(late).await;
+        self.send(late);
         Ok(())
     }
 
     /// Takes in log records, or refuses them all when too much waits for a decision.
-    pub async fn accept_logs(&self, request: ExportLogsServiceRequest) -> Result<(), Full> {
+    pub fn accept_logs(&self, request: ExportLogsServiceRequest) -> Result<(), Full> {
         self.check_room()?;
         let policies = &self.current.load_full().set;
         let time = now();
@@ -246,23 +262,39 @@ impl Engine {
             let count = now_kept.iter().flat_map(records).count() as u64;
             self.counters.logs_kept.fetch_add(count, Relaxed);
             kept.logs.extend(now_kept.iter().cloned());
-            shard.wait(id, |unit| {
-                let bytes = now_kept.iter().chain(&waiting);
-                let bytes = bytes.map(Message::encoded_len).sum();
+            let bytes = now_kept.iter().chain(&waiting).map(logs_size).sum();
+            self.held.fetch_add(bytes, Relaxed);
+            shard.wait(id, bytes, |unit| {
                 unit.sent.extend(now_kept);
                 unit.logs.extend(waiting);
-                bytes
             });
         }
         self.add_hits(hits);
-        self.send(kept).await;
+        self.send(kept);
         Ok(())
     }
 
-    async fn send(&self, kept: Kept) {
+    fn send(&self, mut kept: Kept) {
         if !kept.spans.is_empty() || !kept.logs.is_empty() {
-            let _ = self.out.send(kept).await;
+            let spans = kept.spans.iter().map(spans_size).sum::<usize>();
+            kept.bytes = spans + kept.logs.iter().map(logs_size).sum::<usize>();
+            self.held.fetch_add(kept.bytes, Relaxed);
+            let _ = self.out.send(kept);
         }
+    }
+
+    /// Whoever forwards calls this once something is forwarded, or given up.
+    pub fn sent(&self, bytes: usize) {
+        self.held.fetch_sub(bytes, Relaxed);
+    }
+
+    /// The memory taken by what waits for a decision or to be forwarded.
+    pub fn held(&self) -> usize {
+        self.held.load(Relaxed)
+    }
+
+    fn is_full(&self) -> bool {
+        self.held() > self.config.pending_bytes
     }
 
     fn shard(&self, id: &TraceId) -> &Mutex<Shard> {
@@ -270,9 +302,7 @@ impl Engine {
     }
 
     fn check_room(&self) -> Result<(), Full> {
-        let limit = self.config.pending_bytes / SHARDS;
-        let is_full = |shard: &Mutex<Shard>| shard.lock().unwrap().pending_bytes > limit;
-        if self.shards.iter().any(is_full) {
+        if self.is_full() {
             self.counters.exports_refused.fetch_add(1, Relaxed);
             return Err(Full);
         }
@@ -302,14 +332,15 @@ impl Engine {
     }
 
     /// Decides the traces whose wait is over, one shard at a time.
-    async fn decide_due(&self, at: Instant) {
+    /// Decides on what has waited long enough at `at`. The engine does this by itself.
+    pub fn decide_due(&self, at: Instant) {
         let policies = &self.current.load_full().set;
         let time = now();
         let limit = self.config.history_bytes / SHARDS;
         for shard in &self.shards {
             let due = shard.lock().unwrap().take_due(at, self.config.wait);
             let mut hits = Hits::new();
-            for (id, unit) in due {
+            for (id, unit, bytes) in due {
                 // Some of it may have arrived while the rest was being decided.
                 let earlier = shard.lock().unwrap().decided.get(&id).copied();
                 let settled = unit.settle(policies, Some(id), earlier, time, &mut hits);
@@ -321,7 +352,8 @@ impl Engine {
                     }
                     shard.hold(Some(id), time, settled.rest, limit);
                 }
-                self.send(settled.kept).await;
+                self.send(settled.kept);
+                self.held.fetch_sub(bytes, Relaxed);
             }
             self.add_hits(hits);
         }
@@ -376,6 +408,10 @@ impl Engine {
     pub async fn look_back(self: Arc<Self>) -> Recovered {
         let mut recovered = Recovered::default();
         for index in 0..SHARDS {
+            // What it finds takes more memory than what is remembered.
+            while self.is_full() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
             let engine = self.clone();
             let found = tokio::task::spawn_blocking(move || engine.recover(index))
                 .await
@@ -383,7 +419,7 @@ impl Engine {
             for kept in found {
                 recovered.traces += usize::from(!kept.spans.is_empty());
                 recovered.logs += kept.logs.iter().flat_map(records).count();
-                self.send(kept).await;
+                self.send(kept);
             }
         }
         let counters = &self.counters;
@@ -399,32 +435,38 @@ impl Engine {
         let time = now();
         let shard = &self.shards[shard];
         let history = Self::history(shard);
-        let mut found = HashMap::new();
-        settle_again(&history, policies, time, |dropped, _, settled, _| {
+        let mut found = Vec::new();
+        settle_again(&history, policies, time, |parts, _, settled, _| {
             if !settled.kept.spans.is_empty() || !settled.kept.logs.is_empty() {
-                found.insert(Arc::as_ptr(dropped), settled);
+                let last = parts[parts.len() - 1];
+                found.push((parts.into_iter().map(Arc::as_ptr).collect(), last, settled));
             }
         });
-        // Something that has left the history in the meantime may have been recovered by
-        // another look back, so only what is still in it is taken.
-        let mut taken = Vec::new();
         let mut shard = shard.lock().unwrap();
-        for dropped in std::mem::take(&mut shard.history) {
-            let Some(settled) = found.remove(&Arc::as_ptr(&dropped)) else {
-                shard.history.push_back(dropped);
-                continue;
-            };
-            shard.history_bytes -= dropped.bytes();
+        // Something that has left the history in the meantime may have been recovered by
+        // another look-back, so only what is still in it whole is taken.
+        let present: HashSet<_> = shard.history.iter().map(Arc::as_ptr).collect();
+        found
+            .retain(|(parts, ..): &(Vec<_>, _, _)| parts.iter().all(|part| present.contains(part)));
+        let gone: HashSet<_> = found
+            .iter()
+            .flat_map(|(parts, ..)| parts)
+            .copied()
+            .collect();
+        shard
+            .history
+            .retain(|part| !gone.contains(&Arc::as_ptr(part)));
+        shard.history_bytes = shard.history.iter().map(|part| part.bytes()).sum();
+        let mut taken = Vec::new();
+        for (_, last, settled) in found {
             if let Some(share) = settled.trace_share
-                && let Some(id) = dropped.id
+                && let Some(id) = last.id
                 && let Some(decided) = shard.decided.get_mut(&id)
             {
                 *decided = share;
             }
-            if let Some(rest) = Dropped::new(dropped.id, dropped.at, settled.rest) {
-                shard.history_bytes += rest.bytes();
-                shard.history.push_back(Arc::new(rest));
-            }
+            // As new as it was, but at the end. So it stays a little longer than others.
+            shard.hold(last.id, last.at, settled.rest, usize::MAX);
             taken.push(settled.kept);
         }
         taken
@@ -497,35 +539,44 @@ fn hit(hits: &mut Hits, policy: &str) {
     }
 }
 
-/// Decides again about a history, and hands over each result with the number of log
-/// records that were decided. Traces go first, because log records that came later than
-/// their trace are apart from it, and follow it.
-fn settle_again(
-    history: &[Arc<Dropped>],
+/// Decides again about a history, and hands over each result with the parts it is about and
+/// the number of log records in them. What came later than its trace is apart from it, and
+/// is put together with it here.
+fn settle_again<'a>(
+    history: &'a [Arc<Dropped>],
     policies: &PolicySet,
     time: u64,
-    mut each: impl FnMut(&Arc<Dropped>, usize, Settled, Hits),
+    mut each: impl FnMut(Vec<&'a Arc<Dropped>>, usize, Settled, Hits),
 ) {
-    let mut shares = HashMap::new();
-    let (traces, others): (Vec<_>, Vec<_>) = history
-        .iter()
-        .partition(|dropped| !dropped.spans.is_empty());
-    for dropped in traces.into_iter().chain(others) {
-        let unit = dropped.decode();
-        let logs = unit.logs.iter().flat_map(records).count();
-        let decided = dropped.id.and_then(|id| shares.get(&id).copied());
-        let mut hits = Hits::new();
-        let settled = unit.settle(policies, dropped.id, decided, time, &mut hits);
-        if let (Some(id), Some(share)) = (dropped.id, settled.trace_share) {
-            shares.insert(id, share);
+    let mut by_trace: HashMap<TraceId, usize> = HashMap::new();
+    let mut units: Vec<Vec<&Arc<Dropped>>> = Vec::new();
+    for dropped in history {
+        let known = dropped
+            .id
+            .map(|id| *by_trace.entry(id).or_insert(units.len()));
+        match known.and_then(|index| units.get_mut(index)) {
+            Some(parts) => parts.push(dropped),
+            None => units.push(vec![dropped]),
         }
-        each(dropped, logs, settled, hits);
+    }
+    for parts in units {
+        let mut unit = Unit::default();
+        for part in &parts {
+            let part = part.decode();
+            unit.spans.extend(part.spans);
+            unit.logs.extend(part.logs);
+            unit.sent.extend(part.sent);
+        }
+        let logs = unit.logs.iter().flat_map(records).count();
+        let mut hits = Hits::new();
+        let settled = unit.settle(policies, parts[0].id, None, time, &mut hits);
+        each(parts, logs, settled, hits);
     }
 }
 
 impl Shard {
-    /// Adds something to a trace that is not decided yet. `add` returns its size.
-    fn wait(&mut self, id: TraceId, add: impl FnOnce(&mut Unit) -> usize) {
+    /// Adds something to a trace that is not decided yet.
+    fn wait(&mut self, id: TraceId, bytes: usize, add: impl FnOnce(&mut Unit)) {
         let now = Instant::now();
         let mut is_new = false;
         let pending = self.pending.entry(id).or_insert_with(|| {
@@ -537,9 +588,8 @@ impl Shard {
                 first_span: None,
             }
         });
-        let bytes = add(&mut pending.unit);
+        add(&mut pending.unit);
         pending.bytes += bytes;
-        self.pending_bytes += bytes;
         let first_span = pending.first_span.is_none() && !pending.unit.spans.is_empty();
         if first_span {
             pending.first_span = Some(now);
@@ -549,7 +599,7 @@ impl Shard {
         }
     }
 
-    fn take_due(&mut self, at: Instant, wait: Duration) -> Vec<(TraceId, Unit)> {
+    fn take_due(&mut self, at: Instant, wait: Duration) -> Vec<(TraceId, Unit, usize)> {
         let mut due = Vec::new();
         while let Some((since, id)) = self.order.front().copied()
             && at.saturating_duration_since(since) >= wait
@@ -568,8 +618,7 @@ impl Shard {
                 _ => {}
             }
             if let Some(pending) = self.pending.remove(&id) {
-                self.pending_bytes -= pending.bytes;
-                due.push((id, pending.unit));
+                due.push((id, pending.unit, pending.bytes));
             }
         }
         due
@@ -761,4 +810,60 @@ fn stamped(mut trace: Vec<ResourceSpans>, percentage: f64) -> Vec<ResourceSpans>
         };
     }
     trace
+}
+
+// Decoded telemetry takes several times the memory of its encoding, so limits on memory
+// count these estimates instead.
+
+/// What the allocator adds to each allocation.
+const ALLOCATION: usize = 16;
+
+fn spans_size(group: &ResourceSpans) -> usize {
+    let spans = spans(group).map(|span| {
+        let events = span.events.iter().map(|event| {
+            size_of_val(event) + event.name.len() + attributes_size(&event.attributes)
+        });
+        let links = span.links.iter().map(|link| {
+            size_of_val(link) + 24 + 2 * ALLOCATION + attributes_size(&link.attributes)
+        });
+        size_of_val(span)
+            + (span.trace_id.len() + span.span_id.len() + span.parent_span_id.len())
+            + (span.name.len() + span.trace_state.len())
+            + 5 * ALLOCATION
+            + attributes_size(&span.attributes)
+            + events.sum::<usize>()
+            + links.sum::<usize>()
+    });
+    let resource = group.resource.as_ref();
+    let resource = resource.map_or(0, |resource| attributes_size(&resource.attributes));
+    size_of_val(group) + size_of::<ScopeSpans>() + resource + spans.sum::<usize>()
+}
+
+fn logs_size(group: &ResourceLogs) -> usize {
+    let records = records(group).map(|record| {
+        size_of_val(record)
+            + (record.trace_id.len() + record.span_id.len() + record.severity_text.len())
+            + 4 * ALLOCATION
+            + record.body.as_ref().map_or(0, value_size)
+            + attributes_size(&record.attributes)
+    });
+    let resource = group.resource.as_ref();
+    let resource = resource.map_or(0, |resource| attributes_size(&resource.attributes));
+    size_of_val(group) + size_of::<ScopeLogs>() + resource + records.sum::<usize>()
+}
+
+fn attributes_size(attributes: &[KeyValue]) -> usize {
+    let each = attributes.iter().map(|attribute| {
+        let value = attribute.value.as_ref().map_or(0, value_size);
+        size_of_val(attribute) + ALLOCATION + attribute.key.len() + value
+    });
+    ALLOCATION + each.sum::<usize>()
+}
+
+fn value_size(value: &AnyValue) -> usize {
+    match &value.value {
+        Some(any_value::Value::StringValue(text)) => ALLOCATION + text.len(),
+        // Other values are small, or rare enough for the encoded size to do.
+        _ => ALLOCATION + value.encoded_len(),
+    }
 }

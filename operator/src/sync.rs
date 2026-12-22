@@ -33,6 +33,11 @@ const REFRESH: Duration = Duration::from_secs(10);
 /// A lasting policy that was undone is tried again after this, as the cause may have been
 /// somewhere else.
 const RETRY_SECONDS: i64 = 600;
+/// The longest that one pass over the resources can take.
+const PASS_TIMEOUT: Duration = Duration::from_secs(20);
+/// The engines get no orders once the API server was away for this long. Kubernetes starts
+/// another operator elsewhere after five minutes, and only one of them may give orders.
+const ALONE_FOR: Duration = Duration::from_secs(240);
 
 #[derive(Clone)]
 pub struct Context {
@@ -116,6 +121,12 @@ struct Sync {
     /// What the service was made with.
     config: (Duration, f64, String),
     saved: Saved,
+    /// The version of the ConfigMap that holds it.
+    resource_version: Option<String>,
+    /// When the API server last took a write of it.
+    confirmed: Instant,
+    /// Whether another operator saved something else, from which this one has to start over.
+    outdated: bool,
     rolling: Option<Rolling>,
     refreshed: Option<(Instant, Option<i64>)>,
     /// The engines that are ready.
@@ -163,14 +174,30 @@ async fn step(
     if sync.is_none() {
         *sync = Some(Sync::start(context, pipeline, &settings).await?);
     }
-    let sync = sync.as_mut().unwrap();
-    sync.refresh(pipeline, &settings).await?;
-    if sync.is_fresh(pipeline) {
-        sync.changes(pipeline, &settings).await?;
+    let current = sync.as_mut().unwrap();
+    let result = tokio::time::timeout(PASS_TIMEOUT, async {
+        current.refresh(pipeline, &settings).await?;
+        if current.is_fresh(pipeline) {
+            current.changes(pipeline, &settings).await?;
+        }
+        current.save(pipeline).await
+    });
+    let mut result = result
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("the API server takes too long")));
+    // A trial goes on being watched while the API server is away. The exception is a version
+    // whose number is not saved, because the next operator would give it out again.
+    let is_saved = current.service.last().await == current.saved.last;
+    if is_saved && !current.outdated && current.confirmed.elapsed() < ALONE_FOR {
+        current.service.tick().await;
+        if result.is_ok() {
+            result = current.save(pipeline).await;
+        }
     }
-    sync.save(pipeline).await?;
-    sync.service.tick().await;
-    sync.save(pipeline).await
+    if current.outdated {
+        *sync = None;
+    }
+    result
 }
 
 impl Sync {
@@ -180,7 +207,8 @@ impl Sync {
         settings: &Settings,
     ) -> anyhow::Result<Self> {
         let client = &context.client;
-        let saved = match engines::read(client, pipeline).await? {
+        let (saved, resource_version) = engines::read(client, pipeline).await?;
+        let saved = match saved {
             Some(saved) => saved,
             None => {
                 // Nothing runs yet that a trial could protect.
@@ -188,7 +216,7 @@ impl Sync {
                     .into_iter()
                     .map(|policy| (id(&*policy), wanted(&policy)))
                     .filter(|(_, policy)| policy.validate().is_ok());
-                engines::first(pipeline.spec.baseline, policies.collect())
+                engines::first(pipeline, policies.collect(), hitari::policy::now())
             }
         };
         let token = engines::token(client, pipeline).await?;
@@ -197,6 +225,9 @@ impl Sync {
             service: service(pipeline, settings, &saved, &token)?,
             config: (settings.trial, settings.max_share, token),
             saved,
+            resource_version,
+            confirmed: Instant::now(),
+            outdated: false,
             rolling: None,
             refreshed: None,
             ready: 0,
@@ -216,7 +247,8 @@ impl Sync {
         }
         let client = &self.context.client;
         let token = engines::token(client, pipeline).await?;
-        engines::save(client, pipeline, &self.saved).await?;
+        self.write_saved(pipeline, self.saved.clone()).await?;
+        let client = &self.context.client;
         let images = &self.context.images;
         let wait = settings.wait.as_millis();
         self.ready = engines::deploy(client, pipeline, images, &token, wait).await?;
@@ -248,9 +280,29 @@ impl Sync {
             last: self.service.last().await,
         };
         if saved != self.saved {
-            engines::save(&self.context.client, pipeline, &saved).await?;
-            self.saved = saved;
+            self.write_saved(pipeline, saved).await?;
         }
+        Ok(())
+    }
+
+    async fn write_saved(&mut self, pipeline: &Pipeline, new: Saved) -> anyhow::Result<()> {
+        let client = &self.context.client;
+        let version = self.resource_version.as_deref();
+        let mut written = engines::save(client, pipeline, &new, version).await;
+        if let Err(kube::Error::Api(status)) = &written
+            && status.code == 409
+        {
+            // Someone labelled, deleted or broke it, or there is another operator.
+            let (found, version) = engines::read(client, pipeline).await?;
+            if found.is_some_and(|found| found != self.saved && found != new) {
+                self.outdated = true;
+                anyhow::bail!("another operator changed what is in force");
+            }
+            written = engines::save(client, pipeline, &new, version.as_deref()).await;
+        }
+        self.resource_version = written.context("cannot save what is in force")?;
+        self.saved = new;
+        self.confirmed = Instant::now();
         Ok(())
     }
 

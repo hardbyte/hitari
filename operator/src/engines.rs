@@ -7,9 +7,10 @@ use std::hash::{Hash, Hasher};
 
 use anyhow::Context;
 use hitari::engine::Version;
-use hitari::policy::{Baseline, PolicySet};
+use hitari::policy::PolicySet;
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::{ConfigMap, Secret, Service};
+use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use kube::api::{Patch, PatchParams, PostParams};
 use kube::{Api, Client, Resource, ResourceExt};
 use serde::{Deserialize, Serialize};
@@ -46,38 +47,68 @@ pub fn address(pipeline: &Pipeline) -> String {
     format!("{}.{namespace}.svc:8080", name(pipeline))
 }
 
-pub async fn read(client: &Client, pipeline: &Pipeline) -> anyhow::Result<Option<Saved>> {
+/// What the ConfigMap holds, if it can be read, and its resource version.
+pub async fn read(
+    client: &Client,
+    pipeline: &Pipeline,
+) -> anyhow::Result<(Option<Saved>, Option<String>)> {
     let configs = api::<ConfigMap>(client, pipeline);
-    let config = configs.get_opt(&name(pipeline)).await?;
-    let Some(data) = config.and_then(|config| config.data) else {
-        return Ok(None);
+    let Some(config) = configs.get_opt(&name(pipeline)).await? else {
+        return Ok((None, None));
     };
-    let saved = data.get("policies.json").context("no policies.json")?;
-    Ok(Some(serde_json::from_str(saved)?))
+    let resource_version = config.resource_version();
+    let data = config.data.unwrap_or_default();
+    let saved = data.get("policies.json").context("no policies.json");
+    let saved = saved.and_then(|saved| Ok(serde_json::from_str(saved)?));
+    let saved = saved
+        .inspect_err(|error| tracing::error!("The saved policies are unreadable: {error:#}"))
+        .ok();
+    Ok((saved, resource_version))
 }
 
-/// A first set of policies, for a pipeline that has none yet.
-pub fn first(baseline: Baseline, policies: BTreeMap<String, hitari::policy::Policy>) -> Saved {
+/// A set of policies for a pipeline that has none saved.
+pub fn first(
+    pipeline: &Pipeline,
+    policies: BTreeMap<String, hitari::policy::Policy>,
+    now: u64,
+) -> Saved {
+    // Engines tell versions apart by number. If what was saved is lost, they may run any
+    // number until now, and the time in seconds is higher than what counting gets to.
+    let had_one = pipeline.status.as_ref().and_then(|status| status.version);
+    let version = had_one.map_or(1, |_| now);
     Saved {
         version: Version {
-            version: 1,
-            set: PolicySet { baseline, policies },
+            version,
+            set: PolicySet {
+                baseline: pipeline.spec.baseline,
+                policies,
+            },
         },
-        last: 1,
+        last: version,
     }
 }
 
-pub async fn save(client: &Client, pipeline: &Pipeline, saved: &Saved) -> anyhow::Result<()> {
+/// Fails with a conflict if someone else wrote since `resource_version`. Returns the new one.
+pub async fn save(
+    client: &Client,
+    pipeline: &Pipeline,
+    saved: &Saved,
+    resource_version: Option<&str>,
+) -> Result<Option<String>, kube::Error> {
+    let mut metadata = metadata(pipeline);
+    if let Some(version) = resource_version {
+        metadata["resourceVersion"] = json!(version);
+    }
     let config = json!({
-        "metadata": metadata(pipeline),
+        "metadata": metadata,
         "data": {
-            "policies.json": serde_json::to_string_pretty(saved)?,
+            "policies.json": serde_json::to_string_pretty(saved).map_err(kube::Error::SerdeError)?,
             "arrow-engine.yaml": ARROW_CONFIG
                 .replace("http://backend:4317", &pipeline.spec.forward_to),
         },
     });
-    apply::<ConfigMap>(client, pipeline, config).await?;
-    Ok(())
+    let config = apply::<ConfigMap>(client, pipeline, config).await?;
+    Ok(config.resource_version())
 }
 
 /// Makes the token once. Deleting the Secret replaces it.
@@ -108,9 +139,21 @@ pub async fn deploy(
     token: &str,
     wait_ms: u128,
 ) -> anyhow::Result<i32> {
-    apply::<Service>(client, pipeline, service(pipeline)).await?;
+    let applied = apply::<Service>(client, pipeline, service(pipeline)).await;
+    applied.context("cannot apply the Service")?;
+    // A drain takes one engine at a time, and can take the only one.
+    let budget = json!({
+        "metadata": metadata(pipeline),
+        "spec": {
+            "maxUnavailable": 1,
+            "selector": { "matchLabels": labels(pipeline) },
+        },
+    });
+    let applied = apply::<PodDisruptionBudget>(client, pipeline, budget).await;
+    applied.context("cannot apply the PodDisruptionBudget")?;
     let deployment = deployment(pipeline, images, token, wait_ms);
-    let deployment: Deployment = apply(client, pipeline, deployment).await?;
+    let applied = apply::<Deployment>(client, pipeline, deployment).await;
+    let deployment = applied.context("cannot apply the Deployment")?;
     let status = deployment.status.unwrap_or_default();
     Ok(status.ready_replicas.unwrap_or(0))
 }
@@ -139,12 +182,13 @@ fn deployment(pipeline: &Pipeline, images: &Images, token: &str, wait_ms: u128) 
             vec!["arrow-engine", "/policies/arrow-engine.yaml"],
         ),
     };
-    let memory = spec.pending_mib + spec.history_mib + 256;
+    let memory = format!("{}Mi", spec.memory_mib);
     let resources = match &spec.resources {
         Some(resources) => json!(resources),
         None => json!({
-            "requests": { "cpu": "100m", "memory": format!("{memory}Mi") },
-            "limits": { "memory": format!("{}Mi", memory * 3 / 2) },
+            // Memory is filled during an outage, so the node has to have it.
+            "requests": { "cpu": "100m", "memory": memory },
+            "limits": { "memory": memory },
         }),
     };
     let mut hash = DefaultHasher::new();
@@ -172,6 +216,13 @@ fn deployment(pipeline: &Pipeline, images: &Images, token: &str, wait_ms: u128) 
                         "fsGroup": 65532,
                         "seccompProfile": { "type": "RuntimeDefault" },
                     },
+                    // Not required, so that a small cluster can run them too.
+                    "topologySpreadConstraints": [{
+                        "maxSkew": 1,
+                        "topologyKey": "kubernetes.io/hostname",
+                        "whenUnsatisfiable": "ScheduleAnyway",
+                        "labelSelector": { "matchLabels": labels(pipeline) },
+                    }],
                     "containers": [{
                         "name": "engine",
                         "image": spec.image.as_ref().unwrap_or(image),
@@ -181,8 +232,7 @@ fn deployment(pipeline: &Pipeline, images: &Images, token: &str, wait_ms: u128) 
                             { "name": "FORWARD_TO", "value": spec.forward_to },
                             { "name": "FIRST_POLICIES", "value": "/policies/policies.json" },
                             { "name": "DECISION_WAIT_MS", "value": wait_ms.to_string() },
-                            { "name": "PENDING_MIB", "value": spec.pending_mib.to_string() },
-                            { "name": "HISTORY_MIB", "value": spec.history_mib.to_string() },
+                            { "name": "MEMORY_MIB", "value": spec.memory_mib.to_string() },
                             { "name": "API_TOKEN", "valueFrom": { "secretKeyRef": {
                                 "name": name(pipeline), "key": "token",
                             } } },
@@ -243,7 +293,7 @@ where
 }
 
 /// Creates the object or corrects the fields that the operator sets.
-async fn apply<K>(client: &Client, pipeline: &Pipeline, mut object: Value) -> anyhow::Result<K>
+async fn apply<K>(client: &Client, pipeline: &Pipeline, mut object: Value) -> Result<K, kube::Error>
 where
     K: Resource<DynamicType = (), Scope = k8s_openapi::NamespaceResourceScope>
         + Clone
@@ -256,5 +306,4 @@ where
     api::<K>(client, pipeline)
         .patch(&name(pipeline), &params, &Patch::Apply(&object))
         .await
-        .with_context(|| format!("cannot apply the {}", K::kind(&())))
 }

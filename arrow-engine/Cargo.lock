@@ -1987,6 +1987,7 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "axum",
+ "futures",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-http",

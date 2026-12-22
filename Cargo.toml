@@ -19,6 +19,7 @@ schema = ["dep:schemars"]
 anyhow = "1"
 arc-swap = "1"
 axum = "0.8"
+futures = "0.3"
 opentelemetry = "0.33"
 opentelemetry-appender-tracing = "0.33"
 opentelemetry-http = "0.33"
@@ -37,5 +38,12 @@ tracing = "0.1"
 tracing-opentelemetry = "0.34"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[dev-dependencies]
+proptest = "1"
+stateright = "0.31"
+
 [profile.release]
 debug = 1
+# A panic in one task would leave an engine that accepts everything and decides nothing. A
+# process that ends is started again.
+panic = "abort"

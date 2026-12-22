@@ -42,8 +42,12 @@ const URN: &str = "urn:hitari:processor:policies";
 
 /// How often what is kept goes downstream.
 const TICK: Duration = Duration::from_millis(100);
-/// Traces sent downstream in one message, or parts of traces that came late.
-const BATCH: usize = 200;
+/// How much goes in one message, in the memory it takes. Its encoding is smaller, and
+/// receivers take 4 MiB unless configured otherwise.
+const BATCH_BYTES: usize = 2 << 20;
+/// The messages of one pipeline copy that the backend has not taken yet. The rest waits here,
+/// where its memory is counted.
+const MOST_IN_FLIGHT: usize = 16;
 
 #[allow(unsafe_code)]
 #[distributed_slice(OTAP_PROCESSOR_FACTORIES)]
@@ -61,7 +65,7 @@ static FACTORY: ProcessorFactory<OtapPdata> = ProcessorFactory {
 #[derive(Clone)]
 struct Shared {
     engine: Arc<Engine>,
-    kept: Arc<Mutex<mpsc::Receiver<Kept>>>,
+    kept: Arc<Mutex<mpsc::UnboundedReceiver<Kept>>>,
 }
 
 /// Starts the engine for the first pipeline copy, and returns the same one to the others.
@@ -108,6 +112,8 @@ fn create(
         shared,
         plan: None,
         started: false,
+        in_flight: 0,
+        unsent: 0,
     };
     Ok(ProcessorWrapper::local(
         processor,
@@ -123,6 +129,9 @@ struct LivePolicies {
     /// arrives.
     plan: Option<EncodingPlan>,
     started: bool,
+    /// Messages that the backend has not taken yet, and the memory that counts for them.
+    in_flight: usize,
+    unsent: usize,
 }
 
 type Effects = local::EffectHandler<OtapPdata>;
@@ -142,7 +151,7 @@ impl LivePolicies {
         let bytes = effects.encode_owned(&mut payload, &plan).await;
         let pdata = OtapPdata::new(context, payload);
         let accepted = match bytes {
-            Ok(bytes) => self.accept(signal, bytes).await,
+            Ok(bytes) => self.accept(signal, bytes),
             Err(error) => Err(error.to_string()),
         };
         match accepted {
@@ -158,16 +167,16 @@ impl LivePolicies {
         }
     }
 
-    async fn accept(&self, signal: SignalType, bytes: Bytes) -> Result<Result<(), Full>, String> {
+    fn accept(&self, signal: SignalType, bytes: Bytes) -> Result<Result<(), Full>, String> {
         let engine = &self.shared.engine;
         if signal == SignalType::Logs {
             let request = ExportLogsServiceRequest::decode(bytes);
             let request = request.map_err(|error| error.to_string())?;
-            return Ok(engine.accept_logs(request).await);
+            return Ok(engine.accept_logs(request));
         }
         let request = ExportTraceServiceRequest::decode(bytes);
         let request = request.map_err(|error| error.to_string())?;
-        Ok(engine.accept_spans(request).await)
+        Ok(engine.accept_spans(request))
     }
 
     /// Sends on what the engine decided to keep. One pipeline copy at a time does it.
@@ -175,36 +184,70 @@ impl LivePolicies {
         let Ok(mut kept) = self.shared.kept.clone().try_lock_owned() else {
             return Ok(());
         };
-        loop {
-            let mut batch = std::iter::from_fn(|| kept.try_recv().ok())
-                .take(BATCH)
-                .peekable();
-            if batch.peek().is_none() {
-                return Ok(());
-            }
+        while self.in_flight < MOST_IN_FLIGHT {
+            let mut bytes = 0;
             let mut spans = ExportTraceServiceRequest::default();
             let mut records = ExportLogsServiceRequest::default();
-            for kept in batch {
+            while bytes < BATCH_BYTES
+                && let Ok(kept) = kept.try_recv()
+            {
+                bytes += kept.bytes;
                 spans.resource_spans.extend(kept.spans);
                 records.resource_logs.extend(kept.logs);
             }
-            if !spans.resource_spans.is_empty() {
-                let bytes = OtlpProtoBytes::ExportTracesRequest(spans.encode_to_vec().into());
-                send(bytes, effects).await?;
+            let (has_spans, has_logs) = (
+                !spans.resource_spans.is_empty(),
+                !records.resource_logs.is_empty(),
+            );
+            if !has_spans && !has_logs {
+                return Ok(());
             }
-            if !records.resource_logs.is_empty() {
-                let bytes = OtlpProtoBytes::ExportLogsRequest(records.encode_to_vec().into());
-                send(bytes, effects).await?;
+            let for_logs = match (has_spans, has_logs) {
+                (true, true) => bytes / 2,
+                (true, false) => 0,
+                (false, _) => bytes,
+            };
+            if has_spans {
+                let message = OtlpProtoBytes::ExportTracesRequest(spans.encode_to_vec().into());
+                self.send(message, bytes - for_logs, effects).await?;
+            }
+            if has_logs {
+                let message = OtlpProtoBytes::ExportLogsRequest(records.encode_to_vec().into());
+                self.send(message, for_logs, effects).await?;
             }
         }
+        Ok(())
+    }
+
+    /// `bytes` is what the engine counts for it until the backend has it.
+    async fn send(
+        &mut self,
+        message: OtlpProtoBytes,
+        bytes: usize,
+        effects: &Effects,
+    ) -> Result<(), Error> {
+        let mut pdata = OtapPdata::new_todo_context(message.into());
+        let data = CallData::from_slice(&[(bytes as u64).into()]);
+        effects.subscribe_to(Interests::ACKS | Interests::NACKS, data, &mut pdata);
+        self.in_flight += 1;
+        self.unsent += bytes;
+        effects.send_message_with_source_node(pdata).await?;
+        Ok(())
+    }
+
+    fn sent(&mut self, data: &CallData) {
+        let bytes = data.first().map_or(0, |bytes| u64::from(*bytes)) as usize;
+        self.in_flight = self.in_flight.saturating_sub(1);
+        self.unsent -= bytes;
+        self.shared.engine.sent(bytes);
     }
 }
 
-async fn send(bytes: OtlpProtoBytes, effects: &Effects) -> Result<(), Error> {
-    let mut pdata = OtapPdata::new_todo_context(bytes.into());
-    effects.subscribe_to(Interests::NACKS, CallData::new(), &mut pdata);
-    effects.send_message_with_source_node(pdata).await?;
-    Ok(())
+impl Drop for LivePolicies {
+    fn drop(&mut self) {
+        // The engine outlives this copy of the pipeline.
+        self.shared.engine.sent(self.unsent);
+    }
 }
 
 #[async_trait(?Send)]
@@ -227,8 +270,13 @@ impl local::Processor<OtapPdata> for LivePolicies {
                 Ok(())
             }
             Message::Control(NodeControlMsg::TimerTick {}) => self.send_kept(effects).await,
-            Message::Control(NodeControlMsg::Nack(_)) => {
+            Message::Control(NodeControlMsg::Ack(ack)) => {
+                self.sent(&ack.unwind.route.calldata);
+                Ok(())
+            }
+            Message::Control(NodeControlMsg::Nack(nack)) => {
                 // It comes back only after the retry processor gave up.
+                self.sent(&nack.unwind.route.calldata);
                 let counters = &self.shared.engine.counters;
                 counters.forward_failures.fetch_add(1, Relaxed);
                 Ok(())

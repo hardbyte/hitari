@@ -1,24 +1,24 @@
 //! The control plane. It owns the numbered policy sets and brings the engines to them.
 //!
-//! A change starts on one engine, the canary. Traces are spread over the engines by
-//! trace ID, so the canary sees a fair sample of all traffic. After a while the change
-//! goes to every engine, or is undone if the canary got into trouble.
-//!
-//! Each tick compares the version that every engine runs with the one it should run, and
-//! corrects it. An engine that restarts or joins is brought up to date the same way.
+//! `rollout` decides what each engine should run. This asks the engines for their state,
+//! sends them what they should run, and saves the versions. Traces are spread over the
+//! engines by trace ID, so each one sees a fair sample of all traffic.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::future::join_all;
 use reqwest::Client;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::engine::{Hits, Preview, Recovered, Version};
-use crate::policy::{PolicySet, now};
+use crate::policy::{Baseline, PolicySet, now};
+pub use crate::rollout::{Entry, Options, Outcome};
+use crate::rollout::{Report, Rollouts, Saved};
 
 pub struct Config {
     /// `host:port` of the engines, separated by commas. Every address that a host
@@ -39,71 +39,23 @@ pub struct Config {
     pub last: u64,
 }
 
-/// The versions kept to go back to.
-const VERSIONS: usize = 500;
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Outcome {
-    Canary,
-    Applied,
-    RolledBack,
-    Superseded,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Entry {
-    #[serde(flatten)]
-    pub version: Version,
-    pub at: u64,
-    pub change: String,
-    pub outcome: Outcome,
-    /// Why it was rolled back.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// What it brought back, once it did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recovered: Option<Recovered>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Saved {
-    /// The version that every engine but the canary should run.
-    stable: u64,
-    entries: Vec<Entry>,
-}
-
-struct Rollout {
-    version: u64,
-    options: Options,
-    canary: Option<Canary>,
-    since: Instant,
-}
-
-struct Canary {
-    engine: SocketAddr,
-    before: Status,
-    since: Instant,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Options {
-    /// Also bring back matching traces that were already dropped.
-    pub look_back: bool,
-    /// Skip the checks on how much a change keeps.
-    pub force: bool,
-    /// Skip the canary, for when a change cannot wait.
-    pub now: bool,
-}
+const PREVIEW_TIMEOUT: Duration = Duration::from_secs(10);
+const ORDER_TIMEOUT: Duration = Duration::from_secs(3);
+/// The most time that a tick counts for in a trial.
+const MOST_BETWEEN_TICKS: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     started: u64,
     version: u64,
+    on_trial: bool,
     counters: Counters,
     decided_by: Hits,
+    /// The largest shares of traces and of log records that a trial may keep. The control
+    /// plane sets them.
+    #[serde(skip)]
+    limits: [f64; 2],
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -137,12 +89,10 @@ pub struct Changed {
 }
 
 struct State {
-    saved: Saved,
-    rollout: Option<Rollout>,
-    /// Set when an applied change should also reach back.
-    look_back: Option<u64>,
+    rollouts: Rollouts<SocketAddr, Status>,
     /// What each policy decided, over all engines that answered last.
     hits: Hits,
+    ticked: Option<Instant>,
 }
 
 pub struct Service {
@@ -155,7 +105,7 @@ impl Service {
     /// Goes on with the saved versions, or starts with `first`.
     pub fn load(config: Config, first: Version) -> anyhow::Result<Arc<Self>> {
         let file = config.file.as_ref().filter(|file| file.exists());
-        let mut saved = match file {
+        let saved = match file {
             Some(file) => serde_json::from_slice(&std::fs::read(file)?)?,
             None => Saved {
                 stable: first.version,
@@ -169,22 +119,14 @@ impl Service {
                 }],
             },
         };
-        // How the canary was doing is not saved, so an unfinished change is undone.
-        for entry in &mut saved.entries {
-            if entry.outcome == Outcome::Canary {
-                entry.outcome = Outcome::RolledBack;
-                entry.reason = Some("the policy service restarted".into());
-            }
-        }
         Ok(Arc::new(Self {
-            config,
             client: Client::builder().timeout(Duration::from_secs(20)).build()?,
             state: Mutex::new(State {
-                saved,
-                rollout: None,
-                look_back: None,
+                rollouts: Rollouts::new(config.canary, config.last, saved),
                 hits: Hits::new(),
+                ticked: None,
             }),
+            config,
         }))
     }
 
@@ -201,8 +143,11 @@ impl Service {
     pub async fn current(&self) -> Value {
         let (stable, canary) = {
             let state = self.state.lock().await;
-            let canary = state.rollout.as_ref().map(|rollout| rollout.version);
-            (state.saved.stable_entry().version.clone(), canary)
+            let rollouts = &state.rollouts;
+            (
+                rollouts.saved.stable_entry().version.clone(),
+                rollouts.on_trial(),
+            )
         };
         let mut engines = serde_json::Map::new();
         for engine in self.engines().await {
@@ -222,24 +167,34 @@ impl Service {
     }
 
     pub async fn stable(&self) -> Version {
-        self.state.lock().await.saved.stable_entry().version.clone()
+        self.state
+            .lock()
+            .await
+            .rollouts
+            .saved
+            .stable_entry()
+            .version
+            .clone()
     }
 
     /// The highest version number given out.
     pub async fn last(&self) -> u64 {
-        let state = self.state.lock().await;
-        let last = state.saved.entries.last();
-        last.map_or(0, |last| last.version.version)
-            .max(self.config.last)
+        self.state.lock().await.rollouts.last()
     }
 
     /// Whether a change can start.
     pub async fn is_idle(&self) -> bool {
-        self.state.lock().await.rollout.is_none()
+        self.state.lock().await.rollouts.on_trial().is_none()
     }
 
     pub async fn version(&self, version: u64) -> Option<Entry> {
-        self.state.lock().await.saved.entry(version).cloned()
+        self.state
+            .lock()
+            .await
+            .rollouts
+            .saved
+            .entry(version)
+            .cloned()
     }
 
     /// What each policy decided since it last changed, over all engines.
@@ -248,20 +203,30 @@ impl Service {
     }
 
     pub async fn versions(&self) -> Vec<Entry> {
-        self.state.lock().await.saved.entries.clone()
+        self.state.lock().await.rollouts.saved.entries.clone()
     }
 
-    /// What a set would keep of the traces that all engines dropped recently.
+    /// What a set would keep of the traces that the engines dropped recently. One engine is
+    /// enough, because each sees a fair sample. So a change can go on while another is down.
     pub async fn preview(&self, set: &PolicySet) -> Result<Preview, Error> {
         set.validate().map_err(Error::Invalid)?;
+        let engines = self.engines().await;
+        let previews = engines.iter().map(|engine| {
+            let request = self.client.post(url(*engine, "preview")).json(set);
+            self.send::<Preview>(request.timeout(PREVIEW_TIMEOUT))
+        });
         let mut total = Preview::default();
-        for engine in self.engines().await {
-            let preview: Preview = self
-                .send(self.client.post(url(engine, "preview")).json(set))
-                .await
-                .map_err(|error| {
-                    Error::Unavailable(format!("no preview from {engine}: {error}"))
-                })?;
+        let mut failure = Some("found no engines".to_owned());
+        for (engine, preview) in engines.iter().zip(join_all(previews).await) {
+            let preview = match preview {
+                Ok(preview) => preview,
+                Err(error) => {
+                    tracing::warn!(%engine, error, "No preview");
+                    failure = failure.map(|_| format!("no preview from {engine}: {error}"));
+                    continue;
+                }
+            };
+            failure = None;
             total.examined += preview.examined;
             total.examined_logs += preview.examined_logs;
             total.would_keep_logs += preview.would_keep_logs;
@@ -273,7 +238,10 @@ impl Service {
                 *total.by_policy.entry(policy).or_default() += count;
             }
         }
-        Ok(total)
+        match failure {
+            Some(failure) => Err(Error::Unavailable(failure)),
+            None => Ok(total),
+        }
     }
 
     pub async fn change(
@@ -285,7 +253,7 @@ impl Service {
         let (base, mut set) = {
             let state = self.state.lock().await;
             state.check_idle(options)?;
-            let entry = state.saved.stable_entry();
+            let entry = state.rollouts.saved.stable_entry();
             (entry.version.version, entry.version.set.clone())
         };
         edit(&mut set)?;
@@ -318,7 +286,7 @@ impl Service {
         // The preview ran without the lock, so another change may have come first.
         let mut state = self.state.lock().await;
         state.check_idle(options)?;
-        if state.saved.stable != base {
+        if state.rollouts.saved.stable != base {
             return Err(Error::Refused(
                 "the policies changed meanwhile, try again".into(),
             ));
@@ -331,6 +299,7 @@ impl Service {
     pub async fn restore(&self, version: u64) -> Result<Changed, Error> {
         let mut state = self.state.lock().await;
         let earlier = state
+            .rollouts
             .saved
             .entries
             .iter()
@@ -357,48 +326,16 @@ impl Service {
         options: Options,
         preview: Preview,
     ) -> Result<Changed, Error> {
-        let mut saved = state.saved.clone();
-        if let Some(rollout) = &state.rollout {
-            saved.finish(rollout.version, Outcome::Superseded, None);
-        }
-        let last = saved.entries.last().map_or(0, |last| last.version.version);
-        let version = last.max(self.config.last) + 1;
-        let outcome = if options.now {
-            Outcome::Applied
-        } else {
-            Outcome::Canary
-        };
-        saved.entries.push(Entry {
-            version: Version { version, set },
-            at: now(),
-            change,
-            outcome,
-            reason: None,
-            recovered: None,
-        });
-        if options.now {
-            saved.stable = version;
-        }
-        if saved.entries.len() > VERSIONS {
-            let stable = saved.stable;
-            let oldest = saved
-                .entries
-                .iter()
-                .position(|entry| entry.version.version != stable);
-            oldest.map(|index| saved.entries.remove(index));
-        }
-        self.save(&saved)?;
-        state.saved = saved;
-        state.look_back = (options.now && options.look_back).then_some(version);
-        state.rollout = (!options.now).then(|| Rollout {
-            version,
-            options,
-            canary: None,
-            since: Instant::now(),
-        });
+        let mut rollouts = state.rollouts.clone();
+        let version = rollouts.start(change, set, options, now());
+        self.save(&rollouts.saved)?;
+        state.rollouts = rollouts;
         Ok(Changed {
             version,
-            outcome,
+            outcome: match options.now {
+                true => Outcome::Applied,
+                false => Outcome::Canary,
+            },
             preview,
         })
     }
@@ -416,127 +353,98 @@ impl Service {
     }
 
     /// Compares every engine with the version it should run, and corrects it. It is meant
-    /// to be called about once a second.
+    /// to be called about once a second. It asks all engines at the same time, so that one
+    /// that hangs doesn't hold up the others.
     pub async fn tick(&self) {
         let engines = self.engines().await;
-        let mut statuses = Vec::new();
-        for engine in engines {
-            match self.get::<Status>(engine).await {
-                Ok(status) => statuses.push((engine, status)),
+        let answers = join_all(engines.iter().map(|engine| self.get::<Status>(*engine))).await;
+        let mut reports = Vec::new();
+        for (engine, answer) in engines.into_iter().zip(answers) {
+            match answer {
+                Ok(status) => reports.push((engine, status)),
                 Err(error) => tracing::warn!(%engine, error, "An engine does not answer"),
             }
         }
 
-        // Held to the end, so that a change cannot start between judging and applying.
-        let mut state = self.state.lock().await;
-        self.judge(&mut state, &statuses);
-        state.hits.clear();
-        for (policy, count) in statuses.iter().flat_map(|(_, status)| &status.decided_by) {
-            *state.hits.entry(policy.clone()).or_default() += count;
-        }
-        let stable = state.saved.stable;
-        for (engine, status) in &statuses {
-            let rollout = state.rollout.as_mut();
-            let canary = rollout.filter(|rollout| match &rollout.canary {
-                Some(canary) => canary.engine == *engine,
-                None => true,
-            });
-            let wanted = canary.as_ref().map_or(stable, |rollout| rollout.version);
-            if status.version == wanted {
-                continue;
+        let orders = {
+            let mut state = self.state.lock().await;
+            let state = &mut *state;
+            let baseline = state.rollouts.saved.stable_entry().version.set.baseline;
+            for (_, status) in &mut reports {
+                status.limits = self.limits(baseline);
             }
-            let Some(version) = state.saved.entry(wanted).map(|entry| entry.version.clone()) else {
-                continue;
+            state.hits.clear();
+            for (policy, count) in reports.iter().flat_map(|(_, status)| &status.decided_by) {
+                *state.hits.entry(policy.clone()).or_default() += count;
+            }
+            let passed = state
+                .ticked
+                .map_or(Duration::ZERO, |ticked| ticked.elapsed());
+            state.ticked = Some(Instant::now());
+            // After a pause, such as of the whole machine, nobody has watched the canary.
+            let passed = passed.min(MOST_BETWEEN_TICKS);
+            let (orders, changed) = state.rollouts.observe(reports, passed);
+            if changed && let Err(error) = self.save(&state.rollouts.saved) {
+                tracing::error!(?error, "The outcome is only in memory");
+            }
+            orders
+        };
+
+        let limits = self.limits(self.stable().await.set.baseline);
+        // Long enough for the trial and some lost messages.
+        let trial = format!(
+            "version?trialSeconds={}",
+            self.config.canary.as_secs() * 2 + 30
+        );
+        let sent = orders.iter().map(async |order| {
+            let path = match order.on_trial {
+                true => &*trial,
+                false => "version",
             };
-            let request = self.client.put(url(*engine, "version")).json(&version);
-            match self.send::<Status>(request).await {
-                Ok(before) => {
-                    tracing::info!(%engine, version = wanted, "Applied policies");
-                    if let Some(rollout) = &mut state.rollout
-                        && rollout.version == wanted
-                    {
-                        rollout.canary = Some(Canary {
-                            engine: *engine,
-                            before,
-                            since: Instant::now(),
-                        });
-                    }
+            let request = self.client.put(url(order.engine, path));
+            let request = request.json(&order.version).timeout(ORDER_TIMEOUT);
+            self.send::<Status>(request).await
+        });
+        let replies = join_all(sent).await;
+        let look_backs = {
+            let mut state = self.state.lock().await;
+            for (order, reply) in orders.into_iter().zip(replies) {
+                let (engine, version) = (order.engine, order.version.version);
+                match &reply {
+                    Ok(_) => tracing::info!(%engine, version, "Applied policies"),
+                    Err(error) => tracing::warn!(%engine, error, "Could not apply policies"),
                 }
-                Err(error) => tracing::warn!(%engine, error, "Could not apply policies"),
+                let report = reply.ok().map(|status| Status { limits, ..status });
+                state.rollouts.ordered(engine, version, report);
             }
+            state.rollouts.look_backs()
+        };
+        if look_backs.is_empty() {
+            return;
         }
 
-        if let Some(version) = state.look_back.take_if(|version| *version == stable) {
-            let mut total = Recovered::default();
-            for (engine, _) in &statuses {
-                let request = self.client.post(url(*engine, "look-back"));
-                match self.send::<Recovered>(request).await {
-                    Ok(recovered) => {
-                        total.traces += recovered.traces;
-                        total.logs += recovered.logs;
-                    }
-                    Err(error) => tracing::warn!(%engine, error, "Could not look back"),
+        let asked = look_backs.iter().map(|engine| {
+            let request = self.client.post(url(*engine, "look-back"));
+            self.send::<Recovered>(request)
+        });
+        let replies = join_all(asked).await;
+        let mut state = self.state.lock().await;
+        for (engine, reply) in look_backs.into_iter().zip(replies) {
+            match reply {
+                Ok(recovered) => {
+                    tracing::info!(%engine, ?recovered, "Looked back");
+                    state.rollouts.looked_back(engine, recovered);
                 }
+                Err(error) => tracing::warn!(%engine, error, "Could not look back"),
             }
-            tracing::info!(version, ?total, "Looked back");
-            if let Some(entry) = state.saved.entry_mut(version) {
-                entry.recovered = Some(total);
-            }
-            if let Err(error) = self.save(&state.saved) {
-                tracing::error!(?error, "What was recovered is only in memory");
-            }
+        }
+        if let Err(error) = self.save(&state.rollouts.saved) {
+            tracing::error!(?error, "What was recovered is only in memory");
         }
     }
 
-    /// Ends the canary's trial if it failed or lasted long enough.
-    fn judge(&self, state: &mut State, statuses: &[(SocketAddr, Status)]) {
-        let Some(rollout) = &state.rollout else {
-            return;
-        };
-        let verdict = match &rollout.canary {
-            None if rollout.since.elapsed() > self.config.canary * 2 => {
-                Some(Err("no engine accepted it".to_owned()))
-            }
-            None => None,
-            Some(canary) => {
-                let status = statuses.iter().find(|(engine, _)| *engine == canary.engine);
-                let status = status.map(|(_, status)| status);
-                let baseline = state.saved.stable_entry().version.set.baseline;
-                let limit = |baseline: f64| match rollout.options.force {
-                    true => 1.0,
-                    false => self.config.max_share.max(baseline / 100.0),
-                };
-                let limits = [limit(baseline.traces), limit(baseline.logs)];
-                match canary.trouble(status, rollout.version, limits) {
-                    Some(reason) => Some(Err(reason)),
-                    None if canary.since.elapsed() >= self.config.canary => Some(Ok(())),
-                    None => None,
-                }
-            }
-        };
-        let (version, look_back) = (rollout.version, rollout.options.look_back);
-        match verdict {
-            None => return,
-            Some(Ok(())) => {
-                tracing::info!(
-                    version,
-                    "The canary did well, so every engine gets the policies"
-                );
-                state.saved.stable = version;
-                state.saved.finish(version, Outcome::Applied, None);
-                state.look_back = look_back.then_some(version);
-            }
-            Some(Err(reason)) => {
-                tracing::warn!(version, reason, "Rolled back");
-                state
-                    .saved
-                    .finish(version, Outcome::RolledBack, Some(reason));
-            }
-        }
-        state.rollout = None;
-        if let Err(error) = self.save(&state.saved) {
-            tracing::error!(?error, "The outcome is only in memory");
-        }
+    fn limits(&self, baseline: Baseline) -> [f64; 2] {
+        [baseline.traces, baseline.logs].map(|share| self.config.max_share.max(share / 100.0))
     }
 
     async fn engines(&self) -> Vec<SocketAddr> {
@@ -577,19 +485,32 @@ impl Service {
     }
 }
 
-impl Canary {
-    fn trouble(&self, status: Option<&Status>, version: u64, limits: [f64; 2]) -> Option<String> {
-        let Some(status) = status else {
-            return Some("the canary stopped answering".into());
+impl Report for Status {
+    fn started(&self) -> u64 {
+        self.started
+    }
+
+    fn version(&self) -> u64 {
+        self.version
+    }
+
+    fn on_trial(&self) -> bool {
+        self.on_trial
+    }
+
+    fn trouble(&self, before: &Self, others: &[(&Self, &Self)], force: bool) -> Option<String> {
+        let failed = |before: &Self, after: &Self| {
+            let failures = |status: &Self| status.counters.others.get("forwardFailures").copied();
+            failures(after) > failures(before)
         };
-        if status.started != self.before.started || status.version != version {
-            return Some("the canary restarted".into());
-        }
-        let failures = |status: &Status| status.counters.others.get("forwardFailures").copied();
-        if failures(status) > failures(&self.before) {
+        // When the others can't forward either, it is the backend and not the change.
+        if failed(before, self) && !others.iter().any(|(before, after)| failed(before, after)) {
             return Some("the canary could not forward what it kept".into());
         }
-        let (before, after) = (&self.before.counters, &status.counters);
+        if force {
+            return None;
+        }
+        let (before, after) = (&before.counters, &self.counters);
         let traces = (
             "traces",
             after.traces_kept - before.traces_kept,
@@ -600,7 +521,7 @@ impl Canary {
             after.logs_kept - before.logs_kept,
             after.logs_dropped - before.logs_dropped,
         );
-        let mut both = [traces, logs].into_iter().zip(limits);
+        let mut both = [traces, logs].into_iter().zip(self.limits);
         both.find_map(|((what, kept, dropped), limit)| {
             let share = kept as f64 / (kept + dropped).max(1) as f64;
             // A handful says nothing about the share.
@@ -617,38 +538,11 @@ impl Canary {
 
 impl State {
     fn check_idle(&self, options: Options) -> Result<(), Error> {
-        match &self.rollout {
-            Some(rollout) if !options.now => Err(Error::Refused(format!(
-                "version {} is still on the canary",
-                rollout.version
+        match self.rollouts.on_trial() {
+            Some(version) if !options.now => Err(Error::Refused(format!(
+                "version {version} is still on the canary",
             ))),
             _ => Ok(()),
-        }
-    }
-}
-
-impl Saved {
-    fn entry(&self, version: u64) -> Option<&Entry> {
-        self.entries
-            .iter()
-            .find(|entry| entry.version.version == version)
-    }
-
-    fn entry_mut(&mut self, version: u64) -> Option<&mut Entry> {
-        self.entries
-            .iter_mut()
-            .find(|entry| entry.version.version == version)
-    }
-
-    fn stable_entry(&self) -> &Entry {
-        self.entry(self.stable)
-            .expect("the stable version is never removed")
-    }
-
-    fn finish(&mut self, version: u64, outcome: Outcome, reason: Option<String>) {
-        if let Some(entry) = self.entry_mut(version) {
-            entry.outcome = outcome;
-            entry.reason = reason;
         }
     }
 }
