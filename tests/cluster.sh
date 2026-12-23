@@ -195,7 +195,7 @@ k exec shop-client -- timeout 40 bash -c 'reports=
     while sleep 1; do
         body="{\"namespace\": \"'"$ns"'\", \"service\": \"legacy\", \"instance\": \"1\", \"overrides\": [$reports]}"
         exec 3<>/dev/tcp/hitari-control.hitari-system/80
-        printf "POST /overrides HTTP/1.1\r\nhost: hitari\r\ncontent-type: application/json\r\ncontent-length: %s\r\nconnection: close\r\n\r\n%s" "${#body}" "$body" >&3
+        printf "POST /v1/overrides HTTP/1.1\r\nhost: hitari\r\ncontent-type: application/json\r\ncontent-length: %s\r\nconnection: close\r\n\r\n%s" "${#body}" "$body" >&3
         name=$(cat <&3 | grep -o "\"name\":\"[^\"]*\"" | head -1)
         reports=${name:+"{$name, \"isRefused\": true, \"problem\": \"its library is too old\"}"}
     done' >/dev/null 2>&1 &
