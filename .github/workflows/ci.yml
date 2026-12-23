@@ -1,9 +1,8 @@
 name: CI
 
+# Only when someone starts it. Until the first release, the tests run on the developer's machine.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
