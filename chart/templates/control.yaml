@@ -27,7 +27,7 @@ metadata:
     app.kubernetes.io/instance: {{ .Release.Name }}
 spec:
   # Each instance of a service tells one of them what it did, so two would each count a part.
-  # What is raised stays raised without it.
+  # What is changed stays so until its end without it.
   replicas: 1
   strategy:
     rollingUpdate:
@@ -86,10 +86,10 @@ metadata:
   name: {{ .Release.Name }}-control
 rules:
   - apiGroups: [hitari.dev]
-    resources: [telemetrypolicies, telemetryoverrides]
+    resources: [telemetryoverridepolicies, telemetryoverrides]
     verbs: [get, list, watch]
   - apiGroups: [hitari.dev]
-    resources: [telemetryoverrides/status, telemetrypolicies/status]
+    resources: [telemetryoverrides/status, telemetryoverridepolicies/status]
     verbs: [update]
   - apiGroups: [hitari.dev]
     resources: [telemetryoverrides]

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "hitari"
-description = "Raises the level of a running service's logs and spans for a while, without a restart"
+description = "Sets the levels of a running service's logs and traces for a while, without a restart"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
