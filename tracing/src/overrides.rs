@@ -64,9 +64,10 @@ struct Counts {
     skipped: AtomicU64,
 }
 
-/// Libraries that carry the telemetry and the questions to the control service. Each export
-/// makes them log more, which would be exported too. So they are only raised by name.
-const CARRIERS: [&str; 8] = [
+/// Libraries that are only raised by name. Most carry the telemetry and the questions to the
+/// control service, and each export makes them log more, which would be exported too. The last two
+/// are what the runtime tells tokio-console, which alone is more than the limit.
+const BY_NAME: [&str; 10] = [
     "h2",
     "hyper",
     "opentelemetry",
@@ -75,6 +76,8 @@ const CARRIERS: [&str; 8] = [
     "tonic",
     "tower::",
     "ureq",
+    "tokio::",
+    "runtime::resource",
 ];
 
 fn starts_with_any(target: &str, starts: &[String]) -> bool {
@@ -134,7 +137,7 @@ impl Override {
         let targets = &self.asked.targets;
         *metadata.level() <= self.level
             && match targets.is_empty() {
-                true => !CARRIERS.iter().any(|c| metadata.target().starts_with(c)),
+                true => !BY_NAME.iter().any(|c| metadata.target().starts_with(c)),
                 false => starts_with_any(metadata.target(), targets),
             }
             && !starts_with_any(metadata.target(), &self.never)

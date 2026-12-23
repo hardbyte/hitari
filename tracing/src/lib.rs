@@ -24,7 +24,7 @@
 //! [`EXTRA_PER_SECOND`] events and spans more than usual.
 //!
 //! An override that names no modules raises all of them, except the libraries that carry the
-//! telemetry itself, such as `h2`. Those log more with each export. Naming one raises it.
+//! telemetry itself, such as `h2`, and Tokio. Those would use up the limit. Naming one raises it.
 //!
 //! # Overrides for some attributes
 //!
