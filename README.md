@@ -93,6 +93,15 @@ same as a command, and has the buttons to end, approve and deny.
 
 `kubectl hitari ui --demo` shows it with made-up services, without a cluster.
 
+## Try it on your machine
+
+    demo/local.sh
+
+This builds the image, installs Hītari and a demo shop on the local cluster of your current
+context, sends the shop some orders and starts the page. It works with OrbStack, Docker Desktop
+and kind, and refuses any other context. It needs `docker`, `kubectl`, `helm` and `cargo`.
+`demo/local.sh down` removes it.
+
 ## Safety
 
 - **It only adds.** The usual level is always written.
