@@ -45,7 +45,8 @@ organisation whose admins should not set levels.
 
 Do the first two steps where Grafana runs:
 
-1. Build the plugin with `docker build -t hitari-grafana .`, and copy `/plugin` from that image to
+1. Build the plugin in the root of the repository, with
+   `docker build -t hitari-grafana -f grafana/Dockerfile .`. Copy `/plugin` from that image to
    `hardbyte-hitari-app` in Grafana's plugins. `demo/telemetry.patch.yaml` does that with an init
    container.
 2. It is not signed, so set `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` to
@@ -91,6 +92,25 @@ The files are the two values of the Secret that `remote.yaml` makes:
 - **A cluster that can't be reached** shows a warning, and the others go on working.
 - **The same name helps.** If telemetry has the attribute `k8s.cluster.name`, use its value as the
   name here. Links then pick the right cluster when a service runs in several.
+
+## See what it matches before you set it
+
+The form has a button *See what it matches*. It looks at up to 200 recent log records and 30 recent
+traces of the service, with your own access to Loki and Tempo. For logs and for traces it shows how
+many match, and links to three of them. With each change in the form it counts again. It decides with the
+code of the services themselves, compiled to WebAssembly.
+
+It only knows what is stored already:
+
+- Records that are too detailed for the usual level aren't stored. So it can't say how many more there
+  will be. For that, set the level for a short time and look at the counts.
+- When nothing stored has an attribute, the result is *not known* and not zero.
+- A record is judged with the spans around it, which come from its trace. Without that, an attribute
+  that the record doesn't have itself is not known.
+- When a span gets an attribute after it started, the service knows it from then on. The preview counts
+  it from the start, and so can show too many matches.
+
+Loki must have the service as the label `service_name`, and Tempo as `service.name`.
 
 ## Set a level when an alert fires
 
@@ -141,5 +161,6 @@ Sign in as `admin` with the password `admin`.
 
 ## Development
 
-    npm ci && npm run check && npm test && npm run build
+    rustup target add wasm32-unknown-unknown
+    npm ci && npm run build:preview && npm run check && npm test && npm run build
     go test ./backend

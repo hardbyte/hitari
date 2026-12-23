@@ -20,14 +20,17 @@ flowchart TB
     subgraph layer3["Demo"]
         hitari-demo
     end
-    subgraph layer4["Control"]
+    subgraph layer4["Grafana"]
+        hitari-preview
+    end
+    subgraph layer5["Control"]
         hitari-control
     end
-    subgraph layer5["Libraries"]
+    subgraph layer6["Libraries"]
         hitari-python
         hitari-tracing
     end
-    subgraph layer6["Core"]
+    subgraph layer7["Core"]
         hitari-core
     end
     layer0 ~~~ layer1
@@ -36,10 +39,12 @@ flowchart TB
     layer3 ~~~ layer4
     layer4 ~~~ layer5
     layer5 ~~~ layer6
+    layer6 ~~~ layer7
     arrow-engine --> hitari-gateway
     hitari-control --> hitari-core
     hitari-demo --> hitari-tracing
     hitari-operator --> hitari-gateway
+    hitari-preview --> hitari-core
     hitari-python --> hitari-core
     hitari-tracing --> hitari-core
 ```
@@ -50,6 +55,7 @@ flowchart TB
 | Gateway programs | `arrow-engine`, `hitari-operator` | What runs the gateway. Paused, like the gateway. |
 | Gateway | `hitari-gateway` | The tail sampling experiment. It is above the product, so that the product can't need it. |
 | Demo | `hitari-demo` | Services to try Hītari on. |
+| Grafana | `hitari-preview` | What the Grafana plugin runs in the browser. Its other parts are not in Rust. |
 | Control | `hitari-control` | The control service, `kubectl hitari` and its page. |
 | Libraries | `hitari-python`, `hitari-tracing` | What a service adds, one for each language. They must stay small, so they can't need the control service. |
 | Core | `hitari-core` | What the libraries share. |

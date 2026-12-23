@@ -37,6 +37,11 @@ pub const LAYERS: &[Layer] = &[
         packages: &["hitari-demo"],
     },
     Layer {
+        name: "Grafana",
+        what: "What the Grafana plugin runs in the browser. Its other parts are not in Rust.",
+        packages: &["hitari-preview"],
+    },
+    Layer {
         name: "Control",
         what: "The control service, `kubectl hitari` and its page.",
         packages: &["hitari-control"],
@@ -110,7 +115,10 @@ fn find_manifests(dir: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
         let entry = entry?;
         let name = entry.file_name();
         if entry.file_type()?.is_dir() {
-            if name != "target" && !name.to_string_lossy().starts_with('.') {
+            if name != "target"
+                && name != "node_modules"
+                && !name.to_string_lossy().starts_with('.')
+            {
                 find_manifests(&entry.path(), found)?;
             }
         } else if name == "Cargo.toml" {

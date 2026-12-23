@@ -123,7 +123,8 @@ pub const MOST_TESTS: usize = Met::BITS as usize;
 
 /// What to look for, once for each test, and how that decides. A record only costs the latter,
 /// as what was found on a span is kept with it.
-pub(crate) struct Compiled {
+pub struct Compiled {
+    /// Each is a bit of a [`Met`], in this order.
     pub tests: Vec<Attribute>,
     /// Targets that the condition names.
     pub names: Vec<String>,

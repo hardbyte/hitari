@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use arc_swap::{ArcSwap, ArcSwapOption, Guard};
 
-pub use condition::{Attribute, Condition, Is, MOST_TESTS, Met, Target, Value};
+pub use condition::{Attribute, Compiled, Condition, Is, MOST_TESTS, Met, Target, Value};
 pub use follow::{Follower, namespace};
 pub use level::{Level, Levels};
 pub use overrides::{Asked, Cause, Override, Problem, Report};

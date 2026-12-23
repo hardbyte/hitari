@@ -3,6 +3,7 @@ import { Alert, Button, Combobox, Field, Input, LoadingPlaceholder, RadioButtonG
 import { setLevel as send, type Namespace } from './api';
 import { LEVELS, levelOf, withLevel, type Level, type Wanted } from './links';
 import { OverrideCard, useNamespaces } from './Overrides';
+import { Preview } from './Preview';
 
 const DURATIONS = ['15m', '30m', '1h', '4h', '8h'];
 
@@ -138,6 +139,7 @@ export const LevelForm = ({ namespaces, wanted, onSet }: {
           <Input id="hitari-when" value={when} maxLength={2000} placeholder='customer.id == "42" || order.total > 500'
             onChange={(event) => setWhen(event.currentTarget.value)} />
         </Field>
+        {chosen && (asked.logs || asked.traces) && <Preview key={value} service={chosen.service} {...asked} when={when} />}
         <Field label="For" noMargin>
           <RadioButtonGroup value={duration ?? usual} onChange={setDuration}
             options={(DURATIONS.includes(usual) ? DURATIONS : [usual, ...DURATIONS]).map((value) => ({ label: value, value }))} />

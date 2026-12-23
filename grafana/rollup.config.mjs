@@ -17,6 +17,9 @@ const plugin = (from, to) => ({
       writeBundle() {
         cpSync(`${from}/plugin.json`, `${to}/plugin.json`);
         cpSync('src/logo.svg', `${to}/logo.svg`);
+        if (from === 'src') {
+          cpSync('preview/target/wasm32-unknown-unknown/release/hitari_preview.wasm', `${to}/preview.wasm`);
+        }
       },
     },
   ],

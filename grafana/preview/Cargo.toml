@@ -1,0 +1,26 @@
+[package]
+name = "hitari-preview"
+description = "Judges stored logs and spans by a condition as a service would, in the browser"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+
+[dependencies]
+cel = { version = "0.15", default-features = false }
+hitari-core = { path = "../../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

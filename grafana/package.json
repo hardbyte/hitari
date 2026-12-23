@@ -6,8 +6,9 @@
   "type": "module",
   "scripts": {
     "build": "rollup -c",
+    "build:preview": "cargo build --release --locked --manifest-path preview/Cargo.toml --target wasm32-unknown-unknown",
     "check": "tsc --noEmit",
-    "test": "node --test src/links.test.ts"
+    "test": "node --test src/*.test.ts"
   },
   "devDependencies": {
     "@grafana/data": "^13.4.1",

@@ -13,8 +13,8 @@ k() { kubectl --context "$context" -n "$ns" "$@"; }
 
 if [ -z "${SKIP_BUILD:-}" ]; then
     case $context in
-    kind-*) docker build -t hitari-grafana:dev . ;;
-    *) docker --context "${context/docker-desktop/desktop-linux}" build -t hitari-grafana:dev . ;;
+    kind-*) docker build -t hitari-grafana:dev -f Dockerfile .. ;;
+    *) docker --context "${context/docker-desktop/desktop-linux}" build -t hitari-grafana:dev -f Dockerfile .. ;;
     esac
 fi
 case $context in kind-*) kind load docker-image hitari-grafana:dev --name "${context#kind-}" ;; esac
