@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs Hītari and the demo shop on the local cluster of the current kubectl context, sends the
-# shop some orders, and opens the page. `demo/local.sh down` removes all of it.
+# shop some orders, and opens the page. `demo/local.sh down` removes it again.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
