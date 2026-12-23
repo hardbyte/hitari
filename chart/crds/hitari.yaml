@@ -48,6 +48,7 @@
                       "mode": "Automatic",
                       "within": "15m"
                     },
+                    "description": "Whether someone else must approve an override.",
                     "properties": {
                       "mode": {
                         "default": "Automatic",
@@ -70,9 +71,11 @@
                       "default": "30m",
                       "max": "8h"
                     },
+                    "description": "How long an override lasts.",
                     "properties": {
                       "default": {
                         "default": "30m",
+                        "description": "For an override that doesn't say how long.",
                         "type": "string"
                       },
                       "max": {
@@ -243,7 +246,7 @@
                   },
                   "level": {
                     "default": "debug",
-                    "description": "The level of a service's logs and spans, from the most detailed.",
+                    "description": "The most detailed level to write.",
                     "enum": [
                       "trace",
                       "debug",
@@ -268,6 +271,7 @@
                     "type": "object"
                   },
                   "reason": {
+                    "description": "Why, for whoever finds it later.",
                     "maxLength": 1000,
                     "minLength": 1,
                     "type": "string"

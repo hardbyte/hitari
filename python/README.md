@@ -1,7 +1,8 @@
 # Hītari for Python
 
 Turns the logs and spans of a running Python service up for a while, without a restart. The
-[main README](https://github.com/hardbyte/hitari#readme) says how to ask for that.
+[main README](https://github.com/hardbyte/hitari#readme) says how to ask for that, and how to set up
+the control service that this needs in the cluster.
 
     pip install hitari
 
@@ -11,10 +12,15 @@ uses too, and is built with [maturin](https://www.maturin.rs): `uv build --wheel
 
 ## With `logging`
 
+    import logging
+    from hitari import Dial
+
     logging.basicConfig(level=logging.INFO)
     dial = Dial("shop")
     dial.logging()
     dial.follow("http://hitari-control.hitari-system")
+
+`shop` is the name to raise it by, best the same as its `service.name`.
 
 It raises the handlers that the root logger has, or those that you give to `dial.logging`. Other
 handlers, such as one that sends mail, never get more than usual.
@@ -22,6 +28,10 @@ handlers, such as one that sends mail, never get more than usual.
 ## With loguru
 
 Call `dial.loguru` where you call `logger.add`, with the same options:
+
+    import sys
+    from hitari import Dial
+    from loguru import logger
 
     logger.remove()
     dial = Dial("shop")
@@ -57,6 +67,15 @@ override raises the tracer's name to `debug`. This also works for a library's in
 - **`trace` is everything below `debug`.** loguru has such a level, and `logging` has not.
 - **Without a module, the libraries that carry telemetry stay as they are,** such as `httpx`,
   `urllib3` and `grpc`. `hitari.BY_NAME` has all of them. Naming one raises it.
+
+## Options
+
+- **`Dial("shop", never=["shop.cards"])` protects modules** that nobody may raise. Detailed levels
+  can log passwords, tokens and personal data, so also redact them in your pipeline.
+- **`Dial("shop", extra_per_second=200)` changes the limit.** Each output gets at most 1,000 records
+  a second beyond the usual, unless this says otherwise.
+- **`dial.wait(1)` waits up to a second for the first answer** of the control service. After
+  `dial.follow`, it lets an override show how the service starts.
 
 ## Good to know
 

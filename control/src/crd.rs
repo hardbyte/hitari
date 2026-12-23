@@ -57,11 +57,13 @@ pub struct TelemetryOverrideSpec {
     /// Who asks. The chart's admission policy checks it.
     #[schemars(length(min = 1, max = 253))]
     pub requested_by: String,
+    /// Why, for whoever finds it later.
     #[schemars(length(min = 1, max = 1000))]
     pub reason: String,
     /// What the service calls itself, which is best its `service.name`.
     #[schemars(length(min = 1, max = 253))]
     pub service: String,
+    /// The most detailed level to write.
     #[serde(default)]
     pub level: Level,
     /// Which modules to raise, such as `shop::checkout`. Each is the start of a target, as in
@@ -173,12 +175,14 @@ pub struct TelemetryPolicySpec {
     #[serde(default)]
     #[schemars(length(max = 200), inner(length(min = 1, max = 253)))]
     pub except: Vec<String>,
+    /// How long an override lasts.
     #[serde(default)]
     pub duration: DurationRange,
     /// The overrides that one person can have in force at the same time. More wait.
     #[serde(default = "five")]
     #[schemars(range(min = 1))]
     pub max_active_each: u32,
+    /// Whether someone else must approve an override.
     #[serde(default)]
     pub approval: Approval,
 }
@@ -208,6 +212,7 @@ fn five() -> u32 {
 #[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DurationRange {
+    /// For an override that doesn't say how long.
     pub default: String,
     /// At most `7d`.
     pub max: String,
@@ -241,6 +246,7 @@ impl Default for Approval {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, JsonSchema, Serialize, Deserialize)]
 pub enum ApprovalMode {
+    /// Nobody has to.
     #[default]
     Automatic,
     /// Someone else must approve it.

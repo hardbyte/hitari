@@ -27,6 +27,7 @@ struct Cli {
     /// The namespace of the service. The one of the current context by default.
     #[arg(short, long, global = true)]
     namespace: Option<String>,
+    /// The context of the kubeconfig to use. The current one by default.
     #[arg(long, global = true)]
     context: Option<String>,
     /// Act as this user, if you may.
@@ -65,6 +66,7 @@ enum Command {
 
 #[derive(clap::Args)]
 struct Up {
+    /// What the service calls itself.
     service: String,
     /// Why, for whoever finds it later.
     #[arg(short, long)]
@@ -209,7 +211,8 @@ async fn raise(client: &Client, overrides: &Api<TelemetryOverride>, up: Up) -> a
     change.metadata.generate_name = Some(prefix(&up.service));
     let change = overrides.create(&PostParams::default(), &change).await?;
     let name = change.name_any();
-    println!("Made {name}. End it early with: kubectl hitari end {name}");
+    let namespace = change.namespace().unwrap_or_default();
+    println!("Made {name}. End it early with: kubectl hitari end {name} -n {namespace}");
 
     let start = Instant::now();
     let mut told = String::new();
@@ -231,8 +234,7 @@ async fn raise(client: &Client, overrides: &Api<TelemetryOverride>, up: Up) -> a
         if start.elapsed() > up.wait {
             return Err(match status.phase {
                 Phase::PendingApproval => anyhow!(
-                    "Not approved yet. Someone else can: kubectl hitari approve {name} -n {}",
-                    change.metadata.namespace.unwrap_or_default()
+                    "Not approved yet. Someone else can: kubectl hitari approve {name} -n {namespace}"
                 ),
                 Phase::Active => anyhow!("Not every instance confirmed it yet. It stays in force."),
                 _ => anyhow!("It is not in force yet, and goes on waiting."),
