@@ -52,25 +52,32 @@ For Python, see [`python/README.md`](python/README.md).
 
 ## Set up the cluster
 
-It needs Kubernetes 1.30 or later. No images are published yet, so build one from a clone of this
-repository, and push it to a registry that your cluster can read:
+It needs Kubernetes 1.30 or later, and Helm 3.8 or later:
 
-    docker build -t registry.example.com/hitari:0.3.0 .
-    docker push registry.example.com/hitari:0.3.0
-    helm install hitari chart -n hitari-system --create-namespace \
-        --set image=registry.example.com/hitari:0.3.0
+    helm install hitari oci://ghcr.io/hardbyte/charts/hitari -n hitari-system --create-namespace
 
-To upgrade it later, run `kubectl apply --server-side --force-conflicts -f chart/crds` first, as Helm
-doesn't update resource definitions.
+The image is `ghcr.io/hardbyte/hitari`, for x86_64 and ARM. If your cluster can't read from there,
+copy it to a registry that it can read, and add `--set image=` with its new name.
 
-Install the command line tool, which needs Rust 1.95 or later:
+To upgrade it later, update the resource definitions first, as Helm doesn't do that:
 
-    cargo install hitari-control --bin kubectl-hitari
+    helm show crds oci://ghcr.io/hardbyte/charts/hitari | kubectl apply --server-side --force-conflicts -f -
+    helm upgrade hitari oci://ghcr.io/hardbyte/charts/hitari -n hitari-system
+
+Install the command line tool, here for a Mac with Apple silicon:
+
+    curl -fsSL https://github.com/hardbyte/hitari/releases/latest/download/kubectl-hitari-aarch64-apple-darwin.tar.gz |
+        sudo tar xz -C /usr/local/bin kubectl-hitari
+
+For an Intel Mac, the name has `x86_64-apple-darwin` instead. For Linux, it is
+`x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. The
+[release](https://github.com/hardbyte/hitari/releases/latest) also has their checksums. With Rust
+1.95 or later, `cargo install hitari-control --bin kubectl-hitari` builds it instead.
 
 A `TelemetryOverridePolicy` says what may be changed in its namespace. Without one, nothing can be. For
 services in the namespace `shop`:
 
-    kubectl apply -f examples/policies.yaml -n shop
+    kubectl apply -n shop -f https://raw.githubusercontent.com/hardbyte/hitari/main/examples/policies.yaml
 
 | Field | Says | Default |
 | --- | --- | --- |
@@ -113,8 +120,9 @@ shows them, with who made each and when it ends.
 - **Holding back spans can break a trace.** The spans inside of one that is held back belong to the one
   around it. If that is the outermost span of a service, the trace falls apart there. So lower the
   traces of single modules, and not of all.
-- **In Python, `--traces` only adds spans,** and only those that [`python/README.md`](python/README.md)
-  sets up for it. OpenTelemetry's spans have no level, so the others are always made.
+- **In Python, spans have no level of their own.** Usual ones count as `info`, and those that the
+  service sets apart as too detailed count as `debug`. [`python/README.md`](python/README.md) says how to
+  set up both.
 - **A service can have only one of the two,** such as logs but no traces. Then the command and the status
   say so. The status of the `TelemetryOverridePolicy` has the usual levels of both for each service.
 
@@ -193,6 +201,9 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 `docker`, `kubectl`, `helm` and `cargo`.
 `demo/local.sh down` removes it, except the resource definitions and an empty namespace.
 
+`examples/bookapp` does the same with a larger app that has its own Grafana, Loki and Tempo, where you
+see what is raised arrive.
+
 ## Safety
 
 - **It can hide errors.** `--logs off` holds back all log records, and `--logs shop=off` those of one
@@ -200,6 +211,10 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 - **It has a limit.** Each output of an instance gets at most 1,000 extra records, spans and
   events on spans a second. The status says how many were skipped. `Dial::with_extra_per_second` changes it, or
   `extra_per_second` in Python.
+- **What it adds can push out usual logs.** An exporter keeps records in a queue and drops what doesn't
+  fit, so a slow collector loses usual records too. The status still counts what the queue drops. For
+  logs, give what is added [a queue of its own](tracing/README.md#a-queue-for-extra-logs). For traces
+  that isn't possible yet, so keep the limit low if the collector has little room.
 - **Secrets.** Detailed levels can log passwords, tokens and personal data, and Hītari can't
   recognise them. So redact in the pipeline, as for all other logs. Standard output doesn't pass
   through that. A policy can also limit the level or leave out modules, and `Dial::with_never`, or

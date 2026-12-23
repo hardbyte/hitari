@@ -187,3 +187,18 @@ def test_less_than_usual(root, kept, control, follow):
     until(lambda: not kept.filters)
     log.info("tick %d", 3)
     assert kept.kept[-1] == "tick 3"
+
+
+def test_a_handler_that_no_logger_has_gets_only_what_is_added(root, kept, control, follow):
+    extra, shop = Kept(), Dial("shop", namespace="a")
+    log = logging.getLogger("t9")
+    # Not the root's, which the dial of an earlier test may still hold.
+    log.setLevel(logging.INFO)
+    shop.logging(extra)
+    control.ask(logs="debug")
+    follow(shop)
+    kept.kept.clear()
+    extra.kept.clear()
+    log.info("usual")
+    log.debug("detail")
+    assert (kept.kept, extra.kept) == (["usual"], ["detail"])

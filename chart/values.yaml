@@ -1,4 +1,5 @@
-image: hitari:latest
+# Without one, the image that was released with this chart.
+image: ""
 imagePullPolicy: IfNotPresent
 
 resources:
