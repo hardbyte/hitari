@@ -326,7 +326,17 @@ async fn set(
             println!("It ends in {}.", ends_in(&status));
             return Ok(());
         }
-        if start.elapsed() > asked.wait {
+        let refused = status.refused.unwrap_or(0);
+        let answered = status.confirmed.unwrap_or(0) + refused;
+        let is_late = start.elapsed() > asked.wait;
+        if status.phase == Phase::Active && refused > 0 && (answered >= instances || is_late) {
+            let problem = status.problem.unwrap_or_default();
+            bail!(
+                "{refused} of {instances} instances refused it: {problem}. It stays in force on \
+                 those that confirmed it."
+            );
+        }
+        if is_late {
             return Err(match status.phase {
                 Phase::Active => anyhow!("Not every instance confirmed it yet. It stays in force."),
                 _ => anyhow!("It is not in force yet, and goes on waiting."),
@@ -338,10 +348,10 @@ async fn set(
 
 fn phase(status: &TelemetryOverrideStatus) -> &'static str {
     match status.phase {
-        Phase::Pending => "Waiting",
         Phase::Active => "Active",
         Phase::Ended => "Ended",
         Phase::Denied => "Denied",
+        _ => "Waiting",
     }
 }
 
@@ -360,10 +370,12 @@ async fn list(
 ) -> anyhow::Result<()> {
     let mut rows = vec![
         [
-            "NAME", "SERVICE", "LEVEL", "WHEN", "BY", "ENDS IN", "ADDED", "STATUS", "REASON",
+            "NAME", "SERVICE", "LEVEL", "WHEN", "BY", "ENDS IN", "ADDED", "SPANS", "REMOVED",
+            "STATUS", "REASON",
         ]
         .map(str::to_owned),
     ];
+    let count = |count: Option<u64>| count.map_or("-".into(), |count| count.to_string());
     for change in overrides.list(&ListParams::default()).await? {
         let status = change.status.clone().unwrap_or_default();
         if is_over(&status) && !ended {
@@ -383,7 +395,9 @@ async fn list(
                 Phase::Active => ends_in(&status),
                 _ => "-".into(),
             },
-            status.added.map_or("-".into(), |added| added.to_string()),
+            count(status.added),
+            count(status.spans),
+            count(status.removed),
             format!("{}: {}", phase(&status), status.message),
             change.spec.reason.replace(|c: char| c.is_control(), " "),
         ]);
@@ -393,7 +407,7 @@ async fn list(
         return Ok(());
     }
     let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
-    let widths: Vec<_> = (0..9).map(|column| width(column).unwrap_or(0)).collect();
+    let widths: Vec<_> = (0..11).map(|column| width(column).unwrap_or(0)).collect();
     for row in &rows {
         let cells = row.iter().zip(&widths);
         let line: Vec<_> = cells

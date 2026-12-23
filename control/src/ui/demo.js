@@ -6,17 +6,17 @@
   const LEVELS = ['off', 'error', 'warn', 'info', 'debug', 'trace'], PER_SECOND = { off: 0, error: 0, warn: 0, info: 0, debug: 9, trace: 40 };
   const UNITS = { s: 1000, m: minute, h: 60 * minute, d: 1440 * minute };
   const long = text => [...text.matchAll(/(\d+)\s*([smhd])/g)].reduce((sum, [, n, unit]) => sum + n * UNITS[unit], 0);
-  const rules = more => ({ services: [], maxLevel: 'trace', except: [], duration: { default: '30m', max: '8h' }, maxActiveEach: 5,
-    approval: { mode: 'Automatic', within: '15m' }, ...more });
-  const service = (name, instances) => ({ name, instances });
+  const rules = more => ({ services: [], minLevel: 'off', maxLevel: 'trace', except: [], duration: { default: '30m', max: '8h' }, maxActiveEach: 5,
+    ...more });
+  const service = (name, instances, usual = 'info') => ({ name, instances, usual });
   const spaces = {
     shop: {
-      policies: [{ name: 'default', spec: rules(), services: [service('basket', 3), service('search', 6), service('shop', 4), service('stock', 2)] }],
+      policies: [{ name: 'default', spec: rules(), services: [service('basket', 3), service('search', 6, 'info,search::index=warn'), service('shop', 4), service('stock', 2)] }],
       overrides: [],
     },
     payments: {
       policies: [{ name: 'default', services: [service('cards', 3), service('ledger', 2)],
-        spec: rules({ maxLevel: 'debug', except: ['cards::vault'], duration: { default: '15m', max: '1h' }, approval: { mode: 'Required', within: '15m' } }) }],
+        spec: rules({ minLevel: 'warn', maxLevel: 'debug', except: ['cards::vault'], duration: { default: '15m', max: '1h' } }) }],
       overrides: [],
     },
   };
@@ -33,12 +33,12 @@
   };
   activate(add('shop', { service: 'shop', level: 'shop::prices=debug', when: 'customer.id == "42"', duration: '20m', requestedBy: 'ana', reason: 'Customer 42 sees wrong prices' }, {}, 7 * minute), 7 * minute);
   activate(add('shop', { service: 'stock', level: 'stock::query=trace', duration: '1h', requestedBy: 'oncall-agent', reason: 'Slow answers since the deploy' }, {}, 22 * minute), 22 * minute);
+  activate(add('shop', { service: 'search', level: 'search::index=error', when: '!has(customer.id) || region in ["eu", "uk"]', duration: '4h', requestedBy: 'ben', reason: 'Too noisy during the import' }, {}, 5 * minute), 5 * minute);
   add('shop', { service: 'basket', duration: '30m', requestedBy: 'ben' },
     { phase: 'Ended', message: 'its time is over', endedAt: iso(now() - 50 * minute), added: 18240, instances: 3, confirmed: 3 }, 80 * minute);
   add('shop', { service: 'serach', duration: '30m', requestedBy: 'ana', reason: 'Empty results for "tyre"' },
     { phase: 'Ended', message: 'its time is over', endedAt: iso(now() - 95 * minute), added: 0, instances: 0, confirmed: 0 }, 125 * minute);
-  add('payments', { service: 'ledger', level: 'ledger::totals=debug', duration: '15m', requestedBy: 'ben', reason: 'Totals differ by one cent' },
-    { phase: 'PendingApproval', message: 'someone else must approve it', waitsUntil: iso(now() + 12 * minute) }, 3 * minute);
+  activate(add('payments', { service: 'ledger', level: 'ledger::totals=debug', duration: '15m', requestedBy: 'ben', reason: 'Totals differ by one cent' }, {}, 3 * minute), 3 * minute);
 
   const parts = spec => spec.level.split(',').map(part => ({ target: part.split('=').at(-2) ?? '', level: part.split('=').at(-1) }));
   const step = space => {
@@ -62,7 +62,10 @@
       const confirmed = Math.min(running.instances, Math.floor(age / 5000 * running.instances));
       const share = (spec.level.includes('=') ? 0.3 : 1) * (spec.when ? 0.1 : 1);
       const added = Math.floor(Math.max(0, age - 5000) / 1000 * Math.max(...parts(spec).map(({ level }) => PER_SECOND[level])) * running.instances * share);
-      Object.assign(status, { instances: running.instances, confirmed, added, message: `in force on ${confirmed} of ${running.instances} instances` });
+      // Usual records come at a steady rate, and only a lower level holds them back.
+      const isLower = parts(spec).every(({ level }) => LEVELS.indexOf(level) < LEVELS.indexOf('info'));
+      const removed = isLower ? Math.floor(Math.max(0, age - 5000) / 1000 * 3 * running.instances * share) : 0;
+      Object.assign(status, { instances: running.instances, confirmed, added, removed, message: `in force on ${confirmed} of ${running.instances} instances` });
     }
   };
   const find = (space, name) => {
@@ -78,21 +81,16 @@
     },
     set: async (space, spec) => {
       const change = add(space, spec, {});
-      const { except, maxLevel, approval } = spaces[space].policies[0].spec;
-      if (parts(spec).some(({ target, level }) => LEVELS.indexOf(level) > LEVELS.indexOf(maxLevel) || except.some(start => target.startsWith(start)))) {
+      const { except, minLevel, maxLevel } = spaces[space].policies[0].spec;
+      if (parts(spec).some(({ target, level }) => LEVELS.indexOf(level) > LEVELS.indexOf(maxLevel) || LEVELS.indexOf(level) < LEVELS.indexOf(minLevel) || except.some(start => target.startsWith(start)))) {
         change.status = { phase: 'Denied', message: 'the policy does not allow it', endedAt: iso(now()) };
-      } else if (approval.mode === 'Required') {
-        change.status = { phase: 'PendingApproval', message: 'someone else must approve it' };
       } else activate(change);
     },
+    // Only the real one can read CEL.
+    check: async () => ({}),
     end: async (space, name) => {
       const change = find(space, name);
       spaces[space].overrides = spaces[space].overrides.filter(other => other !== change);
-    },
-    decide: async (space, name, approved, reason) => {
-      const change = find(space, name);
-      if (approved) activate(change);
-      else change.status = { phase: 'Denied', message: `denied by ${user}${reason && ': ' + reason}`, endedAt: iso(now()) };
     },
   };
 }
