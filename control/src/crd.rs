@@ -33,7 +33,7 @@ impl From<Level> for hitari_core::Level {
     }
 }
 
-/// Other levels for the logs, the traces or both of one service in this namespace, for a while. It can't be edited. Deleting it ends it early.
+/// Other levels for the logs, the traces or both of one service in this namespace, for a while. It can't be edited, but `endedBy` ends it early. Deleting it does too, without a record.
 #[derive(Clone, Debug, CustomResource, KubeSchema, Serialize, Deserialize)]
 #[kube(
     group = "hitari.dev",
@@ -52,7 +52,22 @@ impl From<Level> for hitari_core::Level {
     printcolumn = r#"{"name":"Message","type":"string","jsonPath":".status.message"}"#
 )]
 #[serde(rename_all = "camelCase")]
-#[x_kube(validation = ("self == oldSelf", "an override can't be edited, make another one"))]
+#[x_kube(validation = (
+    "self.policyRef == oldSelf.policyRef && self.requestedBy == oldSelf.requestedBy \
+     && self.service == oldSelf.service \
+     && has(self.reason) == has(oldSelf.reason) \
+     && (!has(self.reason) || self.reason == oldSelf.reason) \
+     && has(self.logs) == has(oldSelf.logs) \
+     && (!has(self.logs) || self.logs == oldSelf.logs) \
+     && has(self.traces) == has(oldSelf.traces) \
+     && (!has(self.traces) || self.traces == oldSelf.traces) \
+     && has(self.when) == has(oldSelf.when) \
+     && (!has(self.when) || self.when == oldSelf.when) \
+     && has(self.duration) == has(oldSelf.duration) \
+     && (!has(self.duration) || self.duration == oldSelf.duration) \
+     && (!has(oldSelf.endedBy) || has(self.endedBy) && self.endedBy == oldSelf.endedBy)",
+    "an override can't be edited, make another one"
+))]
 #[x_kube(validation = ("has(self.logs) || has(self.traces)", "say which levels logs or traces go to"))]
 pub struct TelemetryOverrideSpec {
     /// The TelemetryOverridePolicy that permits it.
@@ -96,6 +111,11 @@ pub struct TelemetryOverrideSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 40))]
     pub duration: Option<String>,
+    /// Who ends it before its time. Setting this ends it, and is the only change that can be made.
+    /// The chart's admission policy checks the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 253))]
+    pub ended_by: Option<String>,
     /// What only a later version knows. It may narrow the override, so it is denied.
     #[serde(flatten, skip_serializing)]
     #[schemars(skip)]
@@ -104,6 +124,7 @@ pub struct TelemetryOverrideSpec {
 
 #[derive(Clone, Debug, PartialEq, JsonSchema, Serialize, Deserialize)]
 pub struct Reference {
+    #[schemars(length(min = 1, max = 253))]
     pub name: String,
 }
 

@@ -71,7 +71,10 @@ class _Gate(logging.Filter):
 class RaisedLogging:
     def __init__(self, state: State, handlers: tuple[logging.Handler, ...]) -> None:
         if not handlers:
-            raise ValueError("there is no handler to change")
+            raise ValueError(
+                "there is no handler to change: call logging.basicConfig() before dial.logging(), "
+                "or give it a handler"
+            )
         self._state = state
         self._outputs = {handler: state.output("logs") for handler in handlers}
         self._gates: dict[logging.Handler, _Gate] = {}

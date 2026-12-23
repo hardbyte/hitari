@@ -180,7 +180,7 @@ made=$(page POST "$ns/overrides" "$(asks ben)" | jq -r .name)
 eventually 15 '*shop*ana*in force on 2 of 2*' hitari list
 token=wrong eventually 1 'open the address*' page GET "$ns"
 page DELETE "$ns/overrides/$made" >/dev/null
-refused 'not found' k get telemetryoverride "$made"
+eventually 5 'Ended: ended early by ana' phase "$made"
 check() { page POST -/check "$(jq -nc --arg logs "$1" --arg when "$2" '{logs: $logs, when: $when}')"; }
 eventually 1 '{"error":null}' check shop::prices=trace '"x-tenant" in attributes || has(attributes.took) || took > 5'
 eventually 1 '*Write == to compare*' check debug 'customer.id = 42'
@@ -246,6 +246,7 @@ refused 'no-such-cluster' hitari set shop --logs debug --context no-such-cluster
 refused '/no/such/file' hitari set shop --logs debug --kubeconfig /no/such/file
 
 step "Ending one says what still holds"
+k delete telemetryoverrides --all >/dev/null
 hitari set stock --as ana --logs trace >/dev/null
 hitari set stock --as ana --logs debug >/dev/null
 name=$(k get telemetryoverrides -o json | jq -r '.items[] | select(.spec.logs == "debug").metadata.name')
@@ -253,11 +254,18 @@ eventually 1 "*still sets stock's logs to trace." hitari end "$name" --as ana
 k delete telemetryoverrides --all >/dev/null
 
 step "An older resource definition refuses what it doesn't know"
-kubectl patch crd telemetryoverrides.hitari.dev --type=json -p '[{"op": "remove",
-    "path": "/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties/when"}]' >/dev/null
+override old ana '{}'
+spec=/spec/versions/0/schema/openAPIV3Schema/properties/spec
+kubectl patch crd telemetryoverrides.hitari.dev --type=json -p '[
+    {"op": "remove", "path": "'$spec'/properties/when"},
+    {"op": "remove", "path": "'$spec'/properties/endedBy"},
+    {"op": "replace", "path": "'$spec'/x-kubernetes-validations/0/rule", "value": "self == oldSelf"}]' >/dev/null
 sleep 3
 refused 'definitions in the cluster are older' \
     hitari set shop --as ana --logs debug --when 'customer.id == "42"' --wait 1s
+# Ending one still works, without a record.
+hitari end old --as ana
+refused 'not found' k get telemetryoverride old
 kubectl apply --server-side --force-conflicts -f chart/crds >/dev/null
 sleep 3
 eventually 1 'There are no overrides now.' hitari list
@@ -286,9 +294,31 @@ sleep 1
 [ "$(written shop '.level == "DEBUG"')" -gt "$before" ] || fail "nothing was added"
 eventually 1 0 written shop '.fields.card != null'
 refused 'dan may not use' k delete telemetryoverride asked --as=dan
-# Whoever may use the policy can end the overrides of others too.
+ends() { k patch telemetryoverride "$1" --as="$2" --type=merge -p "{\"spec\": $3}"; }
+refused 'dan may not use' ends asked dan '{"endedBy": "dan"}'
+refused 'endedBy must be agent' ends asked agent '{"endedBy": "ana"}'
+refused "can't be edited" ends asked agent '{"endedBy": "agent", "duration": "8h"}'
+refused 'only for an override that exists' override over ana '{"endedBy": "ana"}'
+# Whoever may use the policy can end the overrides of others too. A record stays.
 hitari end asked --as agent
-eventually 5 '*asked*made_by="ana"*' ended_early asked
+eventually 5 'Ended: ended early by agent' phase asked
+eventually 1 '*asked*ended early by agent*' hitari list --ended
+refused "can't be edited" ends asked agent '{"endedBy": null}'
+eventually 1 'asked is over already.*' echo "$(hitari end asked --as agent | tail -1)"
+before=$(written shop '.level == "DEBUG"')
+sleep 5
+order 41 1
+sleep 1
+eventually 1 "$before" written shop '.level == "DEBUG"'
+
+step "A role without the right to patch can still end one"
+override norecord ana '{}'
+k patch role hitari-requester --type=json -p '[{"op": "replace", "path": "/rules/0/verbs",
+    "value": ["get", "list", "watch", "create", "delete"]}]' >/dev/null
+sleep 1
+hitari end norecord --as ana
+eventually 5 '*norecord*made_by="ana"*' ended_early norecord
+k apply -f examples/policies.yaml >/dev/null
 
 step "Any level and module"
 hitari set shop --as ana --logs trace | grep 'in force on 2 of 2'

@@ -202,3 +202,9 @@ def test_a_handler_that_no_logger_has_gets_only_what_is_added(root, kept, contro
     log.info("usual")
     log.debug("detail")
     assert (kept.kept, extra.kept) == (["usual"], ["detail"])
+
+
+def test_without_a_handler_it_says_what_to_do(root):
+    root.handlers = []
+    with pytest.raises(ValueError, match="basicConfig"):
+        dial().logging()
