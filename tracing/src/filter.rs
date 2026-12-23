@@ -14,11 +14,20 @@ use crate::Shared;
 use crate::search::{Search, level, level_filter, possible};
 use crate::spans::around;
 
+/// Which log records a filter is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    All,
+    Usual,
+    Extra,
+}
+
 /// See [`Dial::filter`](crate::Dial::filter).
 pub struct DialFilter {
     shared: Arc<Shared>,
     usual: Targets,
     output: Output,
+    part: Part,
 }
 
 impl DialFilter {
@@ -27,6 +36,41 @@ impl DialFilter {
             output: shared.state.output(),
             shared,
             usual,
+            part: Part::All,
+        }
+    }
+
+    /// Without the events and spans that overrides add. They need another layer then, with
+    /// [`DialFilter::only_extra`].
+    ///
+    /// An exporter has a queue, and drops what doesn't fit. With a layer and an exporter for each
+    /// of the two, what overrides add can't take the place of the usual log records.
+    #[must_use]
+    pub fn without_extra(self) -> Self {
+        Self {
+            part: Part::Usual,
+            ..self
+        }
+    }
+
+    /// Only the events that overrides add, for a second layer next to one with
+    /// [`DialFilter::without_extra`]. It is for log records. All spans still come through, as
+    /// they say where an event belongs, so a layer that exports spans would export the usual ones
+    /// twice.
+    #[must_use]
+    pub fn only_extra(self) -> Self {
+        Self {
+            part: Part::Extra,
+            ..self
+        }
+    }
+
+    /// Whether another layer has it.
+    fn is_elsewhere(&self, metadata: &Metadata<'_>) -> bool {
+        match self.part {
+            Part::All => false,
+            Part::Usual => !self.is_usual(metadata),
+            Part::Extra => !metadata.is_span() && self.is_usual(metadata),
         }
     }
 
@@ -53,6 +97,9 @@ impl DialFilter {
 
 impl<S> Filter<S> for DialFilter {
     fn callsite_enabled(&self, metadata: &'static Metadata<'static>) -> Interest {
+        if self.is_elsewhere(metadata) {
+            return Interest::never();
+        }
         if self.is_kept(metadata) {
             return Interest::always();
         }
@@ -73,6 +120,9 @@ impl<S> Filter<S> for DialFilter {
     }
 
     fn enabled(&self, metadata: &Metadata<'_>, _: &Context<'_, S>) -> bool {
+        if self.is_elsewhere(metadata) {
+            return false;
+        }
         if metadata.is_span() {
             // Its own values are not known when it is made.
             let find = |change: &Override| Found {
@@ -101,6 +151,9 @@ impl<S> Filter<S> for DialFilter {
         // Those from the `log` crate come under another target.
         let normalized = event.normalized_metadata();
         let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
+        if self.is_elsewhere(metadata) {
+            return false;
+        }
         self.lets(metadata, |change| {
             let met = around(change);
             let mut search = Search { change, met };

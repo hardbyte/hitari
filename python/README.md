@@ -75,6 +75,10 @@ override raises the tracer's name to `debug`. This also works for a library's in
   can log passwords, tokens and personal data, so also redact them in your pipeline.
 - **`Dial("shop", extra_per_second=200)` changes the limit.** Each output gets at most 1,000 records
   a second beyond the usual, unless this says otherwise.
+- **`dial.logging(handler)` with a handler that no logger has** writes only what an override adds. An
+  exporter drops records when its queue is full, so with a slow collector the extra ones can push
+  out usual ones. A second handler with its own exporter prevents that. Then an override can't hold
+  back what the usual handler writes.
 - **`dial.wait(1)` waits up to a second for the first answer** of the control service. After
   `dial.follow`, it lets an override show how the service starts.
 
@@ -83,6 +87,7 @@ override raises the tracer's name to `debug`. This also works for a library's in
 - **It costs nothing while no override is in force.** Python skips a detailed call as early as before.
   While one asks for more, each `logger.debug` of loguru takes several microseconds in all
   modules, because loguru decides about modules late.
+- **It works with gevent and eventlet.** Patch before you make the `Dial`.
 - **Each process counts as an instance,** as a pod can have several. It works in forked processes
   too.
 - **A file that loguru rotates can't be changed.** Two handlers write to the sink, so it must be

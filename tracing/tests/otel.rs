@@ -2,13 +2,15 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{Control, is, is_in_force, usual};
 use hitari_tracing::Dial;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
-use opentelemetry_sdk::logs::{InMemoryLogExporter, SdkLoggerProvider};
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::logs::{InMemoryLogExporter, LogBatch, LogExporter, SdkLoggerProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use serde_json::json;
 use tracing_subscriber::prelude::*;
@@ -76,4 +78,63 @@ fn one_customer_of_a_busy_service_comes_through_whole() {
     assert!(queries.iter().all(|query| request(query.parent_span_id)));
     let change = control.until(|change| change["added"] == wanted * 10);
     assert_eq!(change["skipped"], 0);
+}
+
+/// A collector that takes nothing until it is let go.
+#[derive(Clone, Debug, Default)]
+struct Stuck {
+    gate: Arc<Mutex<()>>,
+    kept: InMemoryLogExporter,
+}
+
+impl LogExporter for Stuck {
+    async fn export(&self, batch: LogBatch<'_>) -> OTelSdkResult {
+        drop(self.gate.lock().unwrap());
+        self.kept.export(batch).await
+    }
+}
+
+/// OpenTelemetry's queue has room for 2,048 records, and drops the rest.
+#[test]
+fn what_an_override_adds_takes_no_place_of_the_usual_in_a_queue_of_its_own() {
+    const USUAL: usize = 1_500;
+    let control = Control::start();
+    control.change(json!({}), 60);
+    let dial = Dial::new("shop", usual());
+    let (usual, extra) = (Stuck::default(), Stuck::default());
+    let provider = |exporter: &Stuck| {
+        let provider = SdkLoggerProvider::builder();
+        provider.with_batch_exporter(exporter.clone()).build()
+    };
+    let (usual_logs, extra_logs) = (provider(&usual), provider(&extra));
+    let subscriber = tracing_subscriber::registry()
+        .with(
+            OpenTelemetryTracingBridge::new(&usual_logs).with_filter(dial.filter().without_extra()),
+        )
+        .with(OpenTelemetryTracingBridge::new(&extra_logs).with_filter(dial.filter().only_extra()));
+    let _default = subscriber.set_default();
+    dial.follow(&control.url);
+    control.until(is_in_force);
+    for logs in [&usual_logs, &extra_logs] {
+        logs.force_flush().unwrap();
+    }
+    usual.kept.reset();
+    extra.kept.reset();
+
+    let stuck = (usual.gate.lock().unwrap(), extra.gate.lock().unwrap());
+    for _ in 0..USUAL {
+        tracing::info!(target: "shop", "usual");
+        tracing::debug!(target: "shop", "extra");
+    }
+    drop(stuck);
+    let levels = |logs: &SdkLoggerProvider, exporter: &Stuck| {
+        logs.force_flush().unwrap();
+        let records = exporter.kept.get_emitted_logs().unwrap();
+        let levels = records.iter().map(|r| r.record.severity_text());
+        levels.collect::<Vec<_>>()
+    };
+    assert_eq!(levels(&usual_logs, &usual), [Some("INFO"); USUAL]);
+    let extra = levels(&extra_logs, &extra);
+    assert!(extra.len() >= 1_000, "{}", extra.len());
+    assert!(extra.iter().all(|level| *level == Some("DEBUG")));
 }
