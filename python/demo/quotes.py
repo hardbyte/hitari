@@ -21,6 +21,7 @@ trace.set_tracer_provider(provider)
 dial = Dial("quotes")
 dial.logging()
 provider.add_span_processor(dial.spans())
+dial.tracing(provider)
 if url := os.environ.get("HITARI_URL"):
     dial.follow(url)
     # Then an override also shows how the service starts.

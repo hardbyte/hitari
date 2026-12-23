@@ -113,8 +113,9 @@ shows them, with who made each and when it ends.
 - **Holding back spans can break a trace.** The spans inside of one that is held back belong to the one
   around it. If that is the outermost span of a service, the trace falls apart there. So lower the
   traces of single modules, and not of all.
-- **In Python, `--traces` only adds spans,** and only those that [`python/README.md`](python/README.md)
-  sets up for it. OpenTelemetry's spans have no level, so the others are always made.
+- **In Python, spans have no level of their own.** Usual ones count as `info`, and those that the
+  service sets apart as too detailed count as `debug`. [`python/README.md`](python/README.md) says how to
+  set up both.
 - **A service can have only one of the two,** such as logs but no traces. Then the command and the status
   say so. The status of the `TelemetryOverridePolicy` has the usual levels of both for each service.
 

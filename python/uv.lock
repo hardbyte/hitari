@@ -40,7 +40,7 @@ dev = [
 [package.metadata.requires-dev]
 dev = [
     { name = "loguru", specifier = ">=0.7" },
-    { name = "opentelemetry-sdk", specifier = ">=1.30" },
+    { name = "opentelemetry-sdk", specifier = ">=1.40" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff" },
 ]
