@@ -6,7 +6,8 @@ for a sieve.
 
     $ kubectl hitari up shop --target shop::prices --where customer.id=42 --for 20m \
           --reason "customer 42 sees wrong prices"
-    Made shop-dkn57. End it early with: kubectl hitari end shop-dkn57
+    Made shop-dkn57. End it early with: kubectl hitari end shop-dkn57 -n shop
+    Active: tells the service
     Active: raised on 2 of 2 instances
     It ends in 19m 55s.
 
@@ -20,11 +21,15 @@ for a sieve.
 
 It works for Rust services on Kubernetes that use [`tracing`](https://docs.rs/tracing), and for
 Python services that use `logging` or [loguru](https://loguru.readthedocs.io). This is an early
-preview.
+preview. To see it before you set anything up,
+[try it on your machine](#try-it-on-your-machine).
 
 ## Set up a service
 
 Add [`hitari-tracing`](tracing/README.md), and give each layer that writes a filter from its `Dial`:
+
+    use hitari_tracing::Dial;
+    use tracing_subscriber::prelude::*;
 
     let dial = Dial::new("shop", "info,sqlx=warn".parse()?);
     tracing_subscriber::registry()
@@ -34,19 +39,31 @@ Add [`hitari-tracing`](tracing/README.md), and give each layer that writes a fil
         .init();
     dial.follow("http://hitari-control.hitari-system");
 
-`demo/src/lib.rs` is a full example. The usual level is in the syntax of `RUST_LOG`, but without
-its conditions on spans.
+`shop` is the name to raise it by, best the same as its `service.name`. The usual level is in the
+syntax of `RUST_LOG`, but without its conditions on spans. The address is that of the control
+service, which the next section installs. `demo/src/lib.rs` is a full example.
 
 For Python, see [`python/README.md`](python/README.md).
 
 ## Set up the cluster
 
-    helm install hitari chart -n hitari-system --create-namespace
+It needs Kubernetes 1.30 or later. No images are published yet, so build one from a clone of this
+repository, and push it to a registry that your cluster can read:
 
-No images are published yet. Build one from the `Dockerfile`, and set `image`. The command line
-tool is `cargo install hitari-control --bin kubectl-hitari`.
+    docker build -t registry.example.com/hitari:0.3.0 .
+    docker push registry.example.com/hitari:0.3.0
+    helm install hitari chart -n hitari-system --create-namespace \
+        --set image=registry.example.com/hitari:0.3.0
 
-A `TelemetryPolicy` says what may be raised in its namespace. Without one, nothing can be:
+To upgrade it later, run `kubectl apply --server-side --force-conflicts -f chart/crds` first, as Helm
+doesn't update resource definitions.
+
+Install the command line tool, which needs Rust 1.95 or later:
+
+    cargo install hitari-control --bin kubectl-hitari
+
+A `TelemetryPolicy` says what may be raised in its namespace. Without one, nothing can be. For
+services in the namespace `shop`:
 
     kubectl apply -f examples/policies.yaml -n shop
 
@@ -58,11 +75,16 @@ A `TelemetryPolicy` says what may be raised in its namespace. Without one, nothi
 | `duration.default`, `duration.max` | how long, at most 7 days | `30m`, `8h` |
 | `maxActiveEach` | how many overrides one person can have at a time. More wait. | 5 |
 | `approval.mode` | `Required` if someone else must approve | `Automatic` |
+| `approval.within` | how long a request can wait before it is denied | `15m` |
 
-So `spec: {}` lets whoever may use it raise anything to any level.
+So `spec: {}` lets whoever may use it raise anything to any level. Deleting a policy, or making it
+stricter, ends the overrides that it no longer allows.
 
 Who may do what follows from verbs on the `TelemetryPolicy`: `use` to raise services, and `approve`
-to decide on requests. `examples/policies.yaml` has a role for each.
+to decide on requests. `examples/policies.yaml` has a role for each. Bind them to whoever needs
+them:
+
+    kubectl create rolebinding raise --role=hitari-requester --user=ana -n shop
 
 ## Turn a service up
 
@@ -112,11 +134,12 @@ and kind, and refuses any other context. It needs `docker`, `kubectl`, `helm` an
 
 - **It only adds.** The usual level is always written.
 - **It has a limit.** Each output of an instance gets at most 1,000 extra events and spans a
-  second. The status says how many were skipped. `Dial::with_extra_per_second` changes it.
+  second. The status says how many were skipped. `Dial::with_extra_per_second` changes it, or
+  `extra_per_second` in Python.
 - **Secrets.** Detailed levels can log passwords, tokens and personal data, and Hītari can't
   recognise them. So redact in the pipeline, as for all other logs. Standard output doesn't pass
-  through that. A policy can also limit the level or leave out modules, and `Dial::with_never`
-  protects a module in the service's own code. None of this is on by default.
+  through that. A policy can also limit the level or leave out modules, and `Dial::with_never`, or
+  `never` in Python, protects a module in the service's own code. None of this is on by default.
 - **It leaves a record.** Overrides stay for 3 days after their end, but one that is ended early is
   deleted at once. The control service logs both. Who ended it is only in the audit log of
   Kubernetes.
@@ -149,6 +172,9 @@ can claim to be an instance. Limit that with a NetworkPolicy if it matters.
 
 `control/src/overrides.rs` decides about overrides, and `control/src/main.rs` runs that. `core/` is
 what the libraries share, `tracing/` is the one for Rust, and `python/` the one for Python.
+
+Each package is in a layer, and depends only on the layers below. [`LAYERS.md`](LAYERS.md) has the
+graph, and `cargo test` checks it. A new package needs a layer in `layers/src/lib.rs`.
 
 ## Limits
 

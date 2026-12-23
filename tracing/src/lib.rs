@@ -97,7 +97,7 @@ impl Dial {
     /// is let through at all times.
     ///
     /// The service's Kubernetes namespace comes from `POD_NAMESPACE`, or else from the service
-    /// account that Kubernetes mounts.
+    /// account that Kubernetes mounts. Without either it is `default`.
     pub fn new(service: impl Into<String>, usual: Targets) -> Self {
         Self(Arc::new(Shared {
             state: State::new(service, &BY_NAME),
@@ -128,7 +128,8 @@ impl Dial {
         self.with(|state| state.never.extend(targets.into_iter().map(Into::into)))
     }
 
-    /// How many events and spans each filter lets through each second beyond the usual.
+    /// How many events and spans each filter lets through each second beyond the usual. It is
+    /// [`EXTRA_PER_SECOND`] unless this says otherwise.
     pub fn with_extra_per_second(self, limit: u32) -> Self {
         self.with(|state| state.extra_per_second = limit)
     }
