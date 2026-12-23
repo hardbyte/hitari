@@ -12,7 +12,11 @@ kind-* | orbstack) ;;
 esac
 
 k() { kubectl -n "$ns" "$@"; }
-hitari() { "$HITARI" -n "$ns" "$@"; }
+# Sets without the wait for a first effect, as the requests here come later.
+hitari() {
+    if [ "$1" = set ]; then set -- "$@" --watch "${watch:-0s}"; fi
+    "$HITARI" -n "$ns" "$@"
+}
 step() { printf '\n== %s\n' "$*"; }
 fail() {
     echo "FAILED: $*" >&2
@@ -156,9 +160,24 @@ k delete telemetryoverrides --all >/dev/null
 
 step "It says when an override has no effect"
 refused 'only quotes, shop, stock' hitari set shpo --as ana --logs debug --wait 12s
+eventually 1 'There are no overrides now.' hitari list
+watch=3s eventually 1 '*It changed nothing yet.*It ends in*' hitari set shop --as ana --logs shop::nothing=debug --for 30s
+watch=15s eventually 1 '*So far it added * log records.*It ends in*' hitari set shop --as ana --logs shop::prices=debug --for 30s &
+waiting=$!
+for _ in 1 2 3 4 5; do sleep 2 && order 42 2; done
+wait $waiting
+k delete telemetryoverrides --all >/dev/null
 override odd ana '{"logs": "shop::nothing=debug"}'
 eventually 15 'Active: in force on 2 of 2 instances, but it changed nothing yet' phase odd
 hitari end odd --as ana
+
+step "It lists the services, and what is printed can be cut off"
+eventually 1 '*shop * 2 * info* -*' hitari services
+eventually 1 "*$ns/quotes * 1 * info * info*" hitari services -A
+hitari services --as ana | head -1 | grep '^SERVICE'
+hitari set stock --as ana --logs debug --for 30s | head -1 >/dev/null
+[ "${PIPESTATUS[0]}" = 0 ] || fail "it failed when its output was cut off"
+k delete telemetryoverrides --all >/dev/null
 
 step "The page does the same, with the rights of whoever started it"
 page() { # page <method> <path> [body]
@@ -265,6 +284,8 @@ eventually 1 'There are no overrides now.' hitari list
 step "Limits hold"
 refused 'no more detail than debug' hitari set shop --as ana --logs trace --policy strict
 refused 'at most 8h' hitari set shop --as ana --logs debug --for 9h
+refused 'such as 20m' hitari set shop --as ana --logs debug --for 20
+[[ $(hitari set shop --as ana --logs debug --for 9h 2>&1) != *Made* ]] || fail "it was made first"
 refused 'more than 7 days' hitari set shop --as ana --logs debug --for 100000y
 refused 'does not allow to change shop::cards' hitari set shop --as ana --logs shop::cards=debug --policy strict
 refused 'no TelemetryOverridePolicy other here' hitari set shop --logs debug --policy other

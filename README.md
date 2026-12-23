@@ -8,8 +8,9 @@ back to its usual levels by itself. Nothing is restarted or redeployed. Its name
     In shop on staging (https://staging.example.com:6443/)
     Made shop-dkn57. End it early with: kubectl hitari end shop-dkn57 --context staging -n shop
     Active: tells the service
-    Active: in force on 2 of 2 instances, but it changed nothing yet
-    It ends in 19m 55s.
+    Active: in force on 2 of 2 instances
+    So far it added 12 log records.
+    It ends in 19m 48s.
 
 - **One module, one customer, or all of a service.** What to write is chosen inside the service,
   so a busy one doesn't write everyone's detail.

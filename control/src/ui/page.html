@@ -435,8 +435,8 @@ const tick = () => {
 
 // ---- The form ----
 
-/** `levelText` and `whenText` replace the fields for the level and the conditions, once someone writes them as text. The first has one text for logs and one for traces. */
-const empty = () => ({ service: '', policy: '', of: 'both', level: 'debug', targets: '', rows: [['', 'is', '']], join: '&&', levelText: null, whenText: null, duration: '', reason: '' });
+/** `levelText` and `whenText` replace the fields for the level and the conditions, once someone writes them as text. `of` is empty until someone chooses. The first has one text for logs and one for traces. */
+const empty = () => ({ service: '', policy: '', of: '', level: 'debug', targets: '', rows: [['', 'is', '']], join: '&&', levelText: null, whenText: null, duration: '', reason: '' });
 let form = empty();
 try { form = { ...form, ...JSON.parse(store.get('hitari-levels') ?? '{}') }; } catch { /* It starts empty. */ }
 
@@ -444,13 +444,19 @@ const policy = () => {
   const fit = policies.filter(policy => allows(policy, form.service));
   return fit.find(({ name }) => name === form.policy) ?? fit.find(({ name }) => name === 'default') ?? fit[0];
 };
+const running = () => policies.flatMap(policy => policy.services).find(({ name }) => name === form.service);
+/** Logs, traces or both. Until someone chooses, it is what the service has. */
+const about = () => {
+  const { usualLogs, usualTraces } = running() ?? {};
+  return form.of || (!usualLogs === !usualTraces ? 'both' : usualLogs ? 'logs' : 'traces');
+};
 const targets = () => form.targets.split(/[\s,]+/).filter(Boolean);
 const filled = () => form.rows.filter(([name]) => name.trim()).map(([name, is, value]) => [name.trim(), is, value.trim()]);
 /** What the form asks for logs and traces. What it leaves out stays as usual. */
 const levels = () => {
   const text = targets().map(target => `${target}=${form.level}`).join(',') || form.level;
   const all = form.levelText ? Object.entries(form.levelText).map(([of, text]) => [of, text.trim()])
-    : ['logs', 'traces'].map(of => [of, [of, 'both'].includes(form.of) ? text : '']);
+    : ['logs', 'traces'].map(of => [of, [of, 'both'].includes(about()) ? text : '']);
   return Object.fromEntries(all.filter(([, text]) => text));
 };
 const when = () => form.whenText ?? filled().map(test).join(` ${form.join} `);
@@ -516,7 +522,6 @@ const fill = () => {
   for (const of of ['logs', 'traces']) $(of + '-text').value = form.levelText?.[of] ?? '';
   $('when-text').value = form.whenText ?? '';
   $('join').value = form.join;
-  $('of').value = form.of;
   drawRows();
   sync();
 };
@@ -574,6 +579,7 @@ const sync = () => {
   $('level-fields').hidden = isText;
   $('level-text-field').hidden = !isText;
   $('of-field').hidden = isText;
+  $('of').value = about();
   $('rows').hidden = isExpression;
   $('when-text-field').hidden = !isExpression;
   $('join-field').hidden = isExpression || filled().length < 2;
@@ -594,16 +600,18 @@ const sync = () => {
     button.setAttribute('aria-pressed', button.dataset.text === duration());
   }
   $('duration').setAttribute('aria-invalid', isLong);
+  if (isText || isExpression) ask();
+  else [wrong, checked, $('wrong').hidden] = ['', '', true];
 
   const half = !isExpression && form.rows.find(([name, is, value]) => is !== 'is there' && !name.trim() !== !value.trim());
   const notNumber = !isExpression && filled().find(([, is, value]) => isNumeric(is) && !/^-?\d+(\.\d+)?$/.test(value));
-  const running = policies.flatMap(policy => policy.services).find(({ name }) => name === form.service);
-  const usualFor = of => running?.[of === 'logs' ? 'usualLogs' : 'usualTraces'];
-  const cannot = running && asks.map(({ of }) => of).filter(of => !usualFor(of));
+  const service = running();
+  const usualFor = of => service?.[of === 'logs' ? 'usualLogs' : 'usualTraces'];
+  const cannot = service && asks.map(({ of }) => of).filter(of => !usualFor(of));
   const isOne = goal.logs === goal.traces && usualFor('logs') === usualFor('traces');
   const plan = () => (isOne ? [{ ...asks[0], name: 'logs and traces' }] : asks).map(({ of, asked, name = of }) => `${name} with ${effect(asked, usualFor(of))}`).join(', and ');
   const isLower = asks.some(({ of, asked }) => asked?.some(({ target, level }) => LEVELS.indexOf(level) < LEVELS.indexOf(usualOf(usualFor(of), target))));
-  const known = running ? `All ${count(running.instances, 'instance')}`.replace('All 1 ', 'The one ') : 'Every instance';
+  const known = service ? `All ${count(service.instances, 'instance')}`.replace('All 1 ', 'The one ') : 'Every instance';
   $('say').textContent = !policies.length ? 'There is no policy here that permits this.'
     : !chosen ? `No policy here covers ${form.service}.`
     : isLong ? (Number.isNaN(lasts) || lasts <= 0 ? 'Say for how long, such as 90m or 1h 30m.' : `This policy allows at most ${rules.duration.max}.`)
@@ -612,12 +620,12 @@ const sync = () => {
     : refusedLevel ? `This policy stops at ${LEVELS[most]}.`
     : half ? 'A condition needs an attribute and a value.'
     : notNumber ? `${notNumber[0]} ${notNumber[1]} needs a number.`
+    : wrong ? 'It can’t be set like this. See what is wrong above.'
     : !form.service ? 'Choose a service.'
     : `${known} of ${form.service} will have ${plan()}${expression ? ', but only where ' + (rows(expression) ? inWords(rows(expression)) : expression) : ''}, `
-      + (`until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.${isLower ? ' A lower level hides what is usually there.' : ''}${cannot?.length ? ` It has no ${and(cannot)} that Hītari can change.` : ''}`);
-  $('go').disabled = sending || !chosen || isLong || !!refusedTarget || !isRead || !!refusedLevel || !!half || !!notNumber || (isExpression && !!wrong);
+      + (`until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.${isLower ? ' A lower level hides what is usually there.' : ''}${cannot?.length ? ` It has no ${and(cannot)} that Hītari can change.` : ''}${service ? '' : ' No instance of it asks for levels now.'}`);
+  $('go').disabled = sending || !chosen || isLong || !!refusedTarget || !isRead || !!refusedLevel || !!half || !!notNumber || !!wrong;
   $('go').textContent = 'Set ' + (isRead && asked.every(part => part.level === asked[0].level) ? `${form.service || 'the service'} to ${asked[0].level}` : `levels of ${form.service || 'the service'}`);
-  if (isText || isExpression) ask();
   $('command').textContent = command();
   store.set('hitari-levels', JSON.stringify(form));
 };

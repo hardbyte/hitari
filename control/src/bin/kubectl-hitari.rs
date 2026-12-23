@@ -1,10 +1,19 @@
 //! `kubectl hitari` makes, shows and ends overrides. It does nothing that `kubectl` can't do
 //! with the same resources, but it waits for the service to confirm.
 
+/// Prints a line. Whoever reads it may stop early, as `head` does, and that is no failure.
+macro_rules! say {
+    ($($line:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($line)*);
+    }};
+}
+
 #[path = "../ui/mod.rs"]
 mod ui;
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -12,15 +21,19 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, anyhow, bail};
 use clap::{Parser, Subcommand};
 use hitari_control::crd::{
-    Phase, Reference, TelemetryOverride, TelemetryOverrideSpec, TelemetryOverrideStatus,
+    Phase, Reference, TelemetryOverride, TelemetryOverridePolicy, TelemetryOverrideSpec,
+    TelemetryOverrideStatus,
 };
-use hitari_control::overrides::{is_over, read};
+use hitari_control::overrides::{check, is_over, read};
 use k8s_openapi::api::authentication::v1::SelfSubjectReview;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{DeleteParams, ListParams, PostParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::Request;
 use kube::{Api, Client, Config, Resource as _, ResourceExt};
+
+/// How the control service ends the message of an override without an effect.
+const NOTHING_YET: &str = ", but it changed nothing yet";
 
 /// Sets the levels of a running service's logs and traces for a while, without a restart.
 #[derive(Parser)]
@@ -55,6 +68,12 @@ enum Command {
         #[arg(long)]
         ended: bool,
     },
+    /// Show the services whose levels can be set, and their usual levels.
+    Services {
+        /// In all namespaces.
+        #[arg(short = 'A', long)]
+        all_namespaces: bool,
+    },
     /// End an override early.
     End { name: String },
     /// Do all of this on a page in the browser, with your own rights in the cluster.
@@ -62,6 +81,7 @@ enum Command {
 }
 
 #[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("levels").args(["logs", "traces"]).required(true).multiple(true)))]
 struct Set {
     /// What the service calls itself.
     service: String,
@@ -70,7 +90,7 @@ struct Set {
     reason: String,
     /// The level for logs to go to, up or down: trace, debug, info, warn, error or off. For some
     /// modules only, as in RUST_LOG: shop::prices=trace,sqlx=warn. This never changes traces.
-    #[arg(short, long, value_name = "LEVELS", required_unless_present = "traces")]
+    #[arg(short, long, value_name = "LEVELS")]
     logs: Option<String>,
     /// The same for traces. This never changes logs.
     #[arg(short, long, value_name = "LEVELS")]
@@ -84,9 +104,12 @@ struct Set {
     /// The TelemetryOverridePolicy to use.
     #[arg(long, default_value = "default")]
     policy: String,
-    /// How long to wait until every instance confirms it.
+    /// How long to wait until every instance confirms it. If none runs by then, it is ended.
     #[arg(long, default_value = "30s", value_parser = humantime::parse_duration)]
     wait: Duration,
+    /// How long to then wait for the first record or span that it changes. 0s doesn't wait.
+    #[arg(long, default_value = "15s", value_parser = humantime::parse_duration)]
+    watch: Duration,
 }
 
 #[tokio::main]
@@ -94,7 +117,7 @@ async fn main() -> ExitCode {
     match run(Cli::parse()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{}", explain(&error));
+            let _ = writeln!(std::io::stderr(), "{}", explain(&error));
             ExitCode::FAILURE
         }
     }
@@ -139,7 +162,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let overrides: Api<TelemetryOverride> = Api::namespaced(client.clone(), &namespace);
     match cli.command {
         Command::Set(asked) => {
-            println!("{place}");
+            say!("{place}");
             set(&client, &overrides, asked, &place).await
         }
         Command::List {
@@ -153,11 +176,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             };
             list(&overrides, all_namespaces, ended).await
         }
+        Command::Services { all_namespaces } => {
+            let policies: Api<TelemetryOverridePolicy> = if all_namespaces {
+                Api::all(client)
+            } else {
+                Api::namespaced(client, &namespace)
+            };
+            services(&policies, all_namespaces).await
+        }
         Command::End { name } => {
-            println!("{place}");
+            say!("{place}");
             let service = overrides.get(&name).await?.spec.service;
             overrides.delete(&name, &DeleteParams::default()).await?;
-            println!("{name} ends within 5 seconds.");
+            say!("{name} ends within 5 seconds.");
             // Whoever may end it need not be allowed to list the others.
             let others = overrides.list(&ListParams::default()).await;
             for other in others.into_iter().flatten() {
@@ -171,7 +202,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     });
                     let levels: Vec<_> = levels.collect();
                     let (other, levels) = (other.name_any(), levels.join(" and "));
-                    println!("{other} still sets {service}'s {levels}.");
+                    say!("{other} still sets {service}'s {levels}.");
                 }
             }
             Ok(())
@@ -287,6 +318,17 @@ async fn create(
 ) -> anyhow::Result<TelemetryOverride> {
     // The control service would refuse it too, but only after it is made.
     read(&spec).map_err(|error| anyhow!(error))?;
+    let policies: Api<TelemetryOverridePolicy> = Api::namespaced(client.clone(), namespace);
+    // Whoever may use a policy need not be allowed to read it.
+    if let Ok(policy) = policies.get_opt(&spec.policy_ref.name).await {
+        let name = &spec.policy_ref.name;
+        let policy =
+            policy.with_context(|| format!("there is no TelemetryOverridePolicy {name} here"))?;
+        // The control service may know what this command doesn't.
+        if policy.spec.unknown.is_empty() {
+            check(&spec, &policy.spec).map_err(|error| anyhow!(error))?;
+        }
+    }
     let mut change = TelemetryOverride::new("", spec);
     change.metadata.name = None;
     change.metadata.generate_name = Some(prefix(&change.spec.service));
@@ -317,24 +359,54 @@ async fn set(
     let change = create(client, &place.namespace, spec).await?;
     let name = change.name_any();
     let end = place.command(&format!("end {name}"));
-    println!("Made {name}. End it early with: {end}");
+    say!("Made {name}. End it early with: {end}");
 
     let start = Instant::now();
     let mut told = String::new();
+    let mut confirmed: Option<Instant> = None;
     loop {
         let change = overrides.get(&name).await?;
         let status = change.status.unwrap_or_default();
-        if !status.message.is_empty() && status.message != told {
-            println!("{}: {}", phase(&status), status.message);
-            told.clone_from(&status.message);
+        // It is too early to say so. The end of this says it if it stays so.
+        let message = status.message.replace(NOTHING_YET, "");
+        if !message.is_empty() && message != told && confirmed.is_none() {
+            say!("{}: {message}", phase(&status));
+            told = message;
+        }
+        if let Some(confirmed) = confirmed {
+            let effect = effect(&status);
+            let is_done = effect.is_some() || is_over(&status);
+            if !is_done && confirmed.elapsed() < asked.watch {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
+            match effect {
+                Some(effect) => say!("So far it {effect}."),
+                None if asked.watch.is_zero() => {}
+                None => {
+                    let list = place.command("list");
+                    say!(
+                        "It changed nothing yet. That is as expected if nothing happened that it is \
+                         about. If something did, check the names of modules and attributes, and what \
+                         is usual in: {}\nSee later what it did with: {list}",
+                        place.command("services")
+                    );
+                }
+            }
+            if is_over(&status) {
+                say!("It has ended: {}.", status.message);
+            } else {
+                say!("It ends in {}.", ends_in(&status));
+            }
+            return Ok(());
         }
         if is_over(&status) {
             bail!("{name} is not in force");
         }
         let instances = status.instances.unwrap_or(0);
         if status.phase == Phase::Active && instances > 0 && status.confirmed == Some(instances) {
-            println!("It ends in {}.", ends_in(&status));
-            return Ok(());
+            confirmed = Some(Instant::now());
+            continue;
         }
         let refused = status.refused.unwrap_or(0);
         let answered = status.confirmed.unwrap_or(0) + refused;
@@ -347,6 +419,14 @@ async fn set(
             };
             bail!("{refused} of {instances} instances refused it: {problem}.{rest}");
         }
+        if is_late && status.phase == Phase::Active && status.instances == Some(0) {
+            // It would take one of the places of whoever made it, often for a misspelt name.
+            overrides.delete(&name, &DeleteParams::default()).await?;
+            bail!(
+                "Ended {name} again, as there is nothing to change. To wait for the service to \
+                 start, use a longer --wait."
+            );
+        }
         if is_late {
             return Err(match status.phase {
                 Phase::Active => anyhow!("Not every instance confirmed it yet. It stays in force."),
@@ -355,6 +435,28 @@ async fn set(
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+/// What it did so far, such as `added 12 log records`.
+fn effect(status: &TelemetryOverrideStatus) -> Option<String> {
+    let counts = [
+        ("added", status.logs_added, "log record"),
+        ("held back", status.logs_removed, "log record"),
+        ("added", status.spans_added, "span"),
+        ("held back", status.spans_removed, "span"),
+        ("skipped over the limit", status.skipped, "record or span"),
+    ];
+    let done = counts.into_iter().filter_map(|(did, count, what)| {
+        let count = count.filter(|count| *count > 0)?;
+        let what = match (count, what) {
+            (1, _) => what.to_owned(),
+            (_, "record or span") => "records and spans".into(),
+            _ => format!("{what}s"),
+        };
+        Some(format!("{did} {count} {what}"))
+    });
+    let done: Vec<_> = done.collect();
+    (!done.is_empty()).then(|| done.join(", "))
 }
 
 fn phase(status: &TelemetryOverrideStatus) -> &'static str {
@@ -427,19 +529,60 @@ async fn list(
         ]);
     }
     if rows.len() == 1 {
-        println!("There are no overrides now.");
+        say!("There are no overrides now.");
         return Ok(());
     }
+    table(&rows);
+    Ok(())
+}
+
+async fn services(policies: &Api<TelemetryOverridePolicy>, namespaces: bool) -> anyhow::Result<()> {
+    let policies = policies.list(&ListParams::default()).await?.items;
+    if policies.is_empty() {
+        say!("There is no TelemetryOverridePolicy here, so no level can be set.");
+        return Ok(());
+    }
+    // More than one policy can cover the same service.
+    let mut found = BTreeMap::new();
+    for policy in policies {
+        let namespace = policy.namespace().unwrap_or_default();
+        for service in policy.status.unwrap_or_default().services {
+            found.insert((namespace.clone(), service.name.clone()), service);
+        }
+    }
+    if found.is_empty() {
+        say!("No service that runs here asks for levels.");
+        return Ok(());
+    }
+    let mut rows = vec![["SERVICE", "INSTANCES", "USUAL LOGS", "USUAL TRACES"].map(str::to_owned)];
+    let usual = |levels: String| Some(levels).filter(|levels| !levels.is_empty());
+    for ((namespace, name), service) in found {
+        rows.push([
+            if namespaces {
+                format!("{namespace}/{name}")
+            } else {
+                name
+            },
+            service.instances.to_string(),
+            usual(service.usual_logs).unwrap_or_else(|| "-".into()),
+            usual(service.usual_traces).unwrap_or_else(|| "-".into()),
+        ]);
+    }
+    table(&rows);
+    Ok(())
+}
+
+/// Prints the rows with their columns lined up.
+fn table<const N: usize>(rows: &[[String; N]]) {
     let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
-    let widths: Vec<_> = (0..11).map(|column| width(column).unwrap_or(0)).collect();
-    for row in &rows {
+    let widths: Vec<_> = (0..N).map(|column| width(column).unwrap_or(0)).collect();
+    for row in rows {
         let cells = row.iter().zip(&widths);
         let line: Vec<_> = cells
             .map(|(cell, width)| format!("{cell:width$}"))
             .collect();
-        println!("{}", line.join("  ").trim_end());
+        say!("{}", line.join("  ").trim_end());
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -464,6 +607,30 @@ mod tests {
             place.command("end shop-x"),
             r"kubectl hitari end shop-x --kubeconfig '/tmp/other config' --context 'ana'\''s cluster' -n shop"
         );
+    }
+
+    #[test]
+    fn it_says_what_an_override_did() {
+        let mut status = TelemetryOverrideStatus::default();
+        assert_eq!(effect(&status), None);
+        (status.logs_added, status.logs_removed) = (Some(12), Some(0));
+        status.spans_removed = Some(1);
+        assert_eq!(
+            effect(&status).unwrap(),
+            "added 12 log records, held back 1 span"
+        );
+    }
+
+    #[test]
+    fn logs_or_traces_are_enough() {
+        let error = |words: &[&str]| Cli::try_parse_from(words).err().map(|e| e.to_string());
+        let missing = error(&["hitari", "set", "shop"]).unwrap();
+        assert!(missing.contains("--logs") && missing.contains("--traces"));
+        assert_eq!(error(&["hitari", "set", "shop", "--traces", "debug"]), None);
+        let both = [
+            "hitari", "set", "shop", "--logs", "debug", "--traces", "off",
+        ];
+        assert_eq!(error(&both), None);
     }
 
     #[tokio::test]
