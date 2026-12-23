@@ -1,0 +1,290 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index f38e070..f31e33b 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -212,6 +212,15 @@ version = "1.0.105"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+ 
++[[package]]
++name = "arc-swap"
++version = "1.9.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
++dependencies = [
++ "rustversion",
++]
++
+ [[package]]
+ name = "async-trait"
+ version = "0.1.92"
+@@ -436,6 +445,7 @@ dependencies = [
+  "client",
+  "console-subscriber",
+  "dotenvy",
++ "hitari-tracing",
+  "matchit 0.9.2",
+  "opentelemetry",
+  "opentelemetry-appender-tracing",
+@@ -634,6 +644,35 @@ dependencies = [
+  "unicode-segmentation",
+ ]
+ 
++[[package]]
++name = "cookie"
++version = "0.18.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6d1051564d50bd034562c2205b1757823903e6bdf5f9cc4b0bb1d3d757889010"
++dependencies = [
++ "percent-encoding",
++ "time",
++ "version_check",
++]
++
++[[package]]
++name = "cookie_store"
++version = "0.22.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "15b2c103cf610ec6cae3da84a766285b42fd16aad564758459e6ecf128c75206"
++dependencies = [
++ "cookie",
++ "document-features",
++ "idna",
++ "indexmap",
++ "log",
++ "serde",
++ "serde_derive",
++ "serde_json",
++ "time",
++ "url",
++]
++
+ [[package]]
+ name = "core-foundation"
+ version = "0.10.1"
+@@ -818,6 +857,15 @@ dependencies = [
+  "syn 3.0.10",
+ ]
+ 
++[[package]]
++name = "document-features"
++version = "0.2.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
++dependencies = [
++ "litrs",
++]
++
+ [[package]]
+ name = "dotenvy"
+ version = "0.15.7"
+@@ -1244,6 +1292,32 @@ version = "0.4.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+ 
++[[package]]
++name = "hitari-core"
++version = "0.3.0"
++dependencies = [
++ "arc-swap",
++ "serde",
++ "serde_json",
++ "ureq",
++]
++
++[[package]]
++name = "hitari-tracing"
++version = "0.3.0"
++dependencies = [
++ "hitari-core",
++ "log",
++ "opentelemetry",
++ "opentelemetry-appender-tracing",
++ "opentelemetry_sdk",
++ "serde_json",
++ "tracing",
++ "tracing-log",
++ "tracing-opentelemetry",
++ "tracing-subscriber",
++]
++
+ [[package]]
+ name = "hkdf"
+ version = "0.13.0"
+@@ -1805,6 +1879,12 @@ version = "0.8.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+ 
++[[package]]
++name = "litrs"
++version = "1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
++
+ [[package]]
+ name = "lock_api"
+ version = "0.4.14"
+@@ -4379,11 +4459,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
+ dependencies = [
+  "base64 0.23.1",
++ "cookie_store",
+  "der",
+  "log",
+  "native-tls",
+  "percent-encoding",
+  "rustls-pki-types",
++ "serde",
++ "serde_json",
+  "ureq-proto",
+  "utf8-zero",
+  "webpki-root-certs",
+diff --git a/bookapp/Cargo.toml b/bookapp/Cargo.toml
+index ad78400..123c6b1 100644
+--- a/bookapp/Cargo.toml
++++ b/bookapp/Cargo.toml
+@@ -6,6 +6,7 @@ edition = "2021"
+ [dependencies]
+ bookapp-dal = { path = "../bookapp-dal" }
+ client = { path = "../client" }
++hitari-tracing = { path = "../hitari/tracing" }
+ 
+ anyhow = "1.0.104"
+ axum = { workspace = true, features = ["macros", "matched-path", "tracing" ] }
+diff --git a/bookapp/src/tracing_config.rs b/bookapp/src/tracing_config.rs
+index 53a0c1e..f3ce8b8 100644
+--- a/bookapp/src/tracing_config.rs
++++ b/bookapp/src/tracing_config.rs
+@@ -121,23 +121,18 @@ pub fn init_tracing() -> (
+     // shutdown on it when application ends.
+     opentelemetry::global::set_tracer_provider(tracer_provider.clone());
+ 
+-    // Filter the tracing layer - we can add custom filters that only impact the tracing layer
+-    let tracing_level_filter = tracing_subscriber::filter::Targets::new()
+-        .with_target("bookapp", tracing::Level::TRACE)
+-        .with_target("backend", tracing::Level::TRACE)
+-        .with_target("sqlx", tracing::Level::DEBUG)
+-        .with_target("tower_http", tracing::Level::INFO)
+-        .with_target("hyper_util", tracing::Level::INFO)
+-        .with_target("h2", tracing::Level::WARN)
+-        // Note an optional feature flag crate sets this most important trace from tracing to info level
+-        .with_target("otel::tracing", tracing::Level::INFO)
+-        .with_default(tracing::Level::INFO);
++    // The level that each output has without an override.
++    let service_name = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "bookapp".to_string());
++    let usual = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
++    let dial = hitari_tracing::Dial::new(
++        service_name.clone(),
++        usual.parse().expect("RUST_LOG has levels of targets"),
++    );
+ 
+     // turn our OTLP pipeline into a tracing layer
+-    let service_name = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "bookapp".to_string());
+     let tracing_opentelemetry_layer = tracing_opentelemetry::layer()
+         .with_tracer(tracer_provider.tracer(service_name))
+-        .with_filter(tracing_level_filter);
++        .with_filter(dial.traces());
+ 
+     // Configure the stdout fmt layer
+     let format = tracing_subscriber::fmt::format()
+@@ -151,19 +146,9 @@ pub fn init_tracing() -> (
+ 
+     // Layer that directly sends log events to OTEL
+     let log_provider = init_logger_provider().unwrap();
+-    // Add a tracing filter to filter events from crates used by opentelemetry-otlp.
+-    // The filter levels are set as follows:
+-    // - Allow `info` level and above by default.
+-    // - Restrict `hyper`, `tonic`, and `reqwest` to `error` level logs only.
+-    // This ensures events generated from these crates within the OTLP Exporter are not looped back,
+-    // thus preventing infinite event generation.
+-    // Note: This will also drop events from these crates used outside the OTLP Exporter.
+-    // For more details, see: https://github.com/open-telemetry/opentelemetry-rust/issues/761
+-    let otel_log_filter =
+-        tracing_subscriber::EnvFilter::new("info,backend=debug,bookapp=debug,sqlx=info")
+-            .add_directive("hyper=error".parse().unwrap())
+-            .add_directive("tonic=error".parse().unwrap())
+-            .add_directive("reqwest=error".parse().unwrap());
++    // The crates that export only log errors here, because each export makes them log more.
++    let usual_logs = format!("{usual},hyper=error,tonic=error,reqwest=error");
++    let otel_log_filter = dial.logs_with(usual_logs.parse().expect("levels of targets"));
+ 
+     let otel_log_layer =
+         opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(&log_provider)
+@@ -188,6 +173,7 @@ pub fn init_tracing() -> (
+     // 2. Custom correlation layer extracts OTel context for Sentry
+     // 3. Sentry layers capture events with correlation
+     let subscriber = tracing_subscriber::Registry::default()
++        .with(dial.spans())
+         .with(
+             console_subscriber::ConsoleLayer::builder()
+                 .with_default_env()
+@@ -199,11 +185,17 @@ pub fn init_tracing() -> (
+         .with(sentry_layers) // Sentry layers capture events with correlation
+         .with(otel_log_layer)
+         .with(opentelemetry_metrics_layer)
+-        .with(stdout_layer.with_filter(tracing_subscriber::EnvFilter::from_default_env()));
++        .with(stdout_layer.with_filter(dial.logs()));
+ 
+     // Set the subscriber as the global default
+     tracing::subscriber::set_global_default(subscriber).expect("Failed to set subscriber");
+ 
++    if let Ok(url) = std::env::var("HITARI_URL") {
++        dial.follow(&url);
++        // Then an override also shows how the service starts.
++        dial.wait(std::time::Duration::from_secs(1));
++    }
++
+     // Return the tracer, meter and logger provider as a tuple for shutdown
+     (tracer_provider, meter_provider, log_provider, sentry_guard)
+ }
+diff --git a/telemetry-config/otelcon-config.yaml b/telemetry-config/otelcon-config.yaml
+index c8898e4..ecf1fd7 100644
+--- a/telemetry-config/otelcon-config.yaml
++++ b/telemetry-config/otelcon-config.yaml
+@@ -13,18 +13,6 @@ receivers:
+           static_configs:
+             - targets: ['localhost:8888']
+ 
+-  docker_stats:
+-    collection_interval: 10s
+-    timeout: 20s
+-    excluded_images:
+-      - telemetry
+-    metrics:
+-      container.cpu.usage.percpu:
+-        enabled: true
+-      container.cpu.utilization:
+-        enabled: true
+-
+-
+   kafka_metrics:
+     brokers: kafka:9092
+     protocol_version: 2.0.0
+@@ -113,15 +101,6 @@ processors:
+   # To play nicer with prometheus we will add some extra labels to the metrics from the resource
+   # attributes
+   # https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/receiver/dockerstatsreceiver/documentation.md#resource-attributes
+-  transform/metrics/docker_stats:
+-    error_mode: ignore
+-    metric_statements:
+-      - context: datapoint
+-        statements:
+-          - set(attributes["hostname"], resource.attributes["container.hostname"])
+-          - set(attributes["container_name"], resource.attributes["container.name"])
+-          - set(attributes["image_name"], resource.attributes["container.image.name"])
+-
+   transform/metrics/kafka:
+     error_mode: ignore
+     metric_statements:
+@@ -223,11 +202,6 @@ service:
+       # Enable debugging
+       #exporters: [otlp_http/metrics, debug/metrics]
+ 
+-    metrics/docker:
+-      receivers: [docker_stats]
+-      processors: [memory_limiter,transform/metrics/docker_stats,batch]
+-      exporters: [otlp_http/metrics]
+-
+     logs:
+       receivers: [otlp]
+       processors: [memory_limiter,resource_detection,resource/logs,transform/logs,attributes/logs,batch]

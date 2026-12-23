@@ -1,0 +1,315 @@
+# The services of the example's docker-compose.yaml, under the same names, so that its settings
+# work unchanged.
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+spec:
+  selector:
+    app: db
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db
+spec:
+  selector:
+    matchLabels:
+      app: db
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: db
+    spec:
+      containers:
+        - name: db
+          image: postgres:18
+          env:
+            - name: POSTGRES_PASSWORD
+              value: password
+            - name: POSTGRES_DB
+              value: bookapp
+          readinessProbe:
+            exec:
+              # Over TCP, because the server that only sets up the database listens on a socket.
+              command: [pg_isready, -U, postgres, -h, localhost]
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+spec:
+  selector:
+    app: kafka
+  # It reaches its own controller through this name before it is ready.
+  publishNotReadyAddresses: true
+  ports:
+    - name: broker
+      port: 9092
+    - name: controller
+      port: 9093
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka
+spec:
+  selector:
+    matchLabels:
+      app: kafka
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: kafka
+    spec:
+      # Kubernetes would set KAFKA_PORT and more, which the image takes for settings.
+      enableServiceLinks: false
+      containers:
+        - name: kafka
+          image: apache/kafka:4.4.0
+          env:
+            - name: KAFKA_NODE_ID
+              value: "0"
+            - name: KAFKA_PROCESS_ROLES
+              value: controller,broker
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: 0@localhost:9093
+            - name: KAFKA_LISTENERS
+              value: PLAINTEXT://:9092,CONTROLLER://:9093
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: PLAINTEXT://kafka:9092
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: CONTROLLER
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: PLAINTEXT
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+          readinessProbe:
+            tcpSocket:
+              port: 9092
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: telemetry
+spec:
+  selector:
+    app: telemetry
+  ports:
+    - name: grafana
+      port: 3000
+    - name: loki
+      port: 3100
+    - name: tempo
+      port: 3200
+    - name: otlp
+      port: 4317
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: telemetry
+spec:
+  selector:
+    matchLabels:
+      app: telemetry
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: telemetry
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: telemetry
+          image: grafana/otel-lgtm:0.44.0
+          env:
+            - name: GF_AUTH_ANONYMOUS_ORG_NAME
+              value: Main Org.
+            - name: GF_AUTH_DISABLE_LOGIN_FORM
+              value: "true"
+          readinessProbe:
+            exec:
+              command: [cat, /tmp/ready]
+            periodSeconds: 2
+          volumeMounts:
+            - name: config
+              mountPath: /otel-lgtm/tempo-config.yaml
+              subPath: tempo-config.yaml
+            - name: config
+              mountPath: /otel-lgtm/otelcol-config.yaml
+              subPath: otelcon-config.yaml
+            - name: config
+              mountPath: /otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml
+              subPath: grafana-dashboards.yaml
+            - name: dashboards
+              mountPath: /otel-lgtm/dashboards
+      volumes:
+        - name: config
+          configMap:
+            name: telemetry-config
+        - name: dashboards
+          configMap:
+            name: dashboards
+---
+# What both services of the example have in common.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+data:
+  RUST_LOG: info
+  HITARI_URL: http://hitari-control.hitari-system
+  DATABASE_URL: postgres://postgres:password@db:5432/bookapp
+  KAFKA_BROKER_URL: kafka:9092
+  ENABLE_KAFKA_PRODUCER: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://telemetry:4317
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+spec:
+  selector:
+    app: bookapp
+  ports:
+    - port: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bookapp
+spec:
+  # An override says on how many instances it is in force.
+  replicas: 2
+  selector:
+    matchLabels:
+      app: bookapp
+  template:
+    metadata:
+      labels:
+        app: bookapp
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 2
+      initContainers:
+        - name: wait
+          image: hitari-bookapp:dev
+          command:
+            - bash
+            - -c
+            - |
+              for at in db/5432 kafka/9092 telemetry/4317; do
+                  until (: </dev/tcp/$at) 2>/dev/null; do sleep 1; done
+              done
+      containers:
+        - name: bookapp
+          image: hitari-bookapp:dev
+          envFrom:
+            - configMapRef:
+                name: settings
+          env:
+            - name: OTEL_SERVICE_NAME
+              value: bookapp
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+spec:
+  selector:
+    app: backend
+  ports:
+    - port: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+spec:
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 2
+      initContainers:
+        - name: wait
+          image: hitari-bookapp:dev
+          command:
+            - bash
+            - -c
+            - |
+              for at in db/5432 kafka/9092 telemetry/4317; do
+                  until (: </dev/tcp/$at) 2>/dev/null; do sleep 1; done
+              done
+      containers:
+        - name: backend
+          image: hitari-bookapp:dev
+          envFrom:
+            - configMapRef:
+                name: settings
+          env:
+            - name: OTEL_SERVICE_NAME
+              value: backend
+            - name: ENABLE_KAFKA_CONSUMER
+              value: "true"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 2
+---
+# Reads one of the first 5 books each second, and every 5 seconds the list, for which bookapp asks
+# backend about each book. It also adds 10 books in all, which go through Kafka.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: readers
+spec:
+  selector:
+    matchLabels:
+      app: readers
+  template:
+    metadata:
+      labels:
+        app: readers
+    spec:
+      terminationGracePeriodSeconds: 0
+      containers:
+        - name: readers
+          image: hitari-bookapp:dev
+          command:
+            - bash
+            - -c
+            - |
+              get() { wget -q -O /dev/null -T 5 "$@"; }
+              add() { get --header 'content-type: application/json' --post-data "{\"title\": \"$1\", \"author\": \"Reader\"}" app:8000/books/add; }
+              until get app:8000/health; do sleep 1; done
+              for ((i = 0; ; i++)); do
+                  get app:8000/books/$((i % 5 + 1))
+                  if ((i % 5 == 0)); then get app:8000/books; fi
+                  # More of them would make the list slow.
+                  if ((i % 20 == 0 && i < 200)); then add "Book $i"; fi
+                  sleep 1
+              done

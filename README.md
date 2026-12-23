@@ -199,6 +199,9 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 `docker`, `kubectl`, `helm` and `cargo`.
 `demo/local.sh down` removes it, except the resource definitions and an empty namespace.
 
+`examples/bookapp` does the same with a larger app that has its own Grafana, Loki and Tempo, where you
+see what is raised arrive.
+
 ## Safety
 
 - **It can hide errors.** `--logs off` holds back all log records, and `--logs shop=off` those of one
