@@ -149,6 +149,7 @@ impl Dial {
     }
 
     /// The filter for a layer that writes or exports logs. Each layer needs its own.
+    /// [`DialFilter::without_extra`] keeps what overrides add out of an exporter's queue.
     pub fn logs(&self) -> DialFilter {
         self.logs_with(self.0.usual.clone())
     }
