@@ -2,12 +2,15 @@
 
 use std::time::Duration;
 
+use hitari_core::{Condition, Levels};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use k8s_openapi::jiff::Timestamp;
 
 use crate::crd::{
-    ApprovalMode, Phase, TelemetryOverrideSpec, TelemetryOverrideStatus, TelemetryPolicySpec,
+    ApprovalMode, Phase, TelemetryOverridePolicySpec, TelemetryOverrideSpec,
+    TelemetryOverrideStatus,
 };
+use crate::expression;
 use crate::instances::Seen;
 
 /// An override is temporary, whatever a policy says.
@@ -22,20 +25,50 @@ fn duration(text: &str) -> Result<Duration, String> {
     }
 }
 
+/// What an override asks of a service, or why no service can do that.
+pub fn read(spec: &TelemetryOverrideSpec) -> Result<(Levels, Option<Condition>), String> {
+    let levels = spec
+        .level
+        .parse()
+        .map_err(|error| format!("level: {error}"))?;
+    let when = spec.when.as_deref().map(expression::condition).transpose();
+    Ok((levels, when.map_err(|error| format!("when: {error}"))?))
+}
+
 /// Returns how long the override lasts, or why it is not allowed.
-fn check(spec: &TelemetryOverrideSpec, policy: &TelemetryPolicySpec) -> Result<Duration, String> {
+fn check(
+    spec: &TelemetryOverrideSpec,
+    policy: &TelemetryOverridePolicySpec,
+) -> Result<Duration, String> {
     let allowed = &spec.policy_ref.name;
-    if spec.level < policy.max_level {
-        let max = policy.max_level;
+    // Without what it says, it could change more than was meant.
+    if let Some(field) = spec.unknown.keys().next() {
+        return Err(format!("the control service is too old for {field}"));
+    }
+    if let Some(field) = policy.unknown.keys().next() {
+        return Err(format!(
+            "the control service is too old for {field} of {allowed}"
+        ));
+    }
+    let (levels, when) = read(spec)?;
+    let (min, max) = (policy.min_level.into(), policy.max_level.into());
+    if levels.iter().any(|(_, level)| level > max) {
         return Err(format!("{allowed} allows no more detail than {max}"));
+    }
+    if levels.iter().any(|(_, level)| level < min) {
+        return Err(format!("{allowed} allows no less detail than {min}"));
     }
     if !policy.services.is_empty() && !policy.services.contains(&spec.service) {
         let services = policy.services.join(", ");
         return Err(format!("{allowed} allows only the services {services}"));
     }
-    let refused = |target: &&String| policy.except.iter().any(|e| target.starts_with(e));
-    if let Some(target) = spec.targets.iter().find(refused) {
-        return Err(format!("{allowed} does not allow to raise {target}"));
+    let named = when
+        .map(|when| when.targets())
+        .transpose()?
+        .unwrap_or_default();
+    let mut named = levels.names().chain(named.iter().map(String::as_str));
+    if let Some(target) = named.find(|target| policy.except.iter().any(|e| target.starts_with(e))) {
+        return Err(format!("{allowed} does not allow to change {target}"));
     }
     let max = duration(&policy.duration.max)?;
     let default = &policy.duration.default;
@@ -54,7 +87,7 @@ fn after(now: Timestamp, lasts: Duration) -> Time {
 }
 
 pub struct Situation<'a> {
-    pub policy: Option<&'a TelemetryPolicySpec>,
+    pub policy: Option<&'a TelemetryOverridePolicySpec>,
     /// The overrides that the same person has in force with this policy.
     pub active: u32,
     /// What the service's instances said about it. `None` if they had no time to yet.
@@ -86,7 +119,7 @@ pub fn next(
         Some(policy) => check(spec, policy).map(|lasts| (policy, lasts)),
         None => {
             let policy = &spec.policy_ref.name;
-            Err(format!("there is no TelemetryPolicy {policy} here"))
+            Err(format!("there is no TelemetryOverridePolicy {policy} here"))
         }
     };
     let (policy, lasts) = match lasts {
@@ -160,12 +193,16 @@ fn observe(next: &mut TelemetryOverrideStatus, spec: &TelemetryOverrideSpec, see
         return;
     };
     next.instances = Some(seen.instances);
-    next.raised = Some(seen.raised);
+    next.confirmed = Some(seen.confirmed);
+    next.refused = Some(seen.refused);
+    next.problem = seen.problem.clone();
     // An instance that stopped takes its counts with it.
     next.added = next.added.max(Some(seen.added));
+    next.spans = next.spans.max(Some(seen.spans));
+    next.removed = next.removed.max(Some(seen.removed));
     next.skipped = next.skipped.max(Some(seen.skipped));
     let service = &spec.service;
-    next.message = match (seen.raised, seen.instances) {
+    next.message = match (seen.confirmed, seen.instances) {
         (_, 0) if seen.others.is_empty() => {
             format!("no instance of {service} asks for levels in this namespace")
         }
@@ -173,10 +210,13 @@ fn observe(next: &mut TelemetryOverrideStatus, spec: &TelemetryOverrideSpec, see
             let others = seen.others.join(", ");
             format!("no instance of {service} asks for levels in this namespace, only {others}")
         }
-        (raised, instances) => format!("in force on {raised} of {instances} instances"),
+        (confirmed, instances) => format!("in force on {confirmed} of {instances} instances"),
     };
+    let counts = [next.added, next.spans, next.removed, next.skipped];
     if let Some(problem) = &seen.problem {
         next.message += &format!(", but {problem}");
+    } else if seen.confirmed > 0 && counts.iter().all(|count| *count == Some(0)) {
+        next.message += ", but it changed nothing yet";
     }
     if let Some(skipped @ 1..) = next.skipped {
         next.message += &format!(", {skipped} records and spans were over the limit");
@@ -204,12 +244,12 @@ mod tests {
         base
     }
 
-    fn policy(changes: Value) -> TelemetryPolicySpec {
+    fn policy(changes: Value) -> TelemetryOverridePolicySpec {
         serde_json::from_value(changes).unwrap()
     }
 
     fn change(changes: Value) -> TelemetryOverrideSpec {
-        let base = json!({"requestedBy": "ana", "reason": "checkout is slow", "service": "shop"});
+        let base = json!({"requestedBy": "ana", "service": "shop", "level": "debug"});
         serde_json::from_value(merged(base, changes)).unwrap()
     }
 
@@ -220,7 +260,7 @@ mod tests {
     fn step(
         spec: &TelemetryOverrideSpec,
         status: &TelemetryOverrideStatus,
-        policy: &TelemetryPolicySpec,
+        policy: &TelemetryOverridePolicySpec,
         active: u32,
         now: i64,
     ) -> TelemetryOverrideStatus {
@@ -258,14 +298,28 @@ mod tests {
 
     #[test]
     fn an_override_outside_its_policy_is_denied() {
-        let allows = json!({"services": ["shop"], "except": ["shop::cards"], "maxLevel": "debug"});
+        let allows = json!({"services": ["shop"], "except": ["shop::cards"], "maxLevel": "debug",
+            "minLevel": "error"});
         for (spec, message) in [
             (json!({"level": "trace"}), "no more detail than debug"),
             (json!({"service": "stock"}), "only the services shop"),
             (
-                json!({"targets": ["shop::cards::pay"]}),
-                "raise shop::cards::pay",
+                json!({"level": "shop::cards::pay=debug"}),
+                "change shop::cards::pay",
             ),
+            (
+                json!({"when": "target.startsWith('shop::cards')"}),
+                "change shop::cards",
+            ),
+            (json!({"level": "sqlx=trace"}), "no more detail than debug"),
+            (
+                json!({"level": "debug,sqlx=off"}),
+                "no less detail than error",
+            ),
+            (json!({"level": "loud"}), "level: there is no level loud"),
+            (json!({"when": "a = 1"}), "when: at character"),
+            // Whoever wrote these thinks that they matter.
+            (json!({"share": 0.1}), "too old for share"),
             (json!({"duration": "9h"}), "at most 8h"),
             (json!({"duration": "100000y"}), "more than 7 days"),
             (json!({"duration": "0s"}), "at once"),
@@ -275,6 +329,11 @@ mod tests {
             assert_eq!(status.phase, Phase::Denied, "{spec}");
             assert!(status.message.contains(message), "{}", status.message);
         }
+        let status = first(json!({}), json!({"onlyOnMondays": true}));
+        assert_eq!(
+            status.message,
+            "the control service is too old for onlyOnMondays of default"
+        );
         let status = first(json!({}), json!({"duration": {"max": "100000y"}}));
         assert_eq!(status.phase, Phase::Denied);
     }
@@ -294,7 +353,10 @@ mod tests {
         assert_eq!(next(&spec, &active, &gone).phase, Phase::Ended);
         let status = next(&spec, &TelemetryOverrideStatus::default(), &gone);
         assert_eq!(status.phase, Phase::Denied);
-        assert_eq!(status.message, "there is no TelemetryPolicy default here");
+        assert_eq!(
+            status.message,
+            "there is no TelemetryOverridePolicy default here"
+        );
     }
 
     #[test]
@@ -330,14 +392,23 @@ mod tests {
         assert!(message(none).ends_with("in this namespace, only store"));
         let some = Seen {
             instances: 4,
-            raised: 3,
+            confirmed: 3,
             skipped: 7,
-            problem: Some("this service never raises h2".into()),
+            problem: Some("this service never changes h2".into()),
             ..Seen::default()
         };
+        let quiet = |added| Seen {
+            instances: 1,
+            confirmed: 1,
+            added,
+            ..Seen::default()
+        };
+        let nothing = "in force on 1 of 1 instances, but it changed nothing yet";
+        assert_eq!(message(quiet(0)), nothing);
+        assert_eq!(message(quiet(1)), "in force on 1 of 1 instances");
         assert_eq!(
             message(some),
-            "in force on 3 of 4 instances, but this service never raises h2, \
+            "in force on 3 of 4 instances, but this service never changes h2, \
              7 records and spans were over the limit"
         );
     }

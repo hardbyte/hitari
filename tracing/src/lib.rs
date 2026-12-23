@@ -1,8 +1,8 @@
-//! Raises the level of a running service's logs and spans for a while, without a restart.
+//! Changes the level of a running service's logs and spans for a while, without a restart.
 //!
 //! A service keeps its usual level. The [`Dial`] asks Hītari's control service every few
-//! seconds whether a `TelemetryOverride` wants more from it, and goes back by itself when the override
-//! ends. That works without the control service too, since each override comes with its end.
+//! seconds whether a `TelemetryOverride` wants more or less from it, and goes back by itself when the
+//! override ends. That works without the control service too, since each override comes with its end.
 //!
 //! ```no_run
 //! # use hitari_tracing::Dial;
@@ -23,14 +23,15 @@
 //! it does for any disabled level. While there is one, each filter lets through at most
 //! [`EXTRA_PER_SECOND`] events and spans more than usual.
 //!
-//! An override that names no modules raises all of them, except the libraries that carry the
-//! telemetry itself, such as `h2`, and Tokio. Those would use up the limit. Naming one raises it.
+//! The libraries that carry the telemetry itself, such as `h2`, and Tokio only change when an
+//! override names them. They would use up the limit. An override that lowers a level holds back
+//! events, but not the usual spans, which would break the traces of other services.
 //!
-//! # Overrides for some attributes
+//! # Overrides with a condition
 //!
-//! An override can ask only for what has some attributes, such as `customer.id=42`. These are
+//! An override can be only for some attributes, such as `customer.id == "42"`. These are
 //! fields of an event, or of a span around it that started after the override. [`Dial::spans`]
-//! keeps track of those spans. A raised span is only judged by the spans around it, because
+//! keeps track of those spans. An added span is only judged by the spans around it, because
 //! `tracing` asks about a span before it has values.
 
 mod filter;
@@ -53,9 +54,11 @@ use tracing_subscriber::registry::LookupSpan;
 pub use filter::DialFilter;
 pub use hitari_core::EXTRA_PER_SECOND;
 
-/// Most carry the telemetry and the questions to the control service. The last two are what the
+/// The first tells of each change, which must show also when it lowers the level. Most others carry
+/// the telemetry and the questions to the control service. The last two are what the
 /// runtime tells tokio-console, which alone is more than the limit. See [`State::by_name`].
-const BY_NAME: [&str; 10] = [
+const BY_NAME: [&str; 11] = [
+    "hitari_tracing",
     "h2",
     "hyper",
     "opentelemetry",
@@ -99,8 +102,10 @@ impl Dial {
     /// The service's Kubernetes namespace comes from `POD_NAMESPACE`, or else from the service
     /// account that Kubernetes mounts. Without either it is `default`.
     pub fn new(service: impl Into<String>, usual: Targets) -> Self {
+        let state = State::new(service, &BY_NAME);
+        state.usual.store(Arc::new(usual.to_string()));
         Self(Arc::new(Shared {
-            state: State::new(service, &BY_NAME),
+            state,
             usual,
             usual_log_level: OnceLock::new(),
             answered: Mutex::new(false),
@@ -122,7 +127,7 @@ impl Dial {
         self.with(|state| state.namespace = namespace.into())
     }
 
-    /// Modules that no override can raise, such as one that logs credentials at trace level. Each
+    /// Modules that no override changes, such as one that logs credentials at trace level. Each
     /// is the start of a target, as in `RUST_LOG`. There are none unless this says so.
     pub fn with_never<T: Into<String>>(self, targets: impl IntoIterator<Item = T>) -> Self {
         self.with(|state| state.never.extend(targets.into_iter().map(Into::into)))
@@ -155,14 +160,14 @@ impl Dial {
         spans::layer(self.0.clone())
     }
 
-    /// Asks the control service at `url` what to raise, from a thread of its own, for as long
+    /// Asks the control service at `url` for levels, from a thread of its own, for as long
     /// as a filter or layer exists. Only `http` is supported.
     pub fn follow(&self, url: &str) {
         let url = url.to_owned();
         let shared = Arc::downgrade(&self.0);
         let thread = std::thread::Builder::new().name("hitari-dial".into());
         if let Err(error) = thread.spawn(move || follow::follow(&shared, &url)) {
-            tracing::warn!(%error, "Overrides can't raise the level of this service");
+            tracing::warn!(%error, "Overrides can't change the level of this service");
         }
     }
 

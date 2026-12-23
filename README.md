@@ -4,16 +4,18 @@ Hītari sets the log and trace levels of a running service for a while. Then the
 to its usual levels by itself. Nothing is restarted or redeployed. Its name is a
 [Māori word](https://maoridictionary.co.nz/word/41222) for a sieve.
 
-    $ kubectl hitari set shop --level debug --target shop::prices --where customer.id=42 --for 20m
+    $ kubectl hitari set shop --level shop::prices=debug --when 'customer.id == "42"' --for 20m
     In shop on staging (https://staging.example.com:6443/)
     Made shop-dkn57. End it early with: kubectl hitari end shop-dkn57 --context staging -n shop
     Active: tells the service
-    Active: in force on 2 of 2 instances
+    Active: in force on 2 of 2 instances, but it changed nothing yet
     It ends in 19m 55s.
 
 - **One module, one customer, or all of a service.** What to write is chosen inside the service,
   so a busy one doesn't write everyone's detail.
-- **It confirms.** You see how many instances did it, how much it added, and why it had no effect.
+- **More or less.** Turn on what helps to find a problem, or hold back what is too much.
+- **It confirms.** You see how many instances did it, how much it added or held back, and why it had
+  no effect.
 - **It always ends.** Each instance knows the end time, and needs nobody to tell it.
 - **It needs little permission.** Whoever may set a level can't change anything else.
 - **Any output.** Standard output, OpenTelemetry logs and traces, and whatever else uses
@@ -39,8 +41,9 @@ Add [`hitari-tracing`](tracing/README.md), and give each layer that writes a fil
         .init();
     dial.follow("http://hitari-control.hitari-system");
 
-`shop` is the name to raise it by, best the same as its `service.name`. The usual level is in the
-syntax of `RUST_LOG`, but without its conditions on spans. The address is that of the control
+`shop` is the name to change it by, best the same as its `service.name`. The usual level is in the
+syntax of `RUST_LOG`, but without its conditions on spans. If your service has an `EnvFilter` for all
+layers now, remove it: it would drop what an override adds. The address is that of the control
 service, which the next section installs. `demo/src/lib.rs` is a full example.
 
 For Python, see [`python/README.md`](python/README.md).
@@ -62,7 +65,7 @@ Install the command line tool, which needs Rust 1.95 or later:
 
     cargo install hitari-control --bin kubectl-hitari
 
-A `TelemetryPolicy` says what may be raised in its namespace. Without one, nothing can be. For
+A `TelemetryOverridePolicy` says what may be changed in its namespace. Without one, nothing can be. For
 services in the namespace `shop`:
 
     kubectl apply -f examples/policies.yaml -n shop
@@ -71,20 +74,21 @@ services in the namespace `shop`:
 | --- | --- | --- |
 | `services` | which services | all in the namespace |
 | `maxLevel` | the most detailed level | `trace` |
+| `minLevel` | the least detailed level. With `error`, nobody can hide errors | `off` |
 | `except` | modules to leave alone | none |
 | `duration.default`, `duration.max` | how long, at most 7 days | `30m`, `8h` |
 | `maxActiveEach` | how many overrides one person can have at a time. More wait. | 5 |
 | `approval.mode` | `Required` if someone else must approve | `Automatic` |
 | `approval.within` | how long a request can wait before it is denied | `15m` |
 
-So `spec: {}` lets whoever may use it raise anything to any level. Deleting a policy, or making it
+So `spec: {}` lets whoever may use it set anything to any level. Deleting a policy, or making it
 stricter, ends the overrides that it no longer allows.
 
-Who may do what follows from verbs on the `TelemetryPolicy`: `use` to raise services, and `approve`
+Who may do what follows from verbs on the `TelemetryOverridePolicy`: `use` to change services, and `approve`
 to decide on requests. `examples/policies.yaml` has a role for each. Bind them to whoever needs
 them:
 
-    kubectl create rolebinding raise --role=hitari-requester --user=ana -n shop
+    kubectl create rolebinding levels --role=hitari-requester --user=ana -n shop
 
 ## Set a level
 
@@ -95,16 +99,51 @@ shows them, with who made each and when it ends.
 - **It changes the cluster of your current context,** and prints which that is. `--context` names
   another one. Options come after `hitari`, as kubectl takes none before the name of a plugin.
 - **A reason is optional.** `--reason` keeps one for whoever finds the override later.
-- **For now it only adds detail.** A service that already writes more than the level goes on doing so.
 
+**`--level` says which levels to go to,** in the syntax of `RUST_LOG`:
+
+| Level | Means |
+| --- | --- |
+| `debug` | everything at `debug` |
+| `shop::prices=trace,sqlx=debug` | more from two modules, and the usual from others |
+| `debug,shop::noisy=off` | everything at `debug`, and nothing from one module |
+| `sqlx=warn` | less from one module |
+
+A name is the start of a target, and the longest one that fits decides.
+
+**`--when` says for which records,** in [CEL](https://cel.dev):
+
+| Condition | Holds for |
+| --- | --- |
+| `customer.id == "42"` | one customer |
+| `region in ["eu", "uk"] && !has(cache.hit)` | two regions, without what came from the cache |
+| `order.total > 500 \|\| message.contains("timeout")` | large orders, and any message about a timeout |
+| `target.startsWith("sqlx") \|\| customer.id == "42"` | all of one module, and all of one customer |
+
+- **A name is an attribute:** a field of the record, or of a span around it. `target` is the module,
+  and `message` is the text. Write `attributes["x-tenant"]` for a name that CEL can't.
+- **It can use** `&&`, `||`, `!`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `has`, `startsWith`,
+  `endsWith` and `contains`. The rest of CEL is refused, as the services check the condition for each
+  record.
+- **An attribute that isn't there** makes a comparison neither true nor false, as in CEL. So
+  `customer.id != "42"` doesn't hold where no customer is known. Add `|| !has(customer.id)` for that.
+- **Text and numbers are the same,** unlike in CEL: `customer.id == 42` and `customer.id == "42"` both
+  find either. If a record and the spans around it have several values, one that fits is enough.
+- **It covers requests that start after it.** The attributes of older spans are not known.
+
+And in general:
+
+- **Of several overrides, the one that asks for the most detail wins,** wherever they are about the
+  same record. So nobody can hide what someone else looks for.
+- **`debug` can also mean less,** for a module that usually writes `trace`. The status of the
+  `TelemetryOverridePolicy` has the usual levels of each service.
+- **Lowering only holds back log records.** The usual spans stay. Without one, the spans of other
+  services would lose their place in the trace.
+- **Libraries that carry the telemetry itself,** such as `h2` and `tonic`, and Tokio are left alone
+  unless they are named. The first log more with each export, and Tokio writes thousands of records
+  a second for tokio-console. `--level h2=debug` names one of them.
 - **An override can't be edited.** End it and make another one.
 - **Only whoever made it, or an approver, can end it early.**
-- **Without a module, it raises all of them,** except the libraries that carry the telemetry
-  itself, such as `h2` and `tonic`, and Tokio. The first log more with each export, and Tokio
-  writes thousands of records a second for tokio-console. `--target h2` raises one of them.
-- **An attribute is a field of an event, or of a span around it.** With several, an event and the
-  spans around it must have all of them between them.
-- **It covers requests that start after it.** The attributes of older spans are not known.
 - **It starts within a few seconds, and ends on time.** When it is ended early, that takes up to 5
   seconds.
 
@@ -119,8 +158,8 @@ shows the same as a command that names the cluster, and has the buttons to end, 
 - **It acts as you.** It uses your kubeconfig and your rights, so the cluster needs nothing more.
 - **Only you can use it.** It listens on this machine only, and the address has a secret that each
   request must carry.
-- **It lists the services that ask what to raise.** The control service writes them in the status
-  of each `TelemetryPolicy`.
+- **It lists the services that ask for levels.** The control service writes them in the status
+  of each `TelemetryOverridePolicy`.
 
 `kubectl hitari ui --demo` shows it with made-up services, without a cluster.
 
@@ -136,7 +175,8 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 
 ## Safety
 
-- **It only adds.** The usual level is always written.
+- **It can hide errors.** A level of `off` holds back everything, unless `minLevel` in the policy forbids
+  it.
 - **It has a limit.** Each output of an instance gets at most 1,000 extra events and spans a
   second. The status says how many were skipped. `Dial::with_extra_per_second` changes it, or
   `extra_per_second` in Python.
@@ -152,7 +192,7 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 
 | What fails | What happens |
 | --- | --- |
-| The control service | What is raised stays so until its end. New overrides wait. An instance that starts meanwhile has its usual level, until the service is back. |
+| The control service | What is changed stays so until its end. New overrides wait. An instance that starts meanwhile has its usual level, until the service is back. |
 | The Kubernetes API | The same, but instances that start still hear what was in force. |
 | An instance | It takes up what is in force when it starts, from its first record on if it calls `Dial::wait`. |
 
@@ -160,22 +200,28 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 
     kubectl hitari → TelemetryOverride → control service ⇄ the library in each instance
 
-Each instance asks `POST /overrides` every 5 seconds, and says what it has in force:
+Each instance asks `POST /v1/overrides`, and says what it has in force and its usual levels:
 
     {"namespace": "shop", "service": "shop", "instance": "shop-7d9f-x2x4k",
-     "overrides": [{"name": "shop-dkn57", "added": 120, "skipped": 0}]}
+     "usual": "info,sqlx=warn", "overrides": [
+      {"name": "shop-dkn57", "added": 120, "spans": 8, "removed": 0, "skipped": 0}]}
 
 The answer has all that is in force for the service:
 
-    {"overrides": [{"name": "shop-dkn57", "level": "debug", "targets": ["shop::prices"], "except": [],
-     "attributes": {"customer.id": "42"}, "expiresAt": 1798000000}]}
+    {"askEvery": 5, "overrides": [{"name": "shop-dkn57", "expiresAt": 1798000000,
+     "levels": [{"target": "shop::prices", "level": "debug"}], "except": [],
+     "when": {"attribute": {"name": "customer.id", "is": "equal", "value": "42"}}}]}
 
-A library for another language only has to do the same. If an override has a field that the library
-doesn't know, it must not follow it, and says so in `problem`. The field could narrow the override,
-and without it too much would be raised.
+The control service has read the CEL, so a library for another language needs no parser. `when` is
+a tree of `all`, `any`, `not`, `attribute` and `target`, and `core/src/condition.rs` has all of it.
+Without `when` it is about every record. `askEvery` is in seconds.
+
+If an override has a field, a level or a test that the library doesn't know, it must not follow it,
+and says so with `"isRefused": true` and a `problem`. What it doesn't know could narrow the override,
+and without it too much would change. It goes on with the others.
 
 The request needs no token. So anything that can reach the control service can read which levels
-are raised and for which attributes, and can claim to be an instance. Limit that with a
+are changed and for which attributes, and can claim to be an instance. Limit that with a
 NetworkPolicy if it matters.
 
 `control/src/overrides.rs` decides about overrides, and `control/src/main.rs` runs that. `core/` is
@@ -192,7 +238,8 @@ graph, and `cargo test` checks it. A new package needs a layer in `layers/src/li
 - A Collector that drops detailed logs still does.
 - Each service must know the attribute itself. A customer that only the front end knows can't be
   chosen in the services behind it.
-- A raised span is judged by the spans around it, as its own fields are not known in time.
+- An added span is judged by the spans around it, as its own fields are not known in time. If a
+  condition depends on those, the span is not made.
 - The control service runs once. When its machine fails, Kubernetes takes a minute or two to start
   another.
 

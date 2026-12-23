@@ -3,7 +3,7 @@ import os
 import time
 
 import pytest
-from conftest import Kept, until
+from conftest import Kept, equal, until
 
 from hitari import Dial
 
@@ -24,7 +24,7 @@ def dial(**options):
 def test_one_module_is_raised_and_goes_back_by_itself(root, kept, control, follow):
     prices, cards = logging.getLogger("t1.prices"), logging.getLogger("t1.cards")
     shop = dial()
-    control.raise_to(seconds=3, targets=["t1.prices"])
+    control.raise_to(seconds=3, level="t1.prices=debug")
     follow(shop)
     kept.kept.clear()
     prices.debug("a price")
@@ -41,7 +41,7 @@ def test_one_module_is_raised_and_goes_back_by_itself(root, kept, control, follo
 
 def test_it_ends_without_the_control_service(root, kept, control, follow):
     log = logging.getLogger("t2")
-    control.raise_to(seconds=3, targets=["t2"])
+    control.raise_to(seconds=3, level="t2=debug")
     follow(dial())
     control.server.shutdown()
     control.server.server_close()
@@ -56,20 +56,23 @@ def test_levels_that_the_service_set_stay_the_usual(root, kept, control, follow)
     quiet.setLevel(logging.ERROR)
     strict = Kept(logging.WARNING)
     root.addHandler(strict)
-    control.raise_to(targets=["t3.loud"])
+    control.raise_to(level="t3.loud=debug")
     follow(dial())
     kept.kept.clear()
     quiet.warning("not wanted")
+    usual = control.questions[-1]["usual"].split(",")
+    assert usual[0] == "info" and "t3.quiet=error" in usual
     logging.getLogger("t3.loud").debug("added")
+    logging.getLogger("t3.loud").info("added too")
     logging.getLogger("t3.loud").warning("usual")
-    assert kept.kept == ["added", "usual"]
-    assert strict.kept == ["added", "usual"]
+    assert kept.kept == ["added", "added too", "usual"]
+    assert strict.kept == ["added", "added too", "usual"]
 
 
 def test_other_handlers_get_no_more_than_usual(root, kept, control, follow):
     mail = Kept(logging.DEBUG)
     logging.getLogger("t4").addHandler(mail)
-    control.raise_to(targets=["t4"])
+    control.raise_to(level="t4=debug")
     follow(dial())
     logging.getLogger("t4").debug("added")
     logging.getLogger("t4").info("usual")
@@ -79,7 +82,8 @@ def test_other_handlers_get_no_more_than_usual(root, kept, control, follow):
 
 def test_attributes(root, kept, control, follow):
     log = logging.getLogger("t5")
-    control.raise_to(targets=["t5"], attributes={"customer": "42", "is_new": "true"})
+    both = [equal("customer", "42"), equal("is_new", "true")]
+    control.raise_to(level="t5=debug", when={"all": both})
     follow(dial())
     kept.kept.clear()
     log.debug("yes", extra={"customer": 42, "is_new": True})
@@ -90,7 +94,7 @@ def test_attributes(root, kept, control, follow):
 
 def test_limit(root, kept, control, follow):
     log = logging.getLogger("t6")
-    control.raise_to(targets=["t6"])
+    control.raise_to(level="t6=debug")
     follow(dial(extra_per_second=10))
     kept.kept.clear()
     for _ in range(1000):
@@ -107,23 +111,23 @@ def test_carriers_are_only_raised_by_name(root, kept, control, follow):
     logging.getLogger("httpx").debug("headers")
     logging.getLogger("t7").debug("added")
     assert kept.kept == ["added"]
-    control.raise_to(name="y", targets=["httpx"])
+    control.raise_to(name="y", level="httpx=debug")
     until(lambda: control.report("y"))
     logging.getLogger("httpx").debug("headers")
     assert kept.kept[-1] == "headers"
 
 
 def test_never(root, kept, control, follow):
-    control.raise_to(targets=["t8.secrets"])
+    control.raise_to(level="t8.secrets=debug")
     follow(dial(never=["t8.secrets"]))
     logging.getLogger("t8.secrets").debug("a key")
     assert "a key" not in kept.kept
     until(control.report)
-    assert control.report()["problem"] == "this service never raises t8.secrets"
+    assert control.report()["problem"] == "this service never changes t8.secrets"
 
 
 def test_logger_that_is_made_later(root, kept, control, follow):
-    control.raise_to(targets=["t9"])
+    control.raise_to(level="t9=debug")
     follow(dial())
     assert logging.getLogger("t9.new").isEnabledFor(logging.DEBUG)
     # One that doesn't take its level from the one above is found soon.
@@ -132,7 +136,7 @@ def test_logger_that_is_made_later(root, kept, control, follow):
 
 
 def test_a_forked_process_follows_too(root, kept, control, follow):
-    control.raise_to(targets=["t10"])
+    control.raise_to(level="t10=debug")
     follow(dial())
     pid = os.fork()
     if pid == 0:
@@ -141,3 +145,27 @@ def test_a_forked_process_follows_too(root, kept, control, follow):
         os._exit(0 if logging.getLogger("t10").isEnabledFor(logging.DEBUG) else 1)
     until(lambda: len({q["instance"] for q in control.questions}) == 2)
     assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+
+
+def test_less_than_usual(root, kept, control, follow):
+    mail = Kept()
+    logging.getLogger("t11").addHandler(mail)
+    noisy = {"attribute": {"name": "message", "is": "startsWith", "value": "tick"}}
+    control.raise_to(level="t11=warn", seconds=4, when=noisy)
+    follow(dial())
+    log = logging.getLogger("t11")
+    kept.kept.clear()
+    log.info("tick %d", 1)
+    log.warning("tick %d", 2)
+    log.info("a price")
+    log.debug("not usual")
+    # Its arguments don't fit, which is for the handler to report.
+    assert kept.filter(
+        logging.makeLogRecord({"name": "t11", "levelno": 20, "msg": "%d", "args": "x"})
+    )
+    assert kept.kept == ["tick 2", "a price"]
+    assert mail.kept[0] == "tick 1"
+    until(lambda: control.report().get("removed") == 1)
+    until(lambda: not kept.filters)
+    log.info("tick %d", 3)
+    assert kept.kept[-1] == "tick 3"

@@ -2,7 +2,7 @@ import io
 import logging
 
 import pytest
-from conftest import until
+from conftest import equal, until
 from loguru import logger
 
 from hitari import Dial
@@ -30,10 +30,11 @@ def test_only_what_is_asked_for_is_added(out, control, follow):
     dial = Dial("shop")
     usual = {"lib": "WARNING", "off": False}
     dial.loguru(out, format=FORMAT, level="INFO", filter=usual)
-    control.raise_to(targets=["shop", "lib"], attributes={"customer": "42"})
+    control.raise_to(level="shop=debug,lib=debug", when=equal("customer", "42"))
     logger.debug("before")
     assert logger._core.min_level == 20
     follow(dial)
+    assert control.questions[-1]["usual"] == "info,lib=warn,off=off"
     out.truncate(0), out.seek(0)
     with logger.contextualize(customer=42):
         named("shop.prices").debug("a price")
@@ -51,12 +52,31 @@ def test_only_what_is_asked_for_is_added(out, control, follow):
     until(lambda: logger._core.min_level == 20)
 
 
+def test_less_than_usual(out, control, follow):
+    dial = Dial("shop")
+    dial.loguru(out, format=FORMAT, level="INFO")
+    other = {"not": equal("customer", 42)}
+    control.raise_to(level="shop=off", when={"all": [other, equal("message", "sold")]})
+    follow(dial)
+    out.truncate(0), out.seek(0)
+    named("shop").bind(customer=42).info("sold")
+    named("shop").bind(customer=41).info("sold")
+    named("shop").debug("sold")
+    named("shop").info("bought")
+    kept = ["shop|INFO|sold", "shop|INFO|bought"]
+    assert [line.split("|{")[0] for line in lines(out)] == kept
+    control.overrides = []
+    until(lambda: dial._state.lowest() is None)
+    named("shop").info("sold")
+    assert len(lines(out)) == 3
+
+
 def test_libraries_that_use_logging(out, fresh_logging, control, follow, capsys):
     fresh_logging.setLevel(logging.WARNING)
     dial = Dial("shop")
     dial.loguru(out, format=FORMAT, level="INFO")
     dial.logging_to_loguru()
-    control.raise_to(targets=["client"])
+    control.raise_to(level="client=debug")
     follow(dial)
     client = logging.getLogger("client.http")
     client.debug("sent %s", 3, extra={"to": "stock"})

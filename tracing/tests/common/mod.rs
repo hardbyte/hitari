@@ -65,8 +65,8 @@ impl Control {
 
     pub fn change(&self, changes: Value, seconds: u64) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let mut change =
-            json!({"name": "loud", "level": "debug", "expiresAt": now.as_secs() + seconds});
+        let mut change = json!({"name": "loud", "levels": levels("debug"),
+            "expiresAt": now.as_secs() + seconds});
         for (key, value) in changes.as_object().unwrap() {
             change[key] = value.clone();
         }
@@ -86,6 +86,20 @@ impl Control {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// Levels as the control service tells them.
+pub fn levels(text: &str) -> Value {
+    let levels = text.split(',').map(|part| {
+        let (target, level) = part.split_once('=').unwrap_or(("", part));
+        json!({"target": target, "level": level})
+    });
+    levels.collect()
+}
+
+/// A condition as the control service tells it.
+pub fn is(name: &str, value: impl Into<Value>) -> Value {
+    json!({"attribute": {"name": name, "is": "equal", "value": value.into()}})
 }
 
 /// What a layer wrote.
@@ -161,6 +175,14 @@ impl Service {
         };
         service.dial.follow(&control.url);
         service
+    }
+
+    pub fn until_it_writes(&self, wanted: &[&str]) {
+        let start = Instant::now();
+        while self.writes() != wanted {
+            assert!(start.elapsed() < Duration::from_secs(8));
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// What comes out when one event of each kind goes in.

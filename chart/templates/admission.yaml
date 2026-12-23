@@ -1,5 +1,5 @@
 {{- if .Values.admission }}
-# Two verbs on a TelemetryPolicy say who may do what with it: `use` to ask for overrides, and
+# Two verbs on a TelemetryOverridePolicy say who may do what with it: `use` to ask for overrides, and
 # `approve` to decide on them.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -18,11 +18,11 @@ spec:
       messageExpression: "'requestedBy must be ' + request.userInfo.username"
       reason: Forbidden
     - expression: >-
-        authorizer.group('hitari.dev').resource('telemetrypolicies')
+        authorizer.group('hitari.dev').resource('telemetryoverridepolicies')
         .namespace(request.namespace).name(object.spec.policyRef.name)
         .check('use').allowed()
       messageExpression: >-
-        request.userInfo.username + ' may not use the TelemetryPolicy '
+        request.userInfo.username + ' may not use the TelemetryOverridePolicy '
         + object.spec.policyRef.name
       reason: Forbidden
 ---
@@ -76,7 +76,7 @@ spec:
       reason: Forbidden
     - expression: >-
         !variables.decides
-        || authorizer.group('hitari.dev').resource('telemetrypolicies')
+        || authorizer.group('hitari.dev').resource('telemetryoverridepolicies')
         .namespace(request.namespace).name(object.spec.policyRef.name)
         .check('approve').allowed()
       messageExpression: >-
@@ -85,8 +85,8 @@ spec:
       reason: Forbidden
     - expression: >-
         variables.manages
-        || ['phase', 'message', 'waitsUntil', 'expiresAt', 'endedAt', 'instances', 'raised',
-        'added', 'skipped'].all(key,
+        || ['phase', 'message', 'waitsUntil', 'expiresAt', 'endedAt', 'instances', 'confirmed',
+        'refused', 'added', 'spans', 'removed', 'skipped'].all(key,
         (key in variables.new) == (key in variables.old)
         && (!(key in variables.new) || variables.new[key] == variables.old[key]))
       message: only the control service writes this part of the status
@@ -118,7 +118,7 @@ spec:
     - expression: >-
         oldObject.spec.requestedBy == request.userInfo.username
         || request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
-        || authorizer.group('hitari.dev').resource('telemetrypolicies')
+        || authorizer.group('hitari.dev').resource('telemetryoverridepolicies')
         .namespace(request.namespace).name(oldObject.spec.policyRef.name)
         .check('approve').allowed()
         || authorizer.group('hitari.dev').resource('telemetryoverrides')

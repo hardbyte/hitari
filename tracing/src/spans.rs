@@ -43,7 +43,7 @@ impl Marks {
             .state
             .overrides()
             .iter()
-            .filter(|b| b.has_attributes())
+            .filter(|b| !b.tests().is_empty())
         {
             let before = self.of(change);
             let mut search = Search {
@@ -142,7 +142,12 @@ struct Wanted(Arc<Shared>);
 
 impl Wanted {
     fn is_idle(&self) -> bool {
-        !self.0.state.overrides().iter().any(|b| b.has_attributes())
+        !self
+            .0
+            .state
+            .overrides()
+            .iter()
+            .any(|b| !b.tests().is_empty())
     }
 }
 

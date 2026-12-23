@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, anyhow, bail};
 use clap::{Parser, Subcommand};
 use hitari_control::crd::{
-    Level, Phase, Reference, TelemetryOverride, TelemetryOverrideSpec, TelemetryOverrideStatus,
+    Phase, Reference, TelemetryOverride, TelemetryOverrideSpec, TelemetryOverrideStatus,
 };
-use hitari_control::overrides::is_over;
+use hitari_control::overrides::{is_over, read};
 use k8s_openapi::api::authentication::v1::SelfSubjectReview;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
@@ -76,37 +76,22 @@ struct Set {
     /// Why, for whoever finds it later. It may be left out.
     #[arg(short, long, default_value = "", hide_default_value = true)]
     reason: String,
-    /// trace, debug, info or warn.
-    #[arg(short, long, value_parser = level)]
-    level: Level,
-    /// Only this module, such as shop::prices. Can be repeated. Without it, all but the
-    /// libraries that carry the telemetry itself, such as h2.
+    /// The level to go to, up or down: trace, debug, info, warn, error or off. For some modules
+    /// only, as in RUST_LOG: shop::prices=trace,sqlx=warn.
     #[arg(short, long)]
-    target: Vec<String>,
-    /// Only what has this attribute, such as customer.id=42. When repeated, it must have all.
-    #[arg(short, long = "where", value_name = "NAME=VALUE", value_parser = attribute)]
-    attribute: Vec<(String, String)>,
+    level: String,
+    /// Only where this holds, in CEL, such as 'customer.id == "42" && !has(cache.hit)'.
+    #[arg(short, long, value_name = "CEL")]
+    when: Option<String>,
     /// How long, such as 20m. The policy has a default.
     #[arg(long = "for", value_name = "DURATION")]
     duration: Option<String>,
-    /// The TelemetryPolicy to use.
+    /// The TelemetryOverridePolicy to use.
     #[arg(long, default_value = "default")]
     policy: String,
     /// How long to wait until every instance confirms it.
     #[arg(long, default_value = "30s", value_parser = humantime::parse_duration)]
     wait: Duration,
-}
-
-fn level(text: &str) -> Result<Level, String> {
-    let level = serde_json::from_value(text.to_lowercase().into());
-    level.map_err(|_| "it is one of trace, debug, info and warn".into())
-}
-
-fn attribute(text: &str) -> Result<(String, String), String> {
-    match text.split_once('=') {
-        Some((name, value)) if !name.is_empty() => Ok((name.into(), value.into())),
-        _ => Err("it looks like customer.id=42".into()),
-    }
 }
 
 #[tokio::main]
@@ -184,7 +169,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let active =
                     other.status.as_ref().map(|status| status.phase) == Some(Phase::Active);
                 if active && other.spec.service == service && other.name_any() != name {
-                    let (level, other) = (other.spec.level, other.name_any());
+                    let (level, other) = (&other.spec.level, other.name_any());
                     println!("{other} still sets {service} to {level}.");
                 }
             }
@@ -307,6 +292,8 @@ async fn create(
     namespace: &str,
     spec: TelemetryOverrideSpec,
 ) -> anyhow::Result<TelemetryOverride> {
+    // The control service would refuse it too, but only after it is made.
+    read(&spec).map_err(|error| anyhow!(error))?;
     let mut change = TelemetryOverride::new("", spec);
     change.metadata.name = None;
     change.metadata.generate_name = Some(prefix(&change.spec.service));
@@ -329,9 +316,9 @@ async fn set(
         reason: asked.reason,
         service: asked.service,
         level: asked.level,
-        targets: asked.target,
-        attributes: asked.attribute.into_iter().collect::<BTreeMap<_, _>>(),
+        when: asked.when,
         duration: asked.duration,
+        unknown: BTreeMap::new(),
     };
     let change = create(client, &place.namespace, spec).await?;
     let name = change.name_any();
@@ -351,7 +338,7 @@ async fn set(
             bail!("{name} is not in force");
         }
         let instances = status.instances.unwrap_or(0);
-        if status.phase == Phase::Active && instances > 0 && status.raised == Some(instances) {
+        if status.phase == Phase::Active && instances > 0 && status.confirmed == Some(instances) {
             println!("It ends in {}.", ends_in(&status));
             return Ok(());
         }
@@ -394,7 +381,7 @@ async fn list(
 ) -> anyhow::Result<()> {
     let mut rows = vec![
         [
-            "NAME", "SERVICE", "LEVEL", "WHAT", "BY", "ENDS IN", "ADDED", "STATUS", "REASON",
+            "NAME", "SERVICE", "LEVEL", "WHEN", "BY", "ENDS IN", "ADDED", "STATUS", "REASON",
         ]
         .map(str::to_owned),
     ];
@@ -404,27 +391,14 @@ async fn list(
             continue;
         }
         let name = change.name_any();
-        let attributes = change.spec.attributes.iter();
-        let attributes = attributes.map(|(name, value)| format!("{name}={value}"));
-        let what: Vec<_> = change
-            .spec
-            .targets
-            .iter()
-            .cloned()
-            .chain(attributes)
-            .collect();
         rows.push([
             match change.namespace().filter(|_| namespaces) {
                 Some(namespace) => format!("{namespace}/{name}"),
                 None => name,
             },
             change.spec.service.clone(),
-            change.spec.level.to_string(),
-            if what.is_empty() {
-                "all".into()
-            } else {
-                what.join(" ")
-            },
+            change.spec.level.clone(),
+            change.spec.when.clone().unwrap_or_else(|| "-".into()),
             change.spec.requested_by.clone(),
             match status.phase {
                 Phase::Active => ends_in(&status),
