@@ -57,6 +57,8 @@ type spec struct {
 	Traces      string `json:"traces,omitempty"`
 	When        string `json:"when,omitempty"`
 	Duration    string `json:"duration,omitempty"`
+	// Who ended it early.
+	EndedBy string `json:"endedBy,omitempty"`
 }
 
 type list[T any] struct {
@@ -226,6 +228,7 @@ func (c *cluster) space(ctx context.Context, as person, name string) (*space, er
 	}
 	found := space{Cluster: c.name, Name: name, Overrides: []shownOverride{}}
 	for _, o := range overrides.Items {
+		o.Spec.EndedBy = shown(o.Spec.EndedBy)
 		found.Overrides = append(found.Overrides, shownOverride{
 			Name: o.Metadata.Name, Created: o.Metadata.Created, Spec: o.Spec, Status: o.Status,
 			By: shown(o.Spec.RequestedBy), Mine: o.Spec.RequestedBy == as.username,
@@ -271,7 +274,7 @@ func (c *cluster) set(as person, r *http.Request) (any, error) {
 }
 
 func (c *cluster) create(ctx context.Context, as person, namespace string, wanted spec) (string, error) {
-	wanted.RequestedBy = as.username
+	wanted.RequestedBy, wanted.EndedBy = as.username, ""
 	change := override{APIVersion: "hitari.dev/v1alpha1", Kind: "TelemetryOverride", Spec: wanted}
 	change.Metadata.GenerateName = prefix(wanted.Service)
 	var made override
@@ -301,7 +304,15 @@ func prefix(service string) string {
 
 func (c *cluster) end(as person, r *http.Request) (any, error) {
 	path := resources(r.PathValue("namespace"), "telemetryoverrides", r.PathValue("name"))
-	if err := c.call(r.Context(), &as, "DELETE", path, nil, nil); err != nil {
+	// This leaves a record of who ended it.
+	ended := map[string]any{"spec": map[string]string{"endedBy": as.username}}
+	err := c.call(r.Context(), &as, "PATCH", path+"?fieldValidation=Strict", ended, nil)
+	// Before 0.3.1, Hītari had no such field, and roles had no right to patch. Ending it matters more
+	// than the record.
+	if isForbidden(err) || err != nil && strings.Contains(err.Error(), "unknown field") {
+		err = c.call(r.Context(), &as, "DELETE", path, nil, nil)
+	}
+	if err != nil {
 		return nil, err
 	}
 	log.DefaultLogger.Info("Ended", "as", as.username, "cluster", c.name, "path", path)

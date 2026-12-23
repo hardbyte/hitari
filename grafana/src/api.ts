@@ -11,6 +11,8 @@ export interface Spec {
   traces?: string;
   when?: string;
   duration?: string;
+  /** Who ended it early. */
+  endedBy?: string;
 }
 
 export interface Override {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -87,6 +88,40 @@ func TestAPersonAsksAsThemselves(t *testing.T) {
 	}
 	if !strings.Contains(sent, `"requestedBy":"`+name+`"`) || strings.Contains(sent, "ben") {
 		t.Errorf("sent %s", sent)
+	}
+}
+
+func TestEndingLeavesARecordWhereItCan(t *testing.T) {
+	for refusal, wanted := range map[string]string{
+		"": "PATCH",
+		`{"code": 403, "message": "cannot patch resource"}`:                                 "PATCH DELETE",
+		`{"code": 400, "message": "strict decoding error: unknown field \"spec.endedBy\""}`: "PATCH DELETE",
+		`{"code": 500, "message": "try again"}`:                                             "PATCH",
+	} {
+		var asked []string
+		var sent string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked = append(asked, r.Method)
+			if r.Method == "PATCH" {
+				body, _ := io.ReadAll(r.Body)
+				sent = string(body)
+				if refusal != "" {
+					var status struct{ Code int }
+					json.Unmarshal([]byte(refusal), &status)
+					w.WriteHeader(status.Code)
+					w.Write([]byte(refusal))
+				}
+			}
+		}))
+		c := &cluster{"apps", server.URL, server.Client(), func() (string, error) { return "secret", nil }}
+		_, err := c.end(person{username: "ana"}, httptest.NewRequest("DELETE", "/", nil))
+		server.Close()
+		if strings.Join(asked, " ") != wanted || sent != `{"spec":{"endedBy":"ana"}}` {
+			t.Errorf("%s: asked %v with %s", refusal, asked, sent)
+		}
+		if (err != nil) != strings.Contains(refusal, "500") {
+			t.Errorf("%s: %v", refusal, err)
+		}
 	}
 }
 

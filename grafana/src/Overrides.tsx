@@ -52,7 +52,7 @@ const says = ({ status = {}, spec }: Override) => {
       return `${instances}.${problem} ${did} so far. Ends in ${left(status.expiresAt!)}.`;
     }
     case 'Ended':
-      return `Ended ${new Date(status.endedAt!).toLocaleString()}. ${did}.`;
+      return `Ended ${spec.endedBy ? `early by ${spec.endedBy}, ` : ''}${new Date(status.endedAt!).toLocaleString()}. ${did}.`;
     case 'Denied':
       return `Denied: ${status.message}`;
     default:

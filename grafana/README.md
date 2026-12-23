@@ -133,8 +133,9 @@ the Bearer credentials. Send only the alerts there that should set a level. They
 | annotation `hitari_when` | only where this holds, in CEL | everywhere |
 | annotation `hitari_for` | how long | the default of the policy |
 
-An alert sets the level once each time that it starts, however long it fires. If someone ends that
-early, the next reminder of the same alert sets it again.
+An alert sets the level once each time that it starts, however long it fires, also when someone ends
+that early. Hītari 0.3.0 and older keep no record of that, so there the next reminder of the same alert
+sets it again.
 
 To use the value of a label in `hitari_when`, let Grafana quote it:
 `customer.id == {{ printf "%q" $labels.customer_id }}`. Otherwise a value with a quote in it could
@@ -147,7 +148,8 @@ An alert can also only link to the filled-in form, for example as its runbook UR
 ## Mark it on a dashboard
 
 Add an annotation query with the Hītari data source. Its service is a name, a regular expression or
-a variable. What was ended early leaves no mark, because Hītari deletes it at once.
+a variable. With Hītari 0.3.0 and older, what was ended early leaves no
+mark.
 
 ## Limits
 
