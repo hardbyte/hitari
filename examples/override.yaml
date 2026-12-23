@@ -1,5 +1,5 @@
-# The same as: kubectl hitari up shop --target shop::prices --where customer.id=42 --for 20m \
-#     --reason "customer 42 sees wrong prices"
+# The same as: kubectl hitari set shop --level debug --target shop::prices --where customer.id=42 \
+#     --for 20m --reason "customer 42 sees wrong prices"
 #
 # Make it with `kubectl create`, as `kubectl apply` needs a name. `requestedBy` must be your own user
 # name, which `kubectl auth whoami` shows.

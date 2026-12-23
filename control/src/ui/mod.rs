@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hitari_control::crd::{TelemetryOverride, TelemetryOverrideSpec, TelemetryPolicy};
-use kube::api::{DeleteParams, ListParams, PostParams};
+use kube::api::{DeleteParams, ListParams};
 use kube::{Api, Client, ResourceExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,8 +34,7 @@ pub struct Options {
 struct Ui {
     client: Client,
     user: String,
-    context: String,
-    namespace: String,
+    place: crate::Place,
     /// Other people and programs on this machine, and other pages in the browser, can reach the
     /// port too. Only who has this may act as the user.
     token: String,
@@ -87,22 +86,17 @@ pub fn is_demo(options: &Options) -> bool {
     options.demo
 }
 
-pub async fn serve(
-    client: Client,
-    context: String,
-    namespace: String,
-    options: &Options,
-) -> anyhow::Result<()> {
+pub async fn serve(client: Client, place: crate::Place, options: &Options) -> anyhow::Result<()> {
     let ui = Arc::new(Ui {
         user: crate::user(&client).await?,
         client,
-        context,
-        namespace,
+        place,
         token: random()?,
     });
     let listener = listen(options.port).await?;
     println!("Open http://{}/#{}", listener.local_addr()?, ui.token);
-    println!("It acts as {}. Stop it with Ctrl+C.", ui.user);
+    println!("It acts as {}. {}.", ui.user, ui.place);
+    println!("Stop it with Ctrl+C.");
     Ok(axum::serve(listener, app(ui)).await?)
 }
 
@@ -110,7 +104,7 @@ fn app(ui: Arc<Ui>) -> Router {
     let api = Router::new()
         .route("/me", get(me))
         .route("/{namespace}", get(state))
-        .route("/{namespace}/overrides", post(up))
+        .route("/{namespace}/overrides", post(set))
         .route("/{namespace}/overrides/{name}", delete(end))
         .route("/{namespace}/overrides/{name}/decision", post(decide))
         .layer(middleware::from_fn_with_state(ui.clone(), only_with_token))
@@ -157,21 +151,22 @@ impl IntoResponse for Refused {
 type Answer = Result<Json<Value>, Refused>;
 
 async fn me(State(ui): State<Arc<Ui>>) -> Json<Value> {
-    // Only namespaces with a policy have something to raise. Many people may not list them all.
+    // Only namespaces with a policy allow to set a level. Many people may not list them all.
     let policies: Api<TelemetryPolicy> = Api::all(ui.client.clone());
     let policies = policies.list(&ListParams::default()).await;
     let mut namespaces: Vec<_> = policies
         .into_iter()
         .flatten()
         .filter_map(|policy| policy.namespace())
-        .chain([ui.namespace.clone()])
+        .chain([ui.place.namespace.clone()])
         .collect();
     namespaces.sort();
     namespaces.dedup();
     Json(json!({
         "user": ui.user,
-        "context": ui.context,
-        "namespace": ui.namespace,
+        "context": ui.place.context.as_deref().unwrap_or("this cluster"),
+        "cluster": ui.place.cluster(),
+        "namespace": ui.place.namespace,
         "namespaces": namespaces,
     }))
 }
@@ -208,17 +203,13 @@ async fn state(State(ui): State<Arc<Ui>>, Path(namespace): Path<String>) -> Answ
     })))
 }
 
-async fn up(
+async fn set(
     State(ui): State<Arc<Ui>>,
     Path(namespace): Path<String>,
     Json(mut spec): Json<TelemetryOverrideSpec>,
 ) -> Answer {
     spec.requested_by.clone_from(&ui.user);
-    let mut change = TelemetryOverride::new("", spec);
-    change.metadata.name = None;
-    change.metadata.generate_name = Some(crate::prefix(&change.spec.service));
-    let overrides: Api<TelemetryOverride> = Api::namespaced(ui.client.clone(), &namespace);
-    let made = overrides.create(&PostParams::default(), &change).await?;
+    let made = crate::create(&ui.client, &namespace, spec).await?;
     Ok(Json(json!({"name": made.name_any()})))
 }
 

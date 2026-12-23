@@ -57,8 +57,9 @@ pub struct TelemetryOverrideSpec {
     /// Who asks. The chart's admission policy checks it.
     #[schemars(length(min = 1, max = 253))]
     pub requested_by: String,
-    /// Why, for whoever finds it later.
-    #[schemars(length(min = 1, max = 1000))]
+    /// Why, for whoever finds it later. It may be left out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(length(max = 1000))]
     pub reason: String,
     /// What the service calls itself, which is best its `service.name`.
     #[schemars(length(min = 1, max = 253))]
