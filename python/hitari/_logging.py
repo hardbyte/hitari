@@ -73,7 +73,7 @@ class RaisedLogging:
         if not handlers:
             raise ValueError("there is no handler to change")
         self._state = state
-        self._outputs = {handler: state.output() for handler in handlers}
+        self._outputs = {handler: state.output("logs") for handler in handlers}
         self._gates: dict[logging.Handler, _Gate] = {}
         self._levels: dict[logging.Logger, tuple[int, int]] = {}
         """The level that a logger had, and the one it has instead."""
@@ -97,18 +97,18 @@ class RaisedLogging:
         return [(name, max(level, lowest)) for name, level in levels]
 
     def update(self) -> None:
-        lowest = self._state.lowest()
+        lowest = self._state.lowest("logs")
         if lowest is None:
             self._end()
             return
         # The gates come first, so that no handler gets more than it should.
         self._add_gates(lowest)
         # A logger that is made later takes its level from the one it is under.
-        for target in self._state.targets():
+        for target in self._state.targets("logs"):
             logging.getLogger(target)
         for logger in _loggers():
             usual = self.usual_level(logger)
-            wanted = self._state.lowest_for(logger.name)
+            wanted = self._state.lowest_for("logs", logger.name)
             if wanted is not None and wanted < usual:
                 self._set(logger, wanted)
             else:

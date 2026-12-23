@@ -53,7 +53,7 @@ def test_a_control_service_that_does_not_answer_holds_up_nothing(library):
 @pytest.mark.parametrize("library", START)
 @pytest.mark.parametrize("fork", [[], ["fork"]], ids=["here", "forked"])
 def test_overrides_are_followed(library, fork, control):
-    control.raise_to()
+    control.ask(logs="debug")
     found = run(library, control.url, *fork)
     assert found["is_raised"]
     # One for each process. A forked one doesn't go on as the one that it came from.

@@ -17,12 +17,12 @@ use hitari_control::crd::{
 use hitari_control::overrides::{is_over, read};
 use k8s_openapi::api::authentication::v1::SelfSubjectReview;
 use k8s_openapi::jiff::Timestamp;
-use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
+use kube::api::{DeleteParams, ListParams, PostParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::Request;
 use kube::{Api, Client, Config, Resource as _, ResourceExt};
 
-/// Sets the log and trace level of a running service for a while, without a restart.
+/// Sets the levels of a running service's logs and traces for a while, without a restart.
 #[derive(Parser)]
 #[command(name = "kubectl hitari", version)]
 struct Cli {
@@ -44,7 +44,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Set the level of a service, and wait until its instances confirm it.
+    /// Set the levels of a service's logs, its traces or both, and wait until its instances confirm it.
     Set(Set),
     /// Show the overrides.
     List {
@@ -57,14 +57,6 @@ enum Command {
     },
     /// End an override early.
     End { name: String },
-    /// Approve the override of someone else.
-    Approve { name: String },
-    /// Deny the override of someone else.
-    Deny {
-        name: String,
-        #[arg(long, default_value = "")]
-        reason: String,
-    },
     /// Do all of this on a page in the browser, with your own rights in the cluster.
     Ui(ui::Options),
 }
@@ -76,10 +68,13 @@ struct Set {
     /// Why, for whoever finds it later. It may be left out.
     #[arg(short, long, default_value = "", hide_default_value = true)]
     reason: String,
-    /// The level to go to, up or down: trace, debug, info, warn, error or off. For some modules
-    /// only, as in RUST_LOG: shop::prices=trace,sqlx=warn.
-    #[arg(short, long)]
-    level: String,
+    /// The level for logs to go to, up or down: trace, debug, info, warn, error or off. For some
+    /// modules only, as in RUST_LOG: shop::prices=trace,sqlx=warn. This never changes traces.
+    #[arg(short, long, value_name = "LEVELS", required_unless_present = "traces")]
+    logs: Option<String>,
+    /// The same for traces. This never changes logs.
+    #[arg(short, long, value_name = "LEVELS")]
+    traces: Option<String>,
     /// Only where this holds, in CEL, such as 'customer.id == "42" && !has(cache.hit)'.
     #[arg(short, long, value_name = "CEL")]
     when: Option<String>,
@@ -169,19 +164,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let active =
                     other.status.as_ref().map(|status| status.phase) == Some(Phase::Active);
                 if active && other.spec.service == service && other.name_any() != name {
-                    let (level, other) = (&other.spec.level, other.name_any());
-                    println!("{other} still sets {service} to {level}.");
+                    let spec = &other.spec;
+                    let levels = [("logs", &spec.logs), ("traces", &spec.traces)];
+                    let levels = levels.into_iter().filter_map(|(of, levels)| {
+                        levels.as_ref().map(|levels| format!("{of} to {levels}"))
+                    });
+                    let levels: Vec<_> = levels.collect();
+                    let (other, levels) = (other.name_any(), levels.join(" and "));
+                    println!("{other} still sets {service}'s {levels}.");
                 }
             }
             Ok(())
-        }
-        Command::Approve { name } => {
-            println!("{place}");
-            decide(&client, &overrides, &name, true, "").await
-        }
-        Command::Deny { name, reason } => {
-            println!("{place}");
-            decide(&client, &overrides, &name, false, &reason).await
         }
         Command::Ui(options) => ui::serve(client, place, &options).await,
     }
@@ -315,7 +308,8 @@ async fn set(
         requested_by: user(client).await?,
         reason: asked.reason,
         service: asked.service,
-        level: asked.level,
+        logs: asked.logs,
+        traces: asked.traces,
         when: asked.when,
         duration: asked.duration,
         unknown: BTreeMap::new(),
@@ -342,12 +336,19 @@ async fn set(
             println!("It ends in {}.", ends_in(&status));
             return Ok(());
         }
-        if start.elapsed() > asked.wait {
+        let refused = status.refused.unwrap_or(0);
+        let answered = status.confirmed.unwrap_or(0) + refused;
+        let is_late = start.elapsed() > asked.wait;
+        if status.phase == Phase::Active && refused > 0 && (answered >= instances || is_late) {
+            let problem = status.problem.unwrap_or_default();
+            let rest = match status.confirmed {
+                Some(1..) => " It stays in force on the others.",
+                _ => "",
+            };
+            bail!("{refused} of {instances} instances refused it: {problem}.{rest}");
+        }
+        if is_late {
             return Err(match status.phase {
-                Phase::PendingApproval => anyhow!(
-                    "Not approved yet. Someone else can: {}",
-                    place.command(&format!("approve {name}"))
-                ),
                 Phase::Active => anyhow!("Not every instance confirmed it yet. It stays in force."),
                 _ => anyhow!("It is not in force yet, and goes on waiting."),
             });
@@ -358,11 +359,10 @@ async fn set(
 
 fn phase(status: &TelemetryOverrideStatus) -> &'static str {
     match status.phase {
-        Phase::Pending => "Waiting",
-        Phase::PendingApproval => "Waiting for approval",
         Phase::Active => "Active",
         Phase::Ended => "Ended",
         Phase::Denied => "Denied",
+        _ => "Waiting",
     }
 }
 
@@ -381,10 +381,25 @@ async fn list(
 ) -> anyhow::Result<()> {
     let mut rows = vec![
         [
-            "NAME", "SERVICE", "LEVEL", "WHEN", "BY", "ENDS IN", "ADDED", "STATUS", "REASON",
+            "NAME",
+            "SERVICE",
+            "LOGS",
+            "TRACES",
+            "WHEN",
+            "BY",
+            "ENDS IN",
+            "LOGS +/-",
+            "SPANS +/-",
+            "STATUS",
+            "REASON",
         ]
         .map(str::to_owned),
     ];
+    let count = |added: Option<u64>, removed: Option<u64>| match (added, removed) {
+        (None, None) => "-".into(),
+        (added, removed) => format!("{}/{}", added.unwrap_or(0), removed.unwrap_or(0)),
+    };
+    let text = |text: &Option<String>| text.clone().unwrap_or_else(|| "-".into());
     for change in overrides.list(&ListParams::default()).await? {
         let status = change.status.clone().unwrap_or_default();
         if is_over(&status) && !ended {
@@ -397,14 +412,16 @@ async fn list(
                 None => name,
             },
             change.spec.service.clone(),
-            change.spec.level.clone(),
-            change.spec.when.clone().unwrap_or_else(|| "-".into()),
+            text(&change.spec.logs),
+            text(&change.spec.traces),
+            text(&change.spec.when),
             change.spec.requested_by.clone(),
             match status.phase {
                 Phase::Active => ends_in(&status),
                 _ => "-".into(),
             },
-            status.added.map_or("-".into(), |added| added.to_string()),
+            count(status.logs_added, status.logs_removed),
+            count(status.spans_added, status.spans_removed),
             format!("{}: {}", phase(&status), status.message),
             change.spec.reason.replace(|c: char| c.is_control(), " "),
         ]);
@@ -414,7 +431,7 @@ async fn list(
         return Ok(());
     }
     let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
-    let widths: Vec<_> = (0..9).map(|column| width(column).unwrap_or(0)).collect();
+    let widths: Vec<_> = (0..11).map(|column| width(column).unwrap_or(0)).collect();
     for row in &rows {
         let cells = row.iter().zip(&widths);
         let line: Vec<_> = cells
@@ -422,25 +439,6 @@ async fn list(
             .collect();
         println!("{}", line.join("  ").trim_end());
     }
-    Ok(())
-}
-
-async fn decide(
-    client: &Client,
-    overrides: &Api<TelemetryOverride>,
-    name: &str,
-    approved: bool,
-    reason: &str,
-) -> anyhow::Result<()> {
-    let by = user(client).await?;
-    let decision = serde_json::json!({"approved": approved, "by": by, "reason": reason});
-    let patch = Patch::Merge(serde_json::json!({"status": {"decision": decision}}));
-    let params = PatchParams::default();
-    overrides.patch_status(name, &params, &patch).await?;
-    println!(
-        "{name} is {}.",
-        if approved { "approved" } else { "denied" }
-    );
     Ok(())
 }
 

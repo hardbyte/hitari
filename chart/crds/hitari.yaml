@@ -28,11 +28,6 @@
             "jsonPath": ".spec.duration.max",
             "name": "Max duration",
             "type": "string"
-          },
-          {
-            "jsonPath": ".spec.approval.mode",
-            "name": "Approval",
-            "type": "string"
           }
         ],
         "name": "v1alpha1",
@@ -43,29 +38,6 @@
               "spec": {
                 "description": "What overrides in this namespace may do. Deleting it, or making it stricter, also ends the overrides that it allowed.",
                 "properties": {
-                  "approval": {
-                    "default": {
-                      "mode": "Automatic",
-                      "within": "15m"
-                    },
-                    "description": "Whether someone else must approve an override.",
-                    "properties": {
-                      "mode": {
-                        "default": "Automatic",
-                        "enum": [
-                          "Automatic",
-                          "Required"
-                        ],
-                        "type": "string"
-                      },
-                      "within": {
-                        "default": "15m",
-                        "description": "A request that still waits after this time is denied.",
-                        "type": "string"
-                      }
-                    },
-                    "type": "object"
-                  },
                   "duration": {
                     "default": {
                       "default": "30m",
@@ -105,20 +77,7 @@
                   },
                   "maxLevel": {
                     "default": "trace",
-                    "description": "The most detailed level.",
-                    "enum": [
-                      "trace",
-                      "debug",
-                      "info",
-                      "warn",
-                      "error",
-                      "off"
-                    ],
-                    "type": "string"
-                  },
-                  "minLevel": {
-                    "default": "off",
-                    "description": "The least detailed level. With `error`, nobody can hide errors.",
+                    "description": "The most detailed level, for logs and for traces.",
                     "enum": [
                       "trace",
                       "debug",
@@ -156,8 +115,12 @@
                         "name": {
                           "type": "string"
                         },
-                        "usual": {
-                          "description": "Its levels without overrides, as one of its instances says.",
+                        "usualLogs": {
+                          "description": "The levels of its logs without overrides, as one of its instances says. It is missing when\nit has no logs that Hītari can change.",
+                          "type": "string"
+                        },
+                        "usualTraces": {
+                          "description": "The same for its traces.",
                           "type": "string"
                         }
                       },
@@ -216,8 +179,13 @@
             "type": "string"
           },
           {
-            "jsonPath": ".spec.level",
-            "name": "Level",
+            "jsonPath": ".spec.logs",
+            "name": "Logs",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".spec.traces",
+            "name": "Traces",
             "type": "string"
           },
           {
@@ -252,7 +220,7 @@
             "description": "Auto-generated derived type for TelemetryOverrideSpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "Other levels for the logs and spans of one service in this namespace, for a while. It can't be edited. Deleting it ends it early.",
+                "description": "Other levels for the logs, the traces or both of one service in this namespace, for a while. It can't be edited. Deleting it ends it early.",
                 "properties": {
                   "duration": {
                     "description": "Such as `90m`. The policy has a default.",
@@ -260,10 +228,11 @@
                     "nullable": true,
                     "type": "string"
                   },
-                  "level": {
-                    "description": "The levels to go to, more or less detailed than usual, in the syntax of `RUST_LOG`. `debug`\nis for all modules, and `shop::prices=trace,sqlx=off` for those that it names. Each name is\nthe start of a target, and the longest that fits decides. The others keep their usual level.\nSo do the libraries that carry the telemetry itself, such as `h2`, unless they are named,\nbecause they log more with each export. Lowering a level holds back log records, but never\nthe usual spans.",
+                  "logs": {
+                    "description": "The levels for logs to go to, more or less detailed than usual, in the syntax of `RUST_LOG`.\n`debug` is for all modules, and `shop::prices=trace,sqlx=off` for those that it names. Each\nname is the start of a target, and the longest that fits decides. The others keep their usual\nlevel. So do the libraries that carry the telemetry itself, such as `h2`, unless they are\nnamed, because they log more with each export. This never changes traces. Without it, logs\nstay as they usually are.",
                     "maxLength": 2000,
                     "minLength": 1,
+                    "nullable": true,
                     "type": "string"
                   },
                   "policyRef": {
@@ -298,8 +267,15 @@
                     "minLength": 1,
                     "type": "string"
                   },
+                  "traces": {
+                    "description": "The same for traces: which spans are made, and which events are put on them. This never\nchanges logs. When a usual span is held back, those in it belong to the span around it. If\nnone is around it, the trace falls apart there, also for the services that it calls.",
+                    "maxLength": 2000,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
+                  },
                   "when": {
-                    "description": "Only for records for which this expression in CEL holds, such as\n`customer.id == \"42\" && !has(cache.hit)`. A name is an attribute: a field of the record, or\nof a span around it that started after the override. `attributes[\"x-tenant\"]` is for names\nthat CEL can't write, and `target` is the module. It can use `&&`, `||`, `!`, `==`, `!=`,\n`<`, `<=`, `>`, `>=`, `in`, `has`, `startsWith`, `endsWith` and `contains`. As in CEL, a\ncomparison with an attribute that isn't there is neither true nor false.",
+                    "description": "Only for the records and spans for which this expression in CEL holds, such as\n`customer.id == \"42\" && !has(cache.hit)`. A name is an attribute: a field of the record, or\nof a span around it that started after the override. A span is only judged by those around it. `attributes[\"x-tenant\"]` is for names\nthat CEL can't write, and `target` is the module. It can use `&&`, `||`, `!`, `==`, `!=`,\n`<`, `<=`, `>`, `>=`, `in`, `has`, `startsWith`, `endsWith` and `contains`. As in CEL, a\ncomparison with an attribute that isn't there is neither true nor false.",
                     "maxLength": 2000,
                     "minLength": 1,
                     "nullable": true,
@@ -307,7 +283,6 @@
                   }
                 },
                 "required": [
-                  "level",
                   "requestedBy",
                   "service"
                 ],
@@ -316,44 +291,21 @@
                   {
                     "message": "an override can't be edited, make another one",
                     "rule": "self == oldSelf"
+                  },
+                  {
+                    "message": "say which levels logs or traces go to",
+                    "rule": "has(self.logs) || has(self.traces)"
                   }
                 ]
               },
               "status": {
                 "nullable": true,
                 "properties": {
-                  "added": {
-                    "description": "The log records that it added, over all instances. One that goes to several outputs,\nsuch as the console and OpenTelemetry, counts once.",
-                    "minimum": 0.0,
-                    "nullable": true,
-                    "type": "integer"
-                  },
                   "confirmed": {
                     "description": "Those that confirmed it.",
                     "minimum": 0.0,
                     "nullable": true,
                     "type": "integer"
-                  },
-                  "decision": {
-                    "description": "The only part that an approver writes.",
-                    "nullable": true,
-                    "properties": {
-                      "approved": {
-                        "type": "boolean"
-                      },
-                      "by": {
-                        "type": "string"
-                      },
-                      "reason": {
-                        "default": "",
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "approved",
-                      "by"
-                    ],
-                    "type": "object"
                   },
                   "endedAt": {
                     "description": "Time is a wrapper around time.Time which supports correct marshaling to YAML and JSON.  Wrappers are provided for many of the factory methods that the time package offers.",
@@ -373,6 +325,18 @@
                     "nullable": true,
                     "type": "integer"
                   },
+                  "logsAdded": {
+                    "description": "The log records that it added, over all instances. One that goes to several outputs,\nsuch as the console and OpenTelemetry, counts once.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "logsRemoved": {
+                    "description": "The usual log records that it held back.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
                   "message": {
                     "default": "",
                     "type": "string"
@@ -380,7 +344,6 @@
                   "phase": {
                     "default": "Pending",
                     "enum": [
-                      "PendingApproval",
                       "Active",
                       "Ended",
                       "Denied",
@@ -399,26 +362,26 @@
                     "nullable": true,
                     "type": "integer"
                   },
-                  "removed": {
-                    "description": "The usual log records that it held back.",
-                    "minimum": 0.0,
-                    "nullable": true,
-                    "type": "integer"
-                  },
                   "skipped": {
-                    "description": "The log records and spans that it did not add, because they were over the limit of their\ninstance.",
+                    "description": "The log records, spans and events on spans that it did not add, because they were over the\nlimit of their instance.",
                     "minimum": 0.0,
                     "nullable": true,
                     "type": "integer"
                   },
-                  "spans": {
-                    "description": "The same for spans.",
+                  "spansAdded": {
+                    "description": "The spans that it added.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "spansRemoved": {
+                    "description": "The usual spans that it held back.",
                     "minimum": 0.0,
                     "nullable": true,
                     "type": "integer"
                   },
                   "waitsUntil": {
-                    "description": "While it is pending: it is denied at this time.",
+                    "description": "While it is pending. It is denied at this time.",
                     "format": "date-time",
                     "nullable": true,
                     "type": "string"

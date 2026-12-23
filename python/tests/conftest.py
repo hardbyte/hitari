@@ -21,8 +21,12 @@ class Control:
             def do_POST(self):
                 assert self.path == "/v1/overrides"
                 body = self.rfile.read(int(self.headers["content-length"]))
+                overrides = control.overrides
                 control.questions.append(json.loads(body))
-                answer = json.dumps({"overrides": control.overrides}).encode()
+                told = [dict(o, uid=o["name"], endsIn=o["endsAt"] - time.time()) for o in overrides]
+                for one in told:
+                    del one["endsAt"]
+                answer = json.dumps({"overrides": told}).encode()
                 self.send_response(200)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(answer)))
@@ -39,13 +43,18 @@ class Control:
     def report(self, name="x"):
         """What the service last said about an override."""
         reports = self.questions[-1]["overrides"] if self.questions else []
-        return next((report for report in reports if report["name"] == name), {})
+        return next((report for report in reports if report["uid"] == name), {})
 
-    def raise_to(self, level="debug", seconds=60, name="x", **more):
-        end = int(time.time() + seconds)
-        parts = [part.rpartition("=") for part in level.split(",")]
-        levels = [{"target": target, "level": level} for target, _, level in parts]
-        self.overrides = [{"name": name, "levels": levels, "expiresAt": end, **more}]
+    def ask(self, logs=None, traces=None, seconds=60, name="x", **more):
+        ends = time.time() + seconds
+        asked = {"logs": _levels(logs), "traces": _levels(traces)}
+        self.overrides = [{"name": name, **asked, "endsAt": ends, **more}]
+
+
+def _levels(text):
+    """Levels as the control service tells them."""
+    parts = [part.rpartition("=") for part in text.split(",")] if text else []
+    return [{"target": target, "level": level} for target, _, level in parts] or None
 
 
 @pytest.fixture

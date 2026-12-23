@@ -7,7 +7,7 @@ use kube::{CustomResource, KubeSchema};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The level of a service's logs and spans, from the most detailed.
+/// A level of logs or traces, from the most detailed.
 #[derive(Clone, Copy, Debug, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -33,7 +33,7 @@ impl From<Level> for hitari_core::Level {
     }
 }
 
-/// Other levels for the logs and spans of one service in this namespace, for a while. It can't be edited. Deleting it ends it early.
+/// Other levels for the logs, the traces or both of one service in this namespace, for a while. It can't be edited. Deleting it ends it early.
 #[derive(Clone, Debug, CustomResource, KubeSchema, Serialize, Deserialize)]
 #[kube(
     group = "hitari.dev",
@@ -43,7 +43,8 @@ impl From<Level> for hitari_core::Level {
     status = "TelemetryOverrideStatus",
     category = "hitari",
     printcolumn = r#"{"name":"Service","type":"string","jsonPath":".spec.service"}"#,
-    printcolumn = r#"{"name":"Level","type":"string","jsonPath":".spec.level"}"#,
+    printcolumn = r#"{"name":"Logs","type":"string","jsonPath":".spec.logs"}"#,
+    printcolumn = r#"{"name":"Traces","type":"string","jsonPath":".spec.traces"}"#,
     printcolumn = r#"{"name":"When","type":"string","jsonPath":".spec.when"}"#,
     printcolumn = r#"{"name":"Phase","type":"string","jsonPath":".status.phase"}"#,
     printcolumn = r#"{"name":"By","type":"string","jsonPath":".spec.requestedBy"}"#,
@@ -52,6 +53,7 @@ impl From<Level> for hitari_core::Level {
 )]
 #[serde(rename_all = "camelCase")]
 #[x_kube(validation = ("self == oldSelf", "an override can't be edited, make another one"))]
+#[x_kube(validation = ("has(self.logs) || has(self.traces)", "say which levels logs or traces go to"))]
 pub struct TelemetryOverrideSpec {
     /// The TelemetryOverridePolicy that permits it.
     #[serde(default)]
@@ -66,17 +68,24 @@ pub struct TelemetryOverrideSpec {
     /// What the service calls itself, which is best its `service.name`.
     #[schemars(length(min = 1, max = 253))]
     pub service: String,
-    /// The levels to go to, more or less detailed than usual, in the syntax of `RUST_LOG`. `debug`
-    /// is for all modules, and `shop::prices=trace,sqlx=off` for those that it names. Each name is
-    /// the start of a target, and the longest that fits decides. The others keep their usual level.
-    /// So do the libraries that carry the telemetry itself, such as `h2`, unless they are named,
-    /// because they log more with each export. Lowering a level holds back log records, but never
-    /// the usual spans.
+    /// The levels for logs to go to, more or less detailed than usual, in the syntax of `RUST_LOG`.
+    /// `debug` is for all modules, and `shop::prices=trace,sqlx=off` for those that it names. Each
+    /// name is the start of a target, and the longest that fits decides. The others keep their usual
+    /// level. So do the libraries that carry the telemetry itself, such as `h2`, unless they are
+    /// named, because they log more with each export. This never changes traces. Without it, logs
+    /// stay as they usually are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 2000))]
-    pub level: String,
-    /// Only for records for which this expression in CEL holds, such as
+    pub logs: Option<String>,
+    /// The same for traces: which spans are made, and which events are put on them. This never
+    /// changes logs. When a usual span is held back, those in it belong to the span around it. If
+    /// none is around it, the trace falls apart there, also for the services that it calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 2000))]
+    pub traces: Option<String>,
+    /// Only for the records and spans for which this expression in CEL holds, such as
     /// `customer.id == "42" && !has(cache.hit)`. A name is an attribute: a field of the record, or
-    /// of a span around it that started after the override. `attributes["x-tenant"]` is for names
+    /// of a span around it that started after the override. A span is only judged by those around it. `attributes["x-tenant"]` is for names
     /// that CEL can't write, and `target` is the module. It can use `&&`, `||`, `!`, `==`, `!=`,
     /// `<`, `<=`, `>`, `>=`, `in`, `has`, `startsWith`, `endsWith` and `contains`. As in CEL, a
     /// comparison with an attribute that isn't there is neither true nor false.
@@ -111,7 +120,6 @@ pub enum Phase {
     /// It was not looked at yet, or waits until others of the same person end.
     #[default]
     Pending,
-    PendingApproval,
     Active,
     Ended,
     Denied,
@@ -124,12 +132,9 @@ pub struct TelemetryOverrideStatus {
     pub phase: Phase,
     #[serde(default)]
     pub message: String,
-    /// While it is pending: it is denied at this time.
+    /// While it is pending. It is denied at this time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits_until: Option<Time>,
-    /// The only part that an approver writes.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub decision: Option<Decision>,
     /// Set when it becomes active, and never moved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Time>,
@@ -150,25 +155,20 @@ pub struct TelemetryOverrideStatus {
     /// The log records that it added, over all instances. One that goes to several outputs,
     /// such as the console and OpenTelemetry, counts once.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub added: Option<u64>,
-    /// The same for spans.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub spans: Option<u64>,
+    pub logs_added: Option<u64>,
     /// The usual log records that it held back.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub removed: Option<u64>,
-    /// The log records and spans that it did not add, because they were over the limit of their
-    /// instance.
+    pub logs_removed: Option<u64>,
+    /// The spans that it added.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spans_added: Option<u64>,
+    /// The usual spans that it held back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spans_removed: Option<u64>,
+    /// The log records, spans and events on spans that it did not add, because they were over the
+    /// limit of their instance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, JsonSchema, Serialize, Deserialize)]
-pub struct Decision {
-    pub approved: bool,
-    pub by: String,
-    #[serde(default)]
-    pub reason: String,
 }
 
 /// What overrides in this namespace may do. Deleting it, or making it stricter, also ends the overrides that it allowed.
@@ -181,20 +181,16 @@ pub struct Decision {
     status = "TelemetryOverridePolicyStatus",
     category = "hitari",
     printcolumn = r#"{"name":"Max level","type":"string","jsonPath":".spec.maxLevel"}"#,
-    printcolumn = r#"{"name":"Max duration","type":"string","jsonPath":".spec.duration.max"}"#,
-    printcolumn = r#"{"name":"Approval","type":"string","jsonPath":".spec.approval.mode"}"#
+    printcolumn = r#"{"name":"Max duration","type":"string","jsonPath":".spec.duration.max"}"#
 )]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryOverridePolicySpec {
     /// The services that an override may change. All in this namespace when empty.
     #[serde(default)]
     pub services: Vec<String>,
-    /// The most detailed level.
+    /// The most detailed level, for logs and for traces.
     #[serde(default = "trace")]
     pub max_level: Level,
-    /// The least detailed level. With `error`, nobody can hide errors.
-    #[serde(default = "off")]
-    pub min_level: Level,
     /// Modules that an override leaves alone, such as one that logs credentials. Each is the start
     /// of a target.
     #[serde(default)]
@@ -207,9 +203,6 @@ pub struct TelemetryOverridePolicySpec {
     #[serde(default = "five")]
     #[schemars(range(min = 1))]
     pub max_active_each: u32,
-    /// Whether someone else must approve an override.
-    #[serde(default)]
-    pub approval: Approval,
     /// What only a later version knows. It may forbid something, so it allows nothing.
     #[serde(flatten, skip_serializing)]
     #[schemars(skip)]
@@ -224,21 +217,22 @@ pub struct TelemetryOverridePolicyStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Service {
     pub name: String,
     /// Those that are running.
     pub instances: u32,
-    /// Its levels without overrides, as one of its instances says.
+    /// The levels of its logs without overrides, as one of its instances says. It is missing when
+    /// it has no logs that Hītari can change.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub usual: String,
+    pub usual_logs: String,
+    /// The same for its traces.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub usual_traces: String,
 }
 
 fn trace() -> Level {
     Level::Trace
-}
-
-fn off() -> Level {
-    Level::Off
 }
 
 fn five() -> u32 {
@@ -261,30 +255,4 @@ impl Default for DurationRange {
             max: "8h".into(),
         }
     }
-}
-
-#[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Approval {
-    pub mode: ApprovalMode,
-    /// A request that still waits after this time is denied.
-    pub within: String,
-}
-
-impl Default for Approval {
-    fn default() -> Self {
-        Self {
-            mode: ApprovalMode::default(),
-            within: "15m".into(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, JsonSchema, Serialize, Deserialize)]
-pub enum ApprovalMode {
-    /// Nobody has to.
-    #[default]
-    Automatic,
-    /// Someone else must approve it.
-    Required,
 }

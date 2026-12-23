@@ -12,6 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hitari_control::crd::{TelemetryOverride, TelemetryOverridePolicy, TelemetryOverrideSpec};
+use hitari_control::expression::condition;
+use hitari_core::Levels;
 use kube::api::{DeleteParams, ListParams};
 use kube::{Api, Client, ResourceExt};
 use serde::Deserialize;
@@ -103,10 +105,11 @@ pub async fn serve(client: Client, place: crate::Place, options: &Options) -> an
 fn app(ui: Arc<Ui>) -> Router {
     let api = Router::new()
         .route("/me", get(me))
+        // No namespace is called `-`.
+        .route("/-/check", post(check))
         .route("/{namespace}", get(state))
         .route("/{namespace}/overrides", post(set))
         .route("/{namespace}/overrides/{name}", delete(end))
-        .route("/{namespace}/overrides/{name}/decision", post(decide))
         .layer(middleware::from_fn_with_state(ui.clone(), only_with_token))
         .with_state(ui);
     Router::new()
@@ -178,7 +181,7 @@ async fn state(State(ui): State<Arc<Ui>>, Path(namespace): Path<String>) -> Answ
     let (policies, overrides) = tokio::join!(policies.list(&all), overrides.list(&all));
     let overrides = overrides?;
     let policies = match policies {
-        // Someone who only approves need not see them.
+        // Someone may be allowed to see the overrides only.
         Err(kube::Error::Api(status)) if status.code == 403 => None,
         policies => Some(policies?),
     };
@@ -213,26 +216,27 @@ async fn set(
     Ok(Json(json!({"name": made.name_any()})))
 }
 
+#[derive(Deserialize)]
+struct Rule {
+    logs: Option<String>,
+    traces: Option<String>,
+    when: Option<String>,
+}
+
+/// Says what is wrong with a rule before it is sent.
+async fn check(Json(rule): Json<Rule>) -> Json<Value> {
+    let levels = |name: &str, text: &Option<String>| {
+        let levels = text.as_deref().map(str::parse::<Levels>).transpose();
+        levels.map_err(|error| format!("{name}: {error}")).err()
+    };
+    let level = levels("logs", &rule.logs).or_else(|| levels("traces", &rule.traces));
+    let when = rule.when.as_deref().map(condition).transpose();
+    let when = when.map_err(|error| format!("when: {error}"));
+    Json(json!({"error": level.or(when.err())}))
+}
+
 async fn end(State(ui): State<Arc<Ui>>, Path((namespace, name)): Path<(String, String)>) -> Answer {
     let overrides: Api<TelemetryOverride> = Api::namespaced(ui.client.clone(), &namespace);
     overrides.delete(&name, &DeleteParams::default()).await?;
-    Ok(Json(json!({})))
-}
-
-#[derive(Deserialize)]
-struct Decision {
-    approved: bool,
-    #[serde(default)]
-    reason: String,
-}
-
-async fn decide(
-    State(ui): State<Arc<Ui>>,
-    Path((namespace, name)): Path<(String, String)>,
-    Json(decision): Json<Decision>,
-) -> Answer {
-    let overrides: Api<TelemetryOverride> = Api::namespaced(ui.client.clone(), &namespace);
-    let Decision { approved, reason } = decision;
-    crate::decide(&ui.client, &overrides, &name, approved, &reason).await?;
     Ok(Json(json!({})))
 }

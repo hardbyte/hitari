@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use hitari_core::{Found, Output, Override, Record};
+use hitari_core::{Found, Level, Output, Override, Record, Signal};
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::Interest;
 use tracing::{Event, Metadata};
@@ -22,7 +22,7 @@ enum Part {
     Extra,
 }
 
-/// See [`Dial::filter`](crate::Dial::filter).
+/// See [`Dial::logs`](crate::Dial::logs) and [`Dial::traces`](crate::Dial::traces).
 pub struct DialFilter {
     shared: Arc<Shared>,
     usual: Targets,
@@ -31,9 +31,13 @@ pub struct DialFilter {
 }
 
 impl DialFilter {
-    pub(crate) fn new(shared: Arc<Shared>, usual: Targets) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>, signal: Signal, usual: Targets) -> Self {
+        // The first is what the service itself writes with.
+        if shared.state.usual(signal).is_none() {
+            shared.state.set_usual(signal, usual.to_string());
+        }
         Self {
-            output: shared.state.output(),
+            output: shared.state.output(signal),
             shared,
             usual,
             part: Part::All,
@@ -45,24 +49,32 @@ impl DialFilter {
     ///
     /// An exporter has a queue, and drops what doesn't fit. With a layer and an exporter for each
     /// of the two, what overrides add can't take the place of the usual log records.
+    ///
+    /// # Panics
+    ///
+    /// On a filter from [`Dial::traces`](crate::Dial::traces). Two layers that export traces don't
+    /// know each other's spans, so the added ones would be missing from the usual trace.
     #[must_use]
     pub fn without_extra(self) -> Self {
-        Self {
-            part: Part::Usual,
-            ..self
-        }
+        self.only(Part::Usual)
     }
 
     /// Only the events that overrides add, for a second layer next to one with
-    /// [`DialFilter::without_extra`]. It is for log records. All spans still come through, as
-    /// they say where an event belongs, so a layer that exports spans would export the usual ones
-    /// twice.
+    /// [`DialFilter::without_extra`]. The spans still come through, as they say where an event
+    /// belongs.
+    ///
+    /// # Panics
+    ///
+    /// On a filter from [`Dial::traces`](crate::Dial::traces), for the same reason.
     #[must_use]
     pub fn only_extra(self) -> Self {
-        Self {
-            part: Part::Extra,
-            ..self
-        }
+        self.only(Part::Extra)
+    }
+
+    fn only(self, part: Part) -> Self {
+        let is_for_logs = self.output.signal() == Signal::Logs;
+        assert!(is_for_logs, "Only a filter for logs can be split");
+        Self { part, ..self }
     }
 
     /// Whether another layer has it.
@@ -88,10 +100,14 @@ impl DialFilter {
         self.output.lets(&self.shared.state, record, find)
     }
 
-    /// A usual span always stays. Without it, the spans of other services would lose their
-    /// place in the trace.
+    /// In logs, the usual spans say where a record comes from, so they always stay.
     fn is_kept(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.is_span() && self.is_usual(metadata)
+        self.output.signal() == Signal::Logs && metadata.is_span() && self.is_usual(metadata)
+    }
+
+    /// The level that an override asks for here.
+    fn level_for(&self, change: &Override, target: &str) -> Option<Level> {
+        change.level_for(self.output.signal(), target)
     }
 }
 
@@ -108,7 +124,7 @@ impl<S> Filter<S> for DialFilter {
         let overrides = self.shared.state.overrides();
         let mut levels = overrides
             .iter()
-            .filter_map(|change| change.level_for(metadata.target()));
+            .filter_map(|change| self.level_for(change, metadata.target()));
         // Whether one of them may decide otherwise than the usual level.
         if levels.any(|most| (own <= most) != is_usual) {
             Interest::sometimes()
@@ -135,7 +151,8 @@ impl<S> Filter<S> for DialFilter {
         // `event_enabled` decides.
         let (target, own) = (metadata.target(), level(*metadata.level()));
         let is_possible = |change: &Override| {
-            change.level_for(target).is_some_and(|most| own <= most)
+            self.level_for(change, target)
+                .is_some_and(|most| own <= most)
                 && change.may_hold(target, around(change), possible(change, metadata))
         };
         self.is_usual(metadata)
@@ -171,7 +188,7 @@ impl<S> Filter<S> for DialFilter {
         let overrides = self.shared.state.overrides();
         let levels = overrides
             .iter()
-            .filter_map(|change| change.levels.as_ref()?.most());
+            .filter_map(|change| change.levels(self.output.signal())?.most());
         let usual = self.usual.iter().map(|(_, level)| level);
         usual
             .chain(self.usual.default_level())
