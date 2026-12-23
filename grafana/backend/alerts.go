@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -74,7 +73,7 @@ func (a alert) wants(spaces []*space) (*space, spec, error) {
 	wanted := spec{
 		Service:  cmp.Or(a.Labels["service_name"], a.Labels["service"]),
 		Level:    cmp.Or(a.Annotations["hitari_level"], "debug"),
-		Targets:  strings.FieldsFunc(a.Annotations["hitari_targets"], func(c rune) bool { return c == ',' || c == ' ' }),
+		When:     a.Annotations["hitari_when"],
 		Duration: a.Annotations["hitari_for"],
 		Reason:   fmt.Sprintf("The alert %s fires", name),
 	}
@@ -125,6 +124,6 @@ func (s *space) hasSince(start time.Time, wanted spec) bool {
 		// Kubernetes only keeps whole seconds.
 		return o.Mine && !o.Created.Before(start.Truncate(time.Second)) &&
 			o.Spec.Service == wanted.Service && o.Spec.Level == wanted.Level &&
-			o.Spec.Reason == wanted.Reason && slices.Equal(o.Spec.Targets, wanted.Targets)
+			o.Spec.When == wanted.When && o.Spec.Reason == wanted.Reason
 	})
 }

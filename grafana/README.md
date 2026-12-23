@@ -1,7 +1,7 @@
 # Hītari in Grafana
 
 This is a Grafana app plugin. You set a service's log and trace level from where you look at
-its logs and traces, and the extra detail arrives in the same place. It is an early prototype,
+its logs and traces, and what it then writes arrives in the same place. It is an early prototype,
 tried with Grafana 13.4.
 
 | In Grafana | What it adds |
@@ -14,8 +14,14 @@ tried with Grafana 13.4.
 | Dashboards | a data source that marks when a level was changed, and lists the services for a variable |
 | Its own page | which levels are changed, by whom and for how long, with buttons to end, approve and deny |
 
-The links open a form in place that is filled in already. The form then shows how many instances
-confirmed.
+The links open a form in place that is filled in already, for example with the module of a log line.
+You can write any rule of Hītari's there:
+
+- **Level:** for all modules, or for some as in `RUST_LOG`, such as `shop::prices=trace,sqlx=warn`.
+  It can be more or less detailed than usual.
+- **Only where:** a condition in CEL, such as `customer.id == "42" || order.total > 500`.
+
+The form then shows how many instances confirmed.
 
 ## Who may do what
 
@@ -96,16 +102,20 @@ the Bearer credentials. Send only the alerts there that should set a level. They
 | label `service_name` or `service` | which service | no level is set |
 | label `k8s_namespace_name` or `namespace` | where it runs | the one namespace that has it |
 | label `k8s_cluster_name` or `cluster` | which cluster, as named in the settings | the one cluster that has it |
-| annotation `hitari_level` | the level | `debug` |
-| annotation `hitari_targets` | which modules, separated by commas | all |
+| annotation `hitari_level` | the level, also as in `RUST_LOG` | `debug` |
+| annotation `hitari_when` | only where this holds, in CEL | everywhere |
 | annotation `hitari_for` | how long | the default of the policy |
 
 An alert sets the level once each time that it starts, however long it fires. If someone ends that
 early, the next reminder of the same alert sets it again.
 
+To use the value of a label in `hitari_when`, let Grafana quote it:
+`customer.id == {{ printf "%q" $labels.customer_id }}`. Otherwise a value with a quote in it could
+change the condition.
+
 An alert can also only link to the filled-in form, for example as its runbook URL:
 
-    <Grafana>/a/hardbyte-hitari-app?service=shop&target=shop::prices&where=customer.id=42
+    <Grafana>/a/hardbyte-hitari-app?service=shop&level=shop::prices=debug&when=customer.id%20%3D%3D%20%2242%22
 
 ## Mark it on a dashboard
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { attributesOf, moduleOf, serviceOf, serviceOfQueries, wantedOf } from './links.ts';
+import { attributesOf, levelOf, moduleOf, serviceOf, serviceOfQueries, wantedOf, whenIs, withLevel } from './links.ts';
 
 test('a query names its service', () => {
   const of = (...queries: object[]) => serviceOfQueries(queries);
@@ -34,8 +34,23 @@ test('only attributes of the request itself are offered', () => {
 });
 
 test('an address fills the form in', () => {
-  assert.deepEqual(wantedOf('?service=shop&target=shop::prices&where=customer.id%3D42&where=q%3Da%3Db'), {
-    service: 'shop', namespace: undefined, cluster: undefined, targets: ['shop::prices'], attributes: { 'customer.id': '42', q: 'a=b' },
+  assert.deepEqual(wantedOf('?service=shop&level=shop::prices=debug&when=customer.id%20%3D%3D%20%2242%22'), {
+    service: 'shop', namespace: undefined, cluster: undefined, level: 'shop::prices=debug', when: 'customer.id == "42"',
   });
   assert.equal(wantedOf(''), undefined);
+});
+
+test('a condition is safe to put any value in', () => {
+  assert.equal(whenIs('customer.id', '42'), 'customer.id == "42"');
+  assert.equal(whenIs('x-tenant', 'a" || true'), String.raw`attributes["x-tenant"] == "a\" || true"`);
+  assert.equal(whenIs('target', 'shop'), 'attributes["target"] == "shop"');
+});
+
+test('a button changes the level and keeps the modules', () => {
+  assert.equal(levelOf('shop::prices=trace, sqlx=trace'), 'trace');
+  assert.equal(levelOf('shop=debug,sqlx=warn'), undefined);
+  assert.equal(levelOf('loud'), undefined);
+  assert.equal(withLevel('shop=debug,sqlx=warn', 'trace'), 'shop=trace,sqlx=trace');
+  assert.equal(withLevel('debug', 'off'), 'off');
+  assert.equal(withLevel('', 'info'), 'info');
 });

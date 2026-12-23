@@ -1,15 +1,13 @@
 import { firstValueFrom } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
-
-export type Level = 'warn' | 'info' | 'debug' | 'trace';
+import type { Level } from './links';
 
 export interface Spec {
   policyRef: { name: string };
   reason?: string;
   service: string;
-  level: Level;
-  targets?: string[];
-  attributes?: Record<string, string>;
+  level: string;
+  when?: string;
   duration?: string;
 }
 
@@ -23,8 +21,10 @@ export interface Override {
     expiresAt?: string;
     endedAt?: string;
     instances?: number;
-    raised?: number;
+    confirmed?: number;
+    problem?: string;
     added?: number;
+    removed?: number;
     skipped?: number;
   };
   by: string;
@@ -36,11 +36,12 @@ export interface Policy {
   spec: {
     services?: string[];
     maxLevel: Level;
+    minLevel: Level;
     except?: string[];
     duration: { default: string; max: string };
     approval: { mode: 'Automatic' | 'Required' };
   };
-  services: Array<{ name: string; instances: number }>;
+  services: Array<{ name: string; instances: number; usual?: string }>;
 }
 
 export interface Namespace {

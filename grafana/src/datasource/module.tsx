@@ -54,16 +54,18 @@ class HitariDataSource extends DataSourceApi<Query> {
           field('time', FieldType.time, ({ start }) => start),
           field('timeEnd', FieldType.time, ({ end }) => end),
           field('title', FieldType.string, ({ spec }) => `${spec.service} at ${spec.level}`),
-          field('text', FieldType.string, ({ spec, by }) => (spec.reason ? `${spec.reason} (${by})` : `Set by ${by}`)),
-          field('tags', FieldType.string, ({ spec }) =>
-            [...(spec.targets ?? []), ...Object.entries(spec.attributes ?? {}).map((pair) => pair.join('='))].join(',')),
+          field('text', FieldType.string, ({ spec, by }) =>
+            [spec.when && `Where ${spec.when}`, spec.reason, `Set by ${by}`].filter(Boolean).join('. ')),
+          field('tags', FieldType.string, ({ spec }) => spec.level),
           field('service', FieldType.string, ({ spec }) => spec.service),
           field('namespace', FieldType.string, ({ namespace }) => namespace),
           field('cluster', FieldType.string, ({ cluster }) => cluster),
           field('level', FieldType.string, ({ spec }) => spec.level),
+          field('when', FieldType.string, ({ spec }) => spec.when ?? ''),
           field('by', FieldType.string, ({ by }) => by),
           field('phase', FieldType.string, ({ status }) => status?.phase ?? 'Pending'),
           field('extra records', FieldType.number, ({ status }) => status?.added ?? 0),
+          field('held back', FieldType.number, ({ status }) => status?.removed ?? 0),
         ],
       });
     });

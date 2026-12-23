@@ -1,10 +1,9 @@
 import React, { useState } from 'react';
-import { Alert, Button, Combobox, Field, Input, LoadingPlaceholder, RadioButtonGroup, Stack, TagsInput } from '@grafana/ui';
-import { setLevel as send, type Level, type Namespace } from './api';
-import type { Wanted } from './links';
+import { Alert, Button, Combobox, Field, Input, LoadingPlaceholder, RadioButtonGroup, Stack } from '@grafana/ui';
+import { setLevel as send, type Namespace } from './api';
+import { LEVELS, levelOf, withLevel, type Wanted } from './links';
 import { OverrideCard, useNamespaces } from './Overrides';
 
-const LEVELS: Level[] = ['warn', 'info', 'debug', 'trace'];
 const DURATIONS = ['15m', '30m', '1h', '4h', '8h'];
 
 /** The policy that an override of this service falls under. */
@@ -14,12 +13,12 @@ const policyOf = ({ policies }: Namespace, service: string) => {
 };
 
 const servicesOf = (namespaces: Namespace[]) => {
-  const found = new Map<string, { value: string; label: string; description: string; service: string; namespace: Namespace }>();
+  const found = new Map<string, { value: string; label: string; description: string; usual?: string; service: string; namespace: Namespace }>();
   for (const namespace of namespaces) {
-    for (const { name, instances } of (namespace.policies ?? []).flatMap(({ services }) => services)) {
+    for (const { name, instances, usual } of (namespace.policies ?? []).flatMap(({ services }) => services)) {
       const value = `${namespace.id}/${name}`;
       const description = `${instances} running in ${namespace.id}`;
-      found.set(value, { value, label: name, description, service: name, namespace });
+      found.set(value, { value, label: name, description, usual, service: name, namespace });
     }
   }
   return [...found.values()].sort((a, b) => a.value.localeCompare(b.value));
@@ -28,7 +27,7 @@ const servicesOf = (namespaces: Namespace[]) => {
 export const LevelForm = ({ namespaces, wanted, onSet }: {
   namespaces: Namespace[];
   wanted?: Wanted;
-  onSet: (namespace: string, name: string) => void;
+  onSet: (namespace: string, name: string, wanted: Wanted) => void;
 }) => {
   const services = servicesOf(namespaces);
   const fits = services.filter(
@@ -40,11 +39,8 @@ export const LevelForm = ({ namespaces, wanted, onSet }: {
   const fitting = inCluster.length ? inCluster : fits;
   // With the same service in several namespaces, the person has to choose.
   const [value, setValue] = useState(fitting.length === 1 ? fitting[0].value : undefined);
-  const [level, choose] = useState<Level>('debug');
-  const [targets, setTargets] = useState(wanted?.targets ?? []);
-  const [where, setWhere] = useState(
-    Object.entries(wanted?.attributes ?? {}).map(([name, value]) => `${name}=${value}`)
-  );
+  const [level, setLevel] = useState(wanted?.level ?? 'debug');
+  const [when, setWhen] = useState(wanted?.when ?? '');
   const [duration, setDuration] = useState<string>();
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string>();
@@ -52,11 +48,10 @@ export const LevelForm = ({ namespaces, wanted, onSet }: {
 
   const chosen = services.find((service) => service.value === value);
   const policy = chosen && policyOf(chosen.namespace, chosen.service);
-  const most = LEVELS.indexOf(policy?.spec.maxLevel ?? 'trace');
+  const { minLevel = 'off', maxLevel = 'trace' } = policy?.spec ?? {};
+  const forbidden = LEVELS.filter((_, i) => i < LEVELS.indexOf(minLevel) || i > LEVELS.indexOf(maxLevel));
   const needsApproval = policy?.spec.approval.mode === 'Required';
-  const allowed = LEVELS[Math.min(LEVELS.indexOf(level), most)];
   const usual = policy?.spec.duration.default ?? '30m';
-  const badWhere = where.find((pair) => !/^[^=]+=.+$/.test(pair));
 
   if (!services.length) {
     return <Alert severity="info" title="There is no service whose level you may set" />;
@@ -72,15 +67,14 @@ export const LevelForm = ({ namespaces, wanted, onSet }: {
       const { name } = await send(chosen.namespace.id, {
         policyRef: { name: policy.name },
         service: chosen.service,
-        level: allowed,
-        targets,
-        attributes: Object.fromEntries(
-          where.map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)])
-        ),
+        level: level.trim(),
+        when: when.trim() || undefined,
         duration: duration ?? usual,
         reason: reason.trim() || undefined,
       });
-      onSet(chosen.namespace.id, name);
+      onSet(chosen.namespace.id, name, {
+        service: chosen.service, namespace: chosen.namespace.name, cluster: chosen.namespace.cluster, level, when,
+      });
     } catch (error) {
       setError((error as Error).message);
     }
@@ -98,16 +92,18 @@ export const LevelForm = ({ namespaces, wanted, onSet }: {
           <Combobox id="hitari-service" options={services} value={value ?? null} placeholder="Choose a service"
             onChange={(option) => setValue(option.value)} />
         </Field>
-        <Field label="Level" noMargin>
-          <RadioButtonGroup value={allowed} onChange={choose}
-            options={LEVELS.map((level) => ({ label: level, value: level }))} disabledOptions={LEVELS.slice(most + 1)} />
+        <Field label="Level" noMargin
+          description={`For all modules, or for some, such as shop::prices=trace,sqlx=warn.${chosen?.usual ? ` Usually ${chosen.usual}.` : ''}`}>
+          <Stack direction="column" gap={1}>
+            <RadioButtonGroup value={levelOf(level)} onChange={(to) => setLevel(withLevel(level, to))}
+              options={LEVELS.map((level) => ({ label: level, value: level }))} disabledOptions={forbidden} />
+            <Input id="hitari-level" aria-label="Level as in RUST_LOG" value={level} maxLength={2000}
+              onChange={(event) => setLevel(event.currentTarget.value)} />
+          </Stack>
         </Field>
-        <Field label="Modules" description="Such as shop::prices. All of them when empty." noMargin>
-          <TagsInput id="hitari-targets" tags={targets} onChange={setTargets} placeholder="Type a module and press Enter" addOnBlur />
-        </Field>
-        <Field label="Only where" description="Such as customer.id=42. Requests without it stay as they are." noMargin
-          invalid={!!badWhere} error={`${badWhere} is not a name=value`}>
-          <TagsInput id="hitari-where" tags={where} onChange={setWhere} placeholder="Type name=value and press Enter" addOnBlur />
+        <Field label="Only where (optional)" description="In CEL. Combine conditions with &&, || and !." noMargin>
+          <Input id="hitari-when" value={when} maxLength={2000} placeholder='customer.id == "42" || order.total > 500'
+            onChange={(event) => setWhen(event.currentTarget.value)} />
         </Field>
         <Field label="For" noMargin>
           <RadioButtonGroup value={duration ?? usual} onChange={setDuration}
@@ -119,7 +115,7 @@ export const LevelForm = ({ namespaces, wanted, onSet }: {
         </Field>
         {error && <Alert title={error} severity="error" />}
         <div>
-          <Button type="submit" disabled={sending || !policy || !!badWhere}>
+          <Button type="submit" disabled={sending || !policy || !level.trim()}>
             {needsApproval ? 'Ask to set level' : 'Set level'}
           </Button>
         </div>
@@ -132,6 +128,8 @@ export const LevelForm = ({ namespaces, wanted, onSet }: {
 export const LevelModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?: () => void }) => {
   const { namespaces, error, problems, load } = useNamespaces();
   const [made, setMade] = useState<{ namespace: string; name: string }>();
+  // Kept, so that a refused one can be corrected.
+  const [last, setLast] = useState(wanted);
   if (error) {
     return <Alert title={error} severity="error" />;
   }
@@ -142,7 +140,8 @@ export const LevelModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?:
     return (
       <Stack direction="column" gap={2}>
         {problems.map((problem) => <Alert key={problem} title={problem} severity="warning" />)}
-        <LevelForm namespaces={namespaces} wanted={wanted} onSet={(namespace, name) => {
+        <LevelForm namespaces={namespaces} wanted={last} onSet={(namespace, name, sent) => {
+          setLast(sent);
           setMade({ namespace, name });
           load();
         }} />
@@ -157,7 +156,10 @@ export const LevelModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?:
       {change
         ? <OverrideCard namespace={made.namespace} change={change} reload={load} />
         : <p>{made.name} is not there now.</p>}
-      <div><Button variant="secondary" onClick={onDismiss}>Close</Button></div>
+      <Stack>
+        {change?.status?.phase === 'Denied' && <Button onClick={() => setMade(undefined)}>Correct it</Button>}
+        <Button variant="secondary" onClick={onDismiss}>Close</Button>
+      </Stack>
     </Stack>
   );
 };

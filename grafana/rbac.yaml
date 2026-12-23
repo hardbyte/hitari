@@ -46,7 +46,7 @@ rules:
     verbs: [impersonate]
   # To find the namespaces that use Hītari.
   - apiGroups: [hitari.dev]
-    resources: [telemetrypolicies]
+    resources: [telemetryoverridepolicies]
     verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

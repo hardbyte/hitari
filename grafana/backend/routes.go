@@ -33,6 +33,8 @@ type policy struct {
 type runningService struct {
 	Name      string `json:"name"`
 	Instances int    `json:"instances"`
+	// Its levels without overrides.
+	Usual string `json:"usual,omitempty"`
 }
 
 type override struct {
@@ -47,13 +49,12 @@ type spec struct {
 	PolicyRef struct {
 		Name string `json:"name"`
 	} `json:"policyRef"`
-	RequestedBy string            `json:"requestedBy"`
-	Reason      string            `json:"reason,omitempty"`
-	Service     string            `json:"service"`
-	Level       string            `json:"level"`
-	Targets     []string          `json:"targets,omitempty"`
-	Attributes  map[string]string `json:"attributes,omitempty"`
-	Duration    string            `json:"duration,omitempty"`
+	RequestedBy string `json:"requestedBy"`
+	Reason      string `json:"reason,omitempty"`
+	Service     string `json:"service"`
+	Level       string `json:"level"`
+	When        string `json:"when,omitempty"`
+	Duration    string `json:"duration,omitempty"`
 }
 
 type list[T any] struct {
@@ -189,7 +190,7 @@ func (f fleet) state(as person, r *http.Request) (any, error) {
 func (c *cluster) spaces(ctx context.Context, as person) ([]*space, error) {
 	var all list[policy]
 	// People may not list the policies of the whole cluster, so Grafana finds the namespaces.
-	if err := c.call(ctx, nil, "GET", resources("", "telemetrypolicies"), nil, &all); err != nil {
+	if err := c.call(ctx, nil, "GET", resources("", "telemetryoverridepolicies"), nil, &all); err != nil {
 		return nil, err
 	}
 	var names []string
@@ -230,7 +231,7 @@ func (c *cluster) space(ctx context.Context, as person, name string) (*space, er
 		})
 	}
 	var policies list[policy]
-	err = c.call(ctx, &as, "GET", resources(name, "telemetrypolicies"), nil, &policies)
+	err = c.call(ctx, &as, "GET", resources(name, "telemetryoverridepolicies"), nil, &policies)
 	if isForbidden(err) {
 		return &found, nil
 	}
@@ -273,7 +274,9 @@ func (c *cluster) create(ctx context.Context, as person, namespace string, wante
 	change := override{APIVersion: "hitari.dev/v1alpha1", Kind: "TelemetryOverride", Spec: wanted}
 	change.Metadata.GenerateName = prefix(wanted.Service)
 	var made override
-	if err := c.call(ctx, &as, "POST", resources(namespace, "telemetryoverrides"), change, &made); err != nil {
+	// Otherwise an older definition would drop a condition that it doesn't know, and allow the rest.
+	path := resources(namespace, "telemetryoverrides") + "?fieldValidation=Strict"
+	if err := c.call(ctx, &as, "POST", path, change, &made); err != nil {
 		return "", err
 	}
 	log.DefaultLogger.Info("Set a level", "as", as.username, "cluster", c.name, "namespace", namespace, "name", made.Metadata.Name)

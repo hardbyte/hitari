@@ -3,8 +3,10 @@ export interface Wanted {
   service: string;
   namespace?: string;
   cluster?: string;
-  targets?: string[];
-  attributes?: Record<string, string>;
+  /** As in `RUST_LOG`, such as `shop::prices=debug`. */
+  level?: string;
+  /** In CEL, such as `customer.id == "42"`. */
+  when?: string;
 }
 
 type Values = Record<string, string[]>;
@@ -46,6 +48,31 @@ export const attributesOf = (spanAttributes: Values = {}): Array<[string, string
     .map(([name, [value]]): [string, string] => [name, String(value)])
     .sort(([a], [b]) => Number(isId(b)) - Number(isId(a)) || a.localeCompare(b));
 
+/** The condition for an attribute, in CEL. */
+export const whenIs = (name: string, value: string) => {
+  const isPlain = /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$/.test(name) && !['attributes', 'message', 'target'].includes(name);
+  return `${isPlain ? name : `attributes[${JSON.stringify(name)}]`} == ${JSON.stringify(value)}`;
+};
+
+export const LEVELS = ['off', 'error', 'warn', 'info', 'debug', 'trace'] as const;
+export type Level = (typeof LEVELS)[number];
+
+const parts = (text: string) => text.split(',').map((part) => part.trim()).filter(Boolean);
+
+/** The level that all of a line as in `RUST_LOG` has, if there is one. */
+export const levelOf = (text: string): Level | undefined => {
+  const found = new Set(parts(text).map((part) => part.slice(part.lastIndexOf('=') + 1)));
+  const [only] = found;
+  return found.size === 1 ? LEVELS.find((level) => level === only) : undefined;
+};
+
+/** The same modules at another level. */
+export const withLevel = (text: string, level: Level) =>
+  parts(text)
+    .filter((part) => part.includes('='))
+    .map((part) => `${part.slice(0, part.lastIndexOf('='))}=${level}`)
+    .join(',') || level;
+
 /** The service that a LogQL or TraceQL query asks for, if it names exactly one. */
 export const serviceOfQueries = (queries: ReadonlyArray<object> = []): string | undefined => {
   const found = new Set<string>();
@@ -62,19 +89,18 @@ export const serviceOfQueries = (queries: ReadonlyArray<object> = []): string | 
   return found.size === 1 ? [...found][0] : undefined;
 };
 
-/** What a link to Hītari's page asks for, such as `?service=shop&target=shop::prices&where=customer.id=42`. */
+/** What a link to Hītari's page asks for, such as `?service=shop&level=shop::prices=debug`. */
 export const wantedOf = (search: string): Wanted | undefined => {
   const params = new URLSearchParams(search);
   const service = params.get('service');
   if (!service) {
     return undefined;
   }
-  const pairs = params.getAll('where').filter((pair) => pair.indexOf('=') > 0);
   return {
     service,
     namespace: params.get('namespace') ?? undefined,
     cluster: params.get('cluster') ?? undefined,
-    targets: params.getAll('target'),
-    attributes: Object.fromEntries(pairs.map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)])),
+    level: params.get('level') ?? undefined,
+    when: params.get('when') ?? undefined,
   };
 };

@@ -82,6 +82,9 @@ func TestAPersonAsksAsThemselves(t *testing.T) {
 	if header.Get("Impersonate-User") != name || header.Get("Impersonate-Group") != "hitari:grafana:editor" {
 		t.Errorf("asked as %v", header)
 	}
+	if asked[0].URL.Query().Get("fieldValidation") != "Strict" {
+		t.Error("an older definition would drop what it doesn't know")
+	}
 	if !strings.Contains(sent, `"requestedBy":"`+name+`"`) || strings.Contains(sent, "ben") {
 		t.Errorf("sent %s", sent)
 	}
@@ -113,9 +116,9 @@ func TestAFiringAlertSetsALevelOnce(t *testing.T) {
 		}
 	}
 	fires := alert{Status: "firing", Labels: map[string]string{"alertname": "Errors", "service_name": "shop", "namespace": "eu"},
-		Annotations: map[string]string{"hitari_targets": "shop::prices, sqlx"}}
+		Annotations: map[string]string{"hitari_level": "shop::prices=debug", "hitari_when": `customer.id == "42"`}}
 	at, wanted, err := fires.wants(spaces())
-	if err != nil || at.Name != "eu" || wanted.PolicyRef.Name != "default" || len(wanted.Targets) != 2 || wanted.Level != "debug" {
+	if err != nil || at.Name != "eu" || wanted.PolicyRef.Name != "default" || wanted.Level != "shop::prices=debug" || wanted.When != `customer.id == "42"` {
 		t.Fatalf("%v %+v %v", at, wanted, err)
 	}
 	start := time.Now()

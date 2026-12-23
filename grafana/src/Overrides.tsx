@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { config } from '@grafana/runtime';
-import { Alert, Button, Card, Stack, Tag, Text } from '@grafana/ui';
+import { Alert, Button, Card, Stack, Text } from '@grafana/ui';
 import { decide, end, state, type Namespace, type Override } from './api';
 
 const EVERY = 3000;
@@ -39,13 +39,15 @@ const left = (until: string) => {
 };
 
 const says = ({ status = {}, spec }: Override) => {
-  const added = plural(status.added ?? 0, 'extra record');
+  const held = status.removed ? ` and ${plural(status.removed, 'record')} held back` : '';
+  const added = `${plural(status.added ?? 0, 'extra record')}${held}`;
   switch (status.phase) {
     case 'Active': {
       const instances = status.instances
-        ? `${status.raised ?? 0} of ${plural(status.instances, 'instance')} confirmed`
+        ? `${status.confirmed ?? 0} of ${plural(status.instances, 'instance')} confirmed`
         : 'Waiting for the instances';
-      return `${instances}. ${added} so far. Ends in ${left(status.expiresAt!)}.`;
+      const problem = status.problem ? ` ${status.problem}.` : '';
+      return `${instances}.${problem} ${added} so far. Ends in ${left(status.expiresAt!)}.`;
     }
     case 'PendingApproval':
       return 'Someone else must approve it.';
@@ -82,7 +84,6 @@ export const OverrideCard = ({ namespace, change, reload }: {
     reload();
   };
   const isAdmin = config.bootData.user.orgRole === 'Admin';
-  const attributes = Object.entries(spec.attributes ?? {});
   return (
     <Card noMargin data-testid={`override-${name}`}>
       <Card.Heading>
@@ -91,18 +92,11 @@ export const OverrideCard = ({ namespace, change, reload }: {
       <Card.Meta>{[namespace, by, ...(spec.reason ? [spec.reason] : [])]}</Card.Meta>
       <Card.Description>
         <Stack direction="column" gap={1}>
+          {spec.when && <Text>Only where <Text variant="code">{spec.when}</Text></Text>}
           <Text>{says(change)}</Text>
           {error && <Alert title={error} severity="error" />}
         </Stack>
       </Card.Description>
-      <Card.Tags>
-        <Stack gap={0.5} wrap="wrap">
-          {spec.targets?.length
-            ? spec.targets.map((target) => <Tag key={target} name={target} />)
-            : <Tag name="all modules" />}
-          {attributes.map(([key, value]) => <Tag key={key} name={`${key}=${value}`} colorIndex={9} />)}
-        </Stack>
-      </Card.Tags>
       {!isOver(change) && (mine || isAdmin) && (
         <Card.Actions>
           {status.phase === 'PendingApproval' && !mine && [

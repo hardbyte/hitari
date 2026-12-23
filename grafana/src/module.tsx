@@ -2,9 +2,9 @@ import React, { useState } from 'react';
 import { AppPlugin, PluginExtensionPoints, type PluginExtensionPanelContext, type PluginExtensionResourceAttributesContext } from '@grafana/data';
 import { config, locationService, PluginPage } from '@grafana/runtime';
 import { Alert, Button, LoadingPlaceholder, Modal, Stack, Text } from '@grafana/ui';
-import { attributesOf, moduleOf, serviceOf, serviceOfQueries, wantedOf, type Wanted } from './links';
+import { attributesOf, moduleOf, serviceOf, serviceOfQueries, wantedOf, whenIs, type Wanted } from './links';
 import { isOver, OverrideCard, useNamespaces } from './Overrides';
-import { LevelForm, LevelModal } from './SetLevel';
+import { LevelModal } from './SetLevel';
 
 const mayAsk = () => ['Editor', 'Admin'].includes(config.bootData.user.orgRole);
 
@@ -19,6 +19,10 @@ const Page = () => {
     .filter(({ change }) => isOver(change))
     .sort((a, b) => Date.parse(b.change.status!.endedAt!) - Date.parse(a.change.status!.endedAt!))
     .slice(0, 10);
+  const close = () => {
+    setAsking(false);
+    load();
+  };
   const maySet = namespaces?.some(({ policies }) => policies);
   const cards = (some: typeof all) =>
     some.map(({ namespace, change }) => (
@@ -38,14 +42,9 @@ const Page = () => {
         {!!past.length && <Text element="h3">Before</Text>}
         {cards(past)}
       </Stack>
-      {namespaces && (
-        <Modal title="Set level" isOpen={asking} onDismiss={() => setAsking(false)}>
-          <LevelForm namespaces={namespaces} wanted={wanted} onSet={() => {
-            setAsking(false);
-            load();
-          }} />
-        </Modal>
-      )}
+      <Modal title="Set level" isOpen={asking} onDismiss={close}>
+        <LevelModal wanted={wanted} onDismiss={close} />
+      </Modal>
     </PluginPage>
   );
 };
@@ -114,7 +113,7 @@ addLink<PluginExtensionResourceAttributesContext>({
     const service = serviceOf(attributes);
     const module = moduleOf(attributes, spanAttributes);
     return service && module && {
-      wanted: { ...service, targets: [module.target] },
+      wanted: { ...service, level: `${module.target}=debug` },
       title: `Set level of ${module.target}`,
       category: module.beside,
     };
@@ -131,7 +130,7 @@ for (let i = 0; i < 8; i++) {
       const service = serviceOf(attributes);
       const attribute = attributesOf(spanAttributes)[i];
       return service && attribute && {
-        wanted: { ...service, attributes: Object.fromEntries([attribute]) },
+        wanted: { ...service, when: whenIs(...attribute) },
         title: `Set level where ${attribute.join('=')}`,
         category: attribute[0],
       };
