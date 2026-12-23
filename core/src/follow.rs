@@ -1,4 +1,4 @@
-//! Asks the control service what to raise, and tells it what was done.
+//! Asks the control service for levels, and tells it what was done.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::State;
 use crate::overrides::{Asked, Override, Report};
 
-const ASK_EVERY: Duration = Duration::from_secs(5);
+/// The control service can say otherwise, within bounds.
+const ASK_EVERY: u64 = 5;
+const MOST_OFTEN: u64 = 1;
+const LEAST_OFTEN: u64 = 60;
 const NAMESPACE_FILE: &str = "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
 
 #[derive(Serialize)]
@@ -16,13 +19,19 @@ struct Question<'a> {
     namespace: &'a str,
     service: &'a str,
     instance: &'a str,
+    usual: &'a str,
     /// What is in force here.
     overrides: Vec<Report>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Answer {
-    overrides: Vec<Asked>,
+    /// Seconds.
+    ask_every: Option<u64>,
+    /// Each is read by itself, so that one from a newer control service doesn't stand in the
+    /// way of others.
+    overrides: Vec<serde_json::Value>,
 }
 
 pub fn namespace() -> String {
@@ -45,6 +54,7 @@ pub struct Follower {
     url: String,
     instance: String,
     asked: Vec<Asked>,
+    ask_every: Duration,
     is_changed: bool,
 }
 
@@ -64,9 +74,10 @@ impl Follower {
         state.overrides.store(Arc::new(fresh.collect()));
         Self {
             agent,
-            url: format!("{}/overrides", url.trim_end_matches('/')),
+            url: format!("{}/v1/overrides", url.trim_end_matches('/')),
             instance,
             asked,
+            ask_every: Duration::from_secs(ASK_EVERY),
             is_changed: false,
         }
     }
@@ -85,10 +96,17 @@ impl Follower {
             namespace: &state.namespace,
             service: &state.service,
             instance: &self.instance,
+            usual: &state.usual.load(),
             overrides: state.overrides().iter().map(|o| o.report()).collect(),
         };
         let mut reply = self.agent.post(&self.url).send_json(question)?;
-        self.asked = reply.body_mut().read_json::<Answer>()?.overrides;
+        let answer: Answer = reply.body_mut().read_json()?;
+        let ask_every = answer.ask_every.unwrap_or(ASK_EVERY);
+        self.ask_every = Duration::from_secs(ask_every.clamp(MOST_OFTEN, LEAST_OFTEN));
+        let asked = answer.overrides.into_iter();
+        self.asked = asked
+            .filter_map(|o| serde_json::from_value(o).ok())
+            .collect();
         self.is_changed = self.apply(state);
         Ok(self.is_changed)
     }
@@ -98,7 +116,7 @@ impl Follower {
         // After a change, it soon tells that it was made.
         let pause = match self.is_changed {
             true => Duration::from_millis(100),
-            false => ASK_EVERY,
+            false => self.ask_every,
         };
         let ends = self.asked.iter().map(|asked| asked.expires_at);
         let next_end = ends

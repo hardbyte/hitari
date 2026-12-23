@@ -1,8 +1,8 @@
-"""Raises the standard library's `logging`.
+"""Changes the level of the standard library's `logging`.
 
-A logger's level decides before there is a record. So while something is raised, the level of the
-loggers it is about is lowered, and each handler gets a gate that lets only the usual through,
-along with what an override adds.
+A logger's level decides before there is a record. So while an override asks for more, its loggers
+let more through, and each handler gets a gate that decides about each record. An override that
+asks for less only needs the gates.
 """
 
 from __future__ import annotations
@@ -12,6 +12,9 @@ from collections.abc import Iterator
 
 from hitari._attributes import finder
 from hitari._core import Output, State
+
+MOST_NAMED = 50
+"""Of the loggers that have a level of their own, how many are told to the control service."""
 
 
 def _loggers() -> list[logging.Logger]:
@@ -26,7 +29,7 @@ def _above(logger: logging.Logger | None) -> Iterator[logging.Logger]:
 
 
 class _Gate(logging.Filter):
-    """The last filter of a handler, while something is raised."""
+    """The last filter of a handler, while an override is in force."""
 
     def __init__(
         self, raised: RaisedLogging, handler: logging.Handler, output: Output | None
@@ -43,15 +46,15 @@ class _Gate(logging.Filter):
         logger = logging.root.manager.loggerDict.get(record.name)
         if not isinstance(logger, logging.Logger):
             logger = logging.root
-        if record.levelno >= self.raised.usual_level(logger):
-            if not self.is_only_for_extra:
-                return record.levelno >= self.number
+        is_usual = record.levelno >= self.raised.usual_level(logger)
+        if is_usual and self.is_only_for_extra:
             self._last_resort(logger, record)
             return False
+        is_usual = is_usual and record.levelno >= self.number
         if self.output is None:
-            return False
-        find = finder(record.__dict__)
-        return self.output.add(record.name, record.levelno, find)
+            return is_usual
+        find = finder(record.__dict__, message=record.getMessage)
+        return self.output.lets(record.name, record.levelno, is_usual, False, find)
 
     def _last_resort(self, logger: logging.Logger, record: logging.LogRecord) -> None:
         """Does what `logging` does when there are no handlers, as now there is this one."""
@@ -68,7 +71,7 @@ class _Gate(logging.Filter):
 class RaisedLogging:
     def __init__(self, state: State, handlers: tuple[logging.Handler, ...]) -> None:
         if not handlers:
-            raise ValueError("there is no handler to raise")
+            raise ValueError("there is no handler to change")
         self._state = state
         self._outputs = {handler: state.output() for handler in handlers}
         self._gates: dict[logging.Handler, _Gate] = {}
@@ -83,6 +86,15 @@ class RaisedLogging:
             if level:
                 return level
         return logging.NOTSET
+
+    def usual_levels(self) -> list[tuple[str, int]]:
+        """The lowest usual level: for all loggers, and for those with one of their own."""
+        gates = self._gates
+        lowest = min(gates[h].number if h in gates else h.level for h in self._outputs)
+        own = [log for log in _loggers()[1:] if self._levels.get(log, (log.level,))[0]]
+        levels = [("", self.usual_level(logging.root))]
+        levels += [(log.name, self.usual_level(log)) for log in own[:MOST_NAMED]]
+        return [(name, max(level, lowest)) for name, level in levels]
 
     def update(self) -> None:
         lowest = self._state.lowest()

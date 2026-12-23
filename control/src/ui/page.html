@@ -42,13 +42,13 @@ fieldset{border:0;margin:0;padding:0;display:grid;gap:8px}
 legend{padding:0;margin-bottom:6px}
 
 /* The more detail, the closer the marks. */
-.scale{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.scale{display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
 .scale label{display:grid;gap:4px;text-align:center;font-weight:500;cursor:pointer;border-radius:8px;padding-bottom:4px}
 .scale input{position:absolute;opacity:0;width:1px;height:1px;min-height:0}
 .scale label:has(:focus-visible){outline:3px solid var(--hot);outline-offset:2px}
 .scale label:has(:disabled){opacity:.4;cursor:default}
 .scale i{height:46px;--gap:33.33%;background:linear-gradient(90deg,var(--c) 2px,transparent 2px) 0 100%/var(--gap) 100%;--c:var(--line);border-bottom:2px solid var(--c)}
-.scale label:nth-child(2) i{--gap:16.66%}.scale label:nth-child(3) i{--gap:8.33%}.scale label:nth-child(4) i{--gap:4.166%}
+.scale label:nth-child(1) i{--gap:100%}.scale label:nth-child(2) i{--gap:50%}.scale label:nth-child(4) i{--gap:16.66%}.scale label:nth-child(5) i{--gap:8.33%}.scale label:nth-child(6) i{--gap:4.166%}
 .scale .lit i{--c:var(--hot)}
 .scale label:has(:checked){font-weight:700}
 
@@ -177,8 +177,8 @@ const api = self.hitariDemo ?? cluster();
 
 // ---- Words and times ----
 
-const LEVELS = ['warn', 'info', 'debug', 'trace'];
-const SAYS = { warn: 'Warnings and errors. A service that writes more keeps doing so.', info: 'What most services write at all times. A service that writes more keeps doing so.', debug: 'What helps to find a problem.', trace: 'Every step. This can be a lot.' };
+const LEVELS = ['off', 'error', 'warn', 'info', 'debug', 'trace'];
+const SAYS = { off: 'No logs at all.', error: 'Only errors.', warn: 'Warnings and errors.', info: 'What most services write at all times.', debug: 'What helps to find a problem.', trace: 'Every step. This can be a lot.' };
 const UNITS = { s: 1, sec: 1, m: 60, min: 60, h: 3600, hr: 3600, d: 86400, day: 86400, days: 86400, w: 604800 };
 /** Seconds in a text such as `1h 30m`, or NaN. */
 const seconds = text => {
@@ -194,8 +194,24 @@ const clock = ms => {
   return date.toLocaleString([], today ? { timeStyle: 'short' } : { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 };
 const and = words => words.length < 2 ? words.join('') : words.slice(0, -1).join(', ') + ' and ' + words.at(-1);
+/** The fields of the form, from the level and condition of an override. Null when they don't fit in it. */
+const fields = ({ level, when }) => {
+  const parts = level.split(',').map(part => part.trim().match(/^(?:([^=]+)=)?(\w+)$/));
+  const targets = parts.map(part => part?.[1]).filter(Boolean);
+  const attributes = (when ? when.split(' && ') : []).map(part => part.match(/^(?:attributes\["([^"\\]+)"\]|([\w.]+)) == ("(?:[^"\\]|\\.)*")$/));
+  const fit = parts.every(part => part && part[2] === parts[0][2]) && [0, parts.length].includes(targets.length) && attributes.every(Boolean)
+    && !attributes.some(part => part[2] === 'target');
+  if (!fit) return null;
+  return { level: parts[0][2], targets, attributes: Object.fromEntries(attributes.map(([, odd, name, value]) => [odd ?? name, JSON.parse(value)])) };
+};
+/** The other way round. */
+const rule = ({ level, targets, attributes }) => {
+  const isPlain = name => /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$/.test(name) && !['target', 'attributes'].includes(name);
+  const when = Object.entries(attributes).map(([name, value]) => `${isPlain(name) ? name : `attributes[${JSON.stringify(name)}]`} == ${JSON.stringify(value)}`);
+  return { level: targets.map(target => `${target}=${level}`).join(',') || level, ...when.length && { when: when.join(' && ') } };
+};
 const pairs = spec => Object.entries(spec.attributes ?? {}).map(([name, value]) => `${name}=${value}`);
-const covers = spec => [spec.targets?.length ? and(spec.targets) : 'all modules', pairs(spec).length ? 'where ' + and(pairs(spec)) : ''].filter(Boolean).join(', ');
+const covers = spec => spec.isText ? ['all that it names', spec.when && 'where ' + spec.when].filter(Boolean).join(', ') : [spec.targets?.length ? and(spec.targets) : 'all modules', pairs(spec).length ? 'where ' + and(pairs(spec)) : ''].filter(Boolean).join(', ');
 const said = spec => spec.reason ? `${spec.reason} (${spec.requestedBy})` : `Set by ${spec.requestedBy}`;
 const count = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
@@ -239,7 +255,7 @@ const load = async () => {
     if (asked !== latest) return;
     mayAsk = !!next.policies;
     policies = next.policies ?? [];
-    overrides = next.overrides;
+    overrides = next.overrides.map(change => ({ ...change, spec: { ...change.spec, isText: !fields(change.spec), ...fields(change.spec) } }));
     trouble();
   } catch (error) {
     if (asked === latest) trouble(error);
@@ -259,8 +275,8 @@ const act = async (work, done) => {
 
 // ---- The list ----
 
-const dots = ({ instances = 0, raised = 0 }) => instances > 0 && instances <= 12
-  && h('span.dots', { ariaHidden: true }, Array.from({ length: instances }, (_, i) => h(i < raised ? 'i.yes' : 'i')));
+const dots = ({ instances = 0, confirmed = 0 }) => instances > 0 && instances <= 12
+  && h('span.dots', { ariaHidden: true }, Array.from({ length: instances }, (_, i) => h(i < confirmed ? 'i.yes' : 'i')));
 
 /** What is left once this one ends. */
 const ended = ({ name, spec }) => {
@@ -285,8 +301,8 @@ const drawChange = change => {
   }
   const active = status.phase === 'Active';
   const ends = Date.parse(status.expiresAt), start = Date.parse(change.created);
-  const { instances = 0, raised = 0, added = 0 } = status;
-  const confirmed = instances ? `${raised} of ${instances} instances confirmed` : 'Waiting for the instances';
+  const { instances = 0, confirmed: sure = 0, added = 0 } = status;
+  const confirmed = instances ? `${sure} of ${instances} instances confirmed` : 'Waiting for the instances';
   const isPlain = /^(in force on \d+ of \d+ instances|tells the service)?$/.test(status.message);
   return h('.change', {},
     h('.what', {}, what, active && h('span.left', { data: { ends } })),
@@ -312,8 +328,8 @@ const nothing = () => {
   }
   if (!policies.length) {
     return h('.empty', {}, h('h3', {}, `No level can be set in ${space} yet`),
-      h('p', {}, 'A TelemetryPolicy says which levels may be set in a namespace, and there is none here. This one allows everything:'),
-      h('pre', {}, `kubectl apply -n ${space} -f - <<END\napiVersion: hitari.dev/v1alpha1\nkind: TelemetryPolicy\nmetadata: {name: default}\nspec: {}\nEND`));
+      h('p', {}, 'A TelemetryOverridePolicy says which levels may be set in a namespace, and there is none here. This one allows everything:'),
+      h('pre', {}, `kubectl apply -n ${space} -f - <<END\napiVersion: hitari.dev/v1alpha1\nkind: TelemetryOverridePolicy\nmetadata: {name: default}\nspec: {}\nEND`));
   }
   return h('.empty', {}, h('h3', {}, 'No service has asked yet'),
     h('p', {}, `Services appear here once they run in ${space} with the Hītari library.`));
@@ -329,7 +345,7 @@ const drawPast = () => {
     return h('.past', {},
       h('p', {}, h('b', {}, spec.service), ` at ${spec.level} for ${covers(spec)}`),
       h('p.hint', {}, `${end}. ${said(spec)}`),
-      mayAsk && h('button', { id: 'again-' + name, ariaLabel: `Use ${name} again`, onclick: () => choose(spec) }, 'Use again'));
+      mayAsk && !spec.isText && h('button', { id: 'again-' + name, ariaLabel: `Use ${name} again`, onclick: () => choose(spec) }, 'Use again'));
   }));
 };
 
@@ -389,11 +405,11 @@ const duration = () => form.duration || policy()?.spec.duration.default || '30m'
 
 const quote = text => /^[\w.:=/-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
 const command = () => {
-  const words = ['kubectl hitari set', quote(form.service || 'SERVICE'), ...me.cluster.map(quote), '-n', quote(space), '--level', form.level];
+  const { level, when } = rule({ level: form.level, targets: targets(), attributes: attributes() });
+  const words = ['kubectl hitari set', quote(form.service || 'SERVICE'), ...me.cluster.map(quote), '-n', quote(space), '--level', quote(level)];
   const chosen = policy();
   if (chosen && chosen.name !== 'default') words.push('--policy', quote(chosen.name));
-  for (const target of targets()) words.push('--target', quote(target));
-  for (const [name, value] of Object.entries(attributes())) words.push('--where', quote(`${name}=${value}`));
+  if (when) words.push('--when', quote(when));
   words.push('--for', quote(duration()));
   if (form.reason.trim()) words.push('--reason', quote(form.reason.trim()));
   return words.join(' ');
@@ -452,7 +468,7 @@ const sync = () => {
     input.checked = level === form.level;
     input.parentElement.classList.toggle('lit', i <= LEVELS.indexOf(form.level));
   }
-  $('level-hint').textContent = SAYS[form.level] + (most < 3 ? ` This policy stops at ${LEVELS[most]}.` : '');
+  $('level-hint').textContent = SAYS[form.level] + (most < LEVELS.length - 1 ? ` This policy stops at ${LEVELS[most]}.` : '');
   const except = rules?.except ?? [];
   const refusedTarget = targets().find(target => except.some(start => target.startsWith(start)));
   $('targets-hint').hidden = !except.length;
@@ -494,8 +510,8 @@ $('form').addEventListener('submit', async event => {
   const { service, level, reason } = form;
   const isAsked = policy().spec.approval.mode === 'Required';
   try {
-    await api.set(space, { policyRef: { name: policy().name }, requestedBy: me.user, reason: reason.trim(), service: service.trim(), level,
-      targets: targets(), attributes: attributes(), duration: duration() });
+    await api.set(space, { policyRef: { name: policy().name }, requestedBy: me.user, reason: reason.trim(), service: service.trim(),
+      ...rule({ level, targets: targets(), attributes: attributes() }), duration: duration() });
     tell(isAsked ? 'Asked. Someone else must approve it.' : `Setting ${service} to ${level}`);
     form.reason = '';
     $('reason').value = '';

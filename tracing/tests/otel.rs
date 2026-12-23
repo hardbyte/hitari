@@ -4,7 +4,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{Control, is_in_force, usual};
+use common::{Control, is, is_in_force, usual};
 use hitari_tracing::Dial;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
@@ -20,7 +20,7 @@ const SECONDS: u64 = 3;
 #[test]
 fn one_customer_of_a_busy_service_comes_through_whole() {
     let control = Control::start();
-    control.change(json!({"attributes": {"customer.id": "42"}}), 60);
+    control.change(json!({"when": is("customer.id", "42")}), 60);
     let dial = Dial::new("shop", usual());
     let (spans, records) = (
         InMemorySpanExporter::default(),

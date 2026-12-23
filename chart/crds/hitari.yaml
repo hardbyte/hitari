@@ -3,7 +3,7 @@
   "apiVersion": "apiextensions.k8s.io/v1",
   "kind": "CustomResourceDefinition",
   "metadata": {
-    "name": "telemetrypolicies.hitari.dev"
+    "name": "telemetryoverridepolicies.hitari.dev"
   },
   "spec": {
     "group": "hitari.dev",
@@ -11,9 +11,9 @@
       "categories": [
         "hitari"
       ],
-      "kind": "TelemetryPolicy",
-      "plural": "telemetrypolicies",
-      "singular": "telemetrypolicy"
+      "kind": "TelemetryOverridePolicy",
+      "plural": "telemetryoverridepolicies",
+      "singular": "telemetryoverridepolicy"
     },
     "scope": "Namespaced",
     "versions": [
@@ -38,7 +38,7 @@
         "name": "v1alpha1",
         "schema": {
           "openAPIV3Schema": {
-            "description": "Auto-generated derived type for TelemetryPolicySpec via `CustomResource`",
+            "description": "Auto-generated derived type for TelemetryOverridePolicySpec via `CustomResource`",
             "properties": {
               "spec": {
                 "description": "What overrides in this namespace may do. Deleting it, or making it stricter, also ends the overrides that it allowed.",
@@ -110,13 +110,28 @@
                       "trace",
                       "debug",
                       "info",
-                      "warn"
+                      "warn",
+                      "error",
+                      "off"
+                    ],
+                    "type": "string"
+                  },
+                  "minLevel": {
+                    "default": "off",
+                    "description": "The least detailed level. With `error`, nobody can hide errors.",
+                    "enum": [
+                      "trace",
+                      "debug",
+                      "info",
+                      "warn",
+                      "error",
+                      "off"
                     ],
                     "type": "string"
                   },
                   "services": {
                     "default": [],
-                    "description": "The services that an override may raise. All in this namespace when empty.",
+                    "description": "The services that an override may change. All in this namespace when empty.",
                     "items": {
                       "type": "string"
                     },
@@ -130,7 +145,7 @@
                 "properties": {
                   "services": {
                     "default": [],
-                    "description": "The services that ask what to raise, of those that this policy allows. At most 200.",
+                    "description": "The services that ask for levels, of those that this policy allows. At most 200.",
                     "items": {
                       "properties": {
                         "instances": {
@@ -139,6 +154,10 @@
                           "type": "integer"
                         },
                         "name": {
+                          "type": "string"
+                        },
+                        "usual": {
+                          "description": "Its levels without overrides, as one of its instances says.",
                           "type": "string"
                         }
                       },
@@ -157,7 +176,7 @@
             "required": [
               "spec"
             ],
-            "title": "TelemetryPolicy",
+            "title": "TelemetryOverridePolicy",
             "type": "object"
           }
         },
@@ -202,6 +221,11 @@
             "type": "string"
           },
           {
+            "jsonPath": ".spec.when",
+            "name": "When",
+            "type": "string"
+          },
+          {
             "jsonPath": ".status.phase",
             "name": "Phase",
             "type": "string"
@@ -228,16 +252,8 @@
             "description": "Auto-generated derived type for TelemetryOverrideSpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "More detail from one service in this namespace, for a while. It only ever adds. It can't be edited. Deleting it ends it early.",
+                "description": "Other levels for the logs and spans of one service in this namespace, for a while. It can't be edited. Deleting it ends it early.",
                 "properties": {
-                  "attributes": {
-                    "additionalProperties": {
-                      "type": "string"
-                    },
-                    "description": "Only what has all of these attributes, such as `customer.id`. They can be fields of an\nevent, or of a span around it that started after the override.",
-                    "maxProperties": 8,
-                    "type": "object"
-                  },
                   "duration": {
                     "description": "Such as `90m`. The policy has a default.",
                     "maxLength": 40,
@@ -245,21 +261,16 @@
                     "type": "string"
                   },
                   "level": {
-                    "default": "debug",
-                    "description": "The most detailed level to write.",
-                    "enum": [
-                      "trace",
-                      "debug",
-                      "info",
-                      "warn"
-                    ],
+                    "description": "The levels to go to, more or less detailed than usual, in the syntax of `RUST_LOG`. `debug`\nis for all modules, and `shop::prices=trace,sqlx=off` for those that it names. Each name is\nthe start of a target, and the longest that fits decides. The others keep their usual level.\nSo do the libraries that carry the telemetry itself, such as `h2`, unless they are named,\nbecause they log more with each export. Lowering a level holds back log records, but never\nthe usual spans.",
+                    "maxLength": 2000,
+                    "minLength": 1,
                     "type": "string"
                   },
                   "policyRef": {
                     "default": {
                       "name": "default"
                     },
-                    "description": "The TelemetryPolicy that permits it.",
+                    "description": "The TelemetryOverridePolicy that permits it.",
                     "properties": {
                       "name": {
                         "type": "string"
@@ -287,18 +298,16 @@
                     "minLength": 1,
                     "type": "string"
                   },
-                  "targets": {
-                    "description": "Which modules to raise, such as `shop::checkout`. Each is the start of a target, as in\n`RUST_LOG`. All when empty, but for the libraries that carry the telemetry itself, such\nas `h2`. Those log more with each export, so they are only raised by name.",
-                    "items": {
-                      "maxLength": 253,
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "maxItems": 50,
-                    "type": "array"
+                  "when": {
+                    "description": "Only for records for which this expression in CEL holds, such as\n`customer.id == \"42\" && !has(cache.hit)`. A name is an attribute: a field of the record, or\nof a span around it that started after the override. `attributes[\"x-tenant\"]` is for names\nthat CEL can't write, and `target` is the module. It can use `&&`, `||`, `!`, `==`, `!=`,\n`<`, `<=`, `>`, `>=`, `in`, `has`, `startsWith`, `endsWith` and `contains`. As in CEL, a\ncomparison with an attribute that isn't there is neither true nor false.",
+                    "maxLength": 2000,
+                    "minLength": 1,
+                    "nullable": true,
+                    "type": "string"
                   }
                 },
                 "required": [
+                  "level",
                   "requestedBy",
                   "service"
                 ],
@@ -315,6 +324,12 @@
                 "properties": {
                   "added": {
                     "description": "The log records that it added, over all instances. One that goes to several outputs,\nsuch as the console and OpenTelemetry, counts once.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "confirmed": {
+                    "description": "Those that confirmed it.",
                     "minimum": 0.0,
                     "nullable": true,
                     "type": "integer"
@@ -373,14 +388,31 @@
                     ],
                     "type": "string"
                   },
-                  "raised": {
-                    "description": "Those that confirmed it.",
+                  "problem": {
+                    "description": "Why an instance refused it, or can only follow a part of it. The message says it too.",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "refused": {
+                    "description": "Those whose library can't follow it, such as an old one.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "removed": {
+                    "description": "The usual log records that it held back.",
                     "minimum": 0.0,
                     "nullable": true,
                     "type": "integer"
                   },
                   "skipped": {
                     "description": "The log records and spans that it did not add, because they were over the limit of their\ninstance.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "spans": {
+                    "description": "The same for spans.",
                     "minimum": 0.0,
                     "nullable": true,
                     "type": "integer"

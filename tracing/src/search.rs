@@ -9,6 +9,7 @@ use tracing::level_filters::LevelFilter;
 
 pub fn level_filter(level: Level) -> LevelFilter {
     match level {
+        Level::Off => LevelFilter::OFF,
         Level::Error => LevelFilter::ERROR,
         Level::Warn => LevelFilter::WARN,
         Level::Info => LevelFilter::INFO,
@@ -17,7 +18,7 @@ pub fn level_filter(level: Level) -> LevelFilter {
     }
 }
 
-fn level(level: tracing::Level) -> Level {
+pub fn level(level: tracing::Level) -> Level {
     match level {
         tracing::Level::ERROR => Level::Error,
         tracing::Level::WARN => Level::Warn,
@@ -27,13 +28,9 @@ fn level(level: tracing::Level) -> Level {
     }
 }
 
-pub fn covers(change: &Override, metadata: &Metadata<'_>) -> bool {
-    change.covers(metadata.target(), level(*metadata.level()))
-}
-
-/// The attributes that something of this kind may have.
+/// The tests that depend on the fields of something of this kind.
 pub fn possible(change: &Override, metadata: &Metadata<'_>) -> Met {
-    change.met(|name, _| metadata.fields().field(name).is_some())
+    change.met(|attribute| metadata.fields().field(&attribute.name).is_some())
 }
 
 /// Looks for the attributes of an override in the fields of an event or span.
@@ -43,38 +40,54 @@ pub struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn found(&mut self, field: &Field, is_value: impl Fn(&str) -> bool) {
-        let met = |name: &str, value: &str| field.name() == name && is_value(value);
-        self.met |= self.change.met(met);
+    fn is_about(&self, field: &Field) -> bool {
+        let mut tests = self.change.tests().iter();
+        tests.any(|test| test.name == field.name())
     }
 
-    fn text(&mut self, field: &Field, found: impl Display) {
-        self.found(field, |value| found.to_string() == value);
+    fn found(&mut self, field: &Field, value: &str) {
+        self.met |= self
+            .change
+            .met(|attribute| attribute.name == field.name() && attribute.is_met_by(value));
+    }
+
+    fn text(&mut self, field: &Field, value: impl Display) {
+        if self.is_about(field) {
+            self.found(field, &value.to_string());
+        }
     }
 }
 
 impl Visit for Search<'_> {
-    fn record_str(&mut self, field: &Field, found: &str) {
-        self.found(field, |value| found == value);
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.found(field, value);
     }
 
-    fn record_debug(&mut self, field: &Field, found: &dyn Debug) {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        if !self.is_about(field) {
+            return;
+        }
+        let value = format!("{value:?}");
+        self.found(field, &value);
         // The debug form of text is in quotes.
-        self.found(field, |value| {
-            let found = format!("{found:?}");
-            found == value || found == format!("{value:?}")
-        });
+        if let Some(text) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+            self.found(field, &text.replace("\\\"", "\"").replace("\\\\", "\\"));
+        }
     }
 
-    fn record_i64(&mut self, field: &Field, found: i64) {
-        self.text(field, found);
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.text(field, value);
     }
 
-    fn record_u64(&mut self, field: &Field, found: u64) {
-        self.text(field, found);
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.text(field, value);
     }
 
-    fn record_bool(&mut self, field: &Field, found: bool) {
-        self.text(field, found);
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.text(field, value);
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.text(field, value);
     }
 }

@@ -12,5 +12,5 @@ resources:
 retention: 3d
 
 # Checks who asks for an override, who approves it and who ends it. Without it, anyone who may
-# create a TelemetryOverride can use every TelemetryPolicy in its namespace.
+# create a TelemetryOverride can use every TelemetryOverridePolicy in its namespace.
 admission: true

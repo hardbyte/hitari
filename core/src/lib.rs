@@ -1,8 +1,10 @@
 //! What Hītari's libraries share: which overrides are in force in this process, what they
 //! cover, how much they may add, and asking the control service about them. How a logger or
-//! tracer is raised is up to the library for it.
+//! tracer is changed is up to the library for it.
 
+mod condition;
 mod follow;
+mod level;
 mod overrides;
 
 use std::sync::Arc;
@@ -11,8 +13,12 @@ use std::time::Instant;
 
 use arc_swap::{ArcSwap, Guard};
 
+pub use condition::{Attribute, Condition, Is, MOST_TESTS, Met, Target, Value};
 pub use follow::{Follower, namespace};
-pub use overrides::{Asked, Level, Met, Override, Report};
+pub use level::{Level, Levels};
+pub use overrides::{Asked, Override, Report};
+
+use overrides::Count;
 
 /// How many records an output gets each second beyond the usual, unless the service says
 /// otherwise.
@@ -23,15 +29,17 @@ pub struct State {
     pub service: String,
     /// The Kubernetes namespace whose overrides are about this service.
     pub namespace: String,
-    /// The starts of targets that no override can raise.
+    /// The starts of targets that no override changes.
     pub never: Vec<String>,
-    /// The starts of targets that only an override that names them raises. They are for libraries
+    /// The starts of targets that only an override that names them changes. They are for libraries
     /// that would use up the limit. Those that carry the telemetry are such: each export makes
     /// them log more, which would be exported too.
     pub by_name: Vec<String>,
     pub extra_per_second: u32,
     /// Whether the library looks for attributes on the spans around a record.
     pub has_spans: AtomicBool,
+    /// The usual levels, in the syntax of `RUST_LOG`, for whoever wants to change them.
+    pub usual: ArcSwap<String>,
     overrides: ArcSwap<Vec<Arc<Override>>>,
     outputs: AtomicUsize,
     started: Instant,
@@ -46,6 +54,7 @@ impl State {
             by_name: by_name.iter().map(|&target| target.to_owned()).collect(),
             extra_per_second: EXTRA_PER_SECOND,
             has_spans: AtomicBool::new(false),
+            usual: ArcSwap::default(),
             overrides: ArcSwap::default(),
             outputs: AtomicUsize::new(0),
             started: Instant::now(),
@@ -71,18 +80,82 @@ pub struct Output {
     window: AtomicU64,
 }
 
+/// What is known of an override's attributes.
+#[derive(Clone, Copy)]
+pub struct Found {
+    /// The tests that are met.
+    pub met: Met,
+    /// Those that can't be decided. Then an override only applies if its condition holds without.
+    pub open: Met,
+}
+
+/// Something that may be written.
+#[derive(Clone, Copy)]
+pub struct Record<'a> {
+    pub target: &'a str,
+    pub level: Level,
+    /// Whether it is written when there are no overrides.
+    pub is_usual: bool,
+    /// A span, and not a log record. They are counted apart, as an output for logs is asked about
+    /// them too.
+    pub is_span: bool,
+}
+
 impl Output {
-    /// Lets a record through for the first override that wants it, unless that is over the
-    /// limit. `is_counted` is whether to count it when it is let through.
-    pub fn add(&self, state: &State, is_counted: bool, wants: impl Fn(&Override) -> bool) -> bool {
+    /// Whether to write a record. `find` looks for an override's attributes.
+    ///
+    /// Of the overrides that are about it, the one that asks for the most detail decides. So none
+    /// takes away what another one asks for. Without any, it is as usual. What is beyond the
+    /// usual has a limit.
+    pub fn lets(
+        &self,
+        state: &State,
+        record: Record<'_>,
+        find: impl Fn(&Override) -> Found,
+    ) -> bool {
+        let Record {
+            target,
+            level,
+            is_usual,
+            is_span,
+        } = record;
         let overrides = state.overrides();
-        overrides.iter().find(|o| wants(o)).is_some_and(|wanted| {
-            let has_room = self.has_room(state);
-            if is_counted || !has_room {
-                wanted.count(self.index, has_room);
+        let mut holds_back = None;
+        for change in overrides.iter() {
+            let Some(most) = change.level_for(target) else {
+                continue;
+            };
+            let is_wanted = level <= most;
+            // It would change nothing.
+            if !is_wanted && !is_usual {
+                continue;
             }
-            has_room
-        })
+            let found = find(change);
+            if !change.holds(target, found.met, found.open) {
+                continue;
+            }
+            if !is_wanted {
+                holds_back = holds_back.or(Some(change));
+                continue;
+            }
+            if is_usual {
+                return true;
+            }
+            let has_room = self.has_room(state);
+            change.count(
+                self.index,
+                match has_room {
+                    true if is_span => &Count::Span,
+                    true => &Count::Added,
+                    false => &Count::Skipped,
+                },
+            );
+            return has_room;
+        }
+        if let Some(change) = holds_back {
+            change.count(self.index, &Count::Removed);
+        }
+        is_usual && holds_back.is_none()
     }
 
     fn has_room(&self, state: &State) -> bool {

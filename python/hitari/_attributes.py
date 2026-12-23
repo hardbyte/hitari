@@ -20,11 +20,20 @@ def _text(value: object) -> str:
     return str(value).lower() if isinstance(value, bool) else str(value)
 
 
-def finder(own: Mapping[str, Any], context: Any = None) -> Callable[[str], list[str]]:
-    """Gives the values of an attribute, in `own` and on the spans around."""
+def finder(
+    own: Mapping[str, Any], context: Any = None, message: Callable[[], str] | None = None
+) -> Callable[[str], list[str]]:
+    """Gives the values of an attribute, in `own` and on the spans around. `message` is one too,
+    as it is in `tracing`."""
 
     def find(name: str) -> list[str]:
         found = [_text(own[name])] if name in own else []
+        if name == "message" and message is not None:
+            try:
+                found = [message()]
+            except Exception:
+                # Its arguments don't fit. Whoever writes the record reports that.
+                found = []
         span = trace.get_current_span(context) if trace else None
         while span is not None:
             # Spans that aren't recorded have none.

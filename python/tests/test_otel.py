@@ -1,7 +1,7 @@
 import logging
 
 import pytest
-from conftest import until
+from conftest import equal, until
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -26,7 +26,7 @@ def test_an_attribute_of_any_span_around(fresh_logging, kept, provider, control,
     dial = Dial("shop")
     dial.logging()
     provider.add_span_processor(dial.spans())
-    control.raise_to(targets=["o1"], attributes={"customer.id": "42"})
+    control.raise_to(level="o1=debug", when=equal("customer.id", "42"))
     follow(dial)
     kept.kept.clear()
     tracer, log = provider.get_tracer("shop"), logging.getLogger("o1")
@@ -61,7 +61,7 @@ def test_detailed_spans_are_made_only_while_raised(provider, exporter, control, 
 
     usually = {"request": None, "inner": "request"}
     assert request(42) == usually
-    control.raise_to(targets=["sql"], attributes={"customer": "42"})
+    control.raise_to(level="sql=debug", when=equal("customer", "42"))
     follow(dial)
     assert request(41) == usually
     raised = {
@@ -71,7 +71,7 @@ def test_detailed_spans_are_made_only_while_raised(provider, exporter, control, 
         "inner": "transaction",
     }
     assert request(42) == raised
-    until(lambda: control.report().get("added", 0) == 2)
+    until(lambda: control.report().get("spans", 0) == 2)
 
 
 def test_errors_pass_through_a_span_that_is_not_made(provider, exporter):

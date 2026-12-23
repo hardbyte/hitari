@@ -2,7 +2,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use hitari_core::{EXTRA_PER_SECOND, Follower as CoreFollower, Level, Output as CoreOutput};
+use hitari_core::{
+    EXTRA_PER_SECOND, Follower as CoreFollower, Found, Level, Output as CoreOutput, Override,
+    Record,
+};
 use pyo3::prelude::*;
 
 /// By the numbers of `logging`, which loguru shares.
@@ -19,6 +22,7 @@ fn level(number: i64) -> Level {
 /// The lowest number that a level lets through. It is not 0, which `logging` reads as unset.
 fn number(level: Level) -> i64 {
     match level {
+        Level::Off => 1000,
         Level::Error => 40,
         Level::Warn => 30,
         Level::Info => 20,
@@ -58,25 +62,41 @@ impl State {
         }
     }
 
-    /// The lowest level that is raised for any target.
+    /// Tells the usual levels of some targets. The empty one is for all others.
+    fn set_usual(&self, levels: Vec<(String, i64)>) {
+        let text = |(name, lowest): &(String, i64)| {
+            let level = match lowest {
+                51.. => Level::Off,
+                lowest => level(*lowest),
+            };
+            match name.as_str() {
+                "" => level.to_string(),
+                name => format!("{name}={level}"),
+            }
+        };
+        let text: Vec<_> = levels.iter().map(text).collect();
+        self.0.usual.store(Arc::new(text.join(",")));
+    }
+
+    /// The lowest level that is asked for in any target. None when nothing is.
     fn lowest(&self) -> Option<i64> {
         let overrides = self.0.overrides();
-        let levels = overrides.iter().filter_map(|o| o.level);
+        let levels = overrides.iter().filter_map(|o| o.levels.as_ref()?.most());
         levels.max().map(number)
     }
 
-    /// The lowest level that is raised for this target.
+    /// The lowest level that is asked for in this target.
     fn lowest_for(&self, target: &str) -> Option<i64> {
         let overrides = self.0.overrides();
-        let about = overrides.iter().filter(|o| o.is_about(target));
-        about.filter_map(|o| o.level).max().map(number)
+        let levels = overrides.iter().filter_map(|o| o.level_for(target));
+        levels.max().map(number)
     }
 
     /// The starts of targets that are asked for by name.
     fn targets(&self) -> Vec<String> {
         let overrides = self.0.overrides();
-        let targets = overrides.iter().flat_map(|o| &o.asked.targets);
-        targets.cloned().collect()
+        let names = overrides.iter().flat_map(|o| o.names());
+        names.map(str::to_owned).collect()
     }
 
     /// The names of what is in force.
@@ -94,29 +114,50 @@ struct Output {
 
 #[pymethods]
 impl Output {
-    /// Whether an override lets this through. `find` gives the values that an attribute has on
-    /// the record and around it, as text. It is only called when an override asks for one.
-    fn add(&self, target: &str, number: i64, find: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let level = level(number);
+    /// Whether to write this. `find` gives the values that an attribute has on the record and
+    /// around it, as text. It is only called when an override asks for one.
+    fn lets(
+        &self,
+        target: &str,
+        number: i64,
+        is_usual: bool,
+        is_span: bool,
+        find: &Bound<'_, PyAny>,
+    ) -> PyResult<bool> {
+        let record = Record {
+            target,
+            level: level(number),
+            is_usual,
+            is_span,
+        };
         let failed = std::cell::RefCell::new(None);
-        let has_value = |name: &str, wanted: &str| {
+        let values = |name: &str| {
             let found = find
                 .call1((name,))
                 .and_then(|found| found.extract::<Vec<String>>());
-            match found {
-                Ok(found) => found.iter().any(|value| value == wanted),
-                Err(error) => {
-                    failed.replace(Some(error));
-                    false
+            found.unwrap_or_else(|error| {
+                failed.replace(Some(error));
+                Vec::new()
+            })
+        };
+        let find = |change: &Override| {
+            // Each attribute has several tests, and asking Python takes longer than all of them.
+            let mut known: Vec<(&str, Vec<String>)> = Vec::new();
+            for test in change.tests() {
+                if !known.iter().any(|(name, _)| *name == test.name) {
+                    known.push((&test.name, values(&test.name)));
                 }
             }
+            let met = change.met(|test| {
+                let mut found = known.iter().filter(|(name, _)| *name == test.name);
+                found.any(|(_, values)| values.iter().any(|value| test.is_met_by(value)))
+            });
+            Found { met, open: 0 }
         };
-        let is_added = self.output.add(&self.state, true, |o| {
-            o.covers(target, level) && (!o.has_attributes() || o.is_met(o.met(has_value)))
-        });
+        let is_written = self.output.lets(&self.state, record, find);
         match failed.into_inner() {
             Some(error) => Err(error),
-            None => Ok(is_added),
+            None => Ok(is_written),
         }
     }
 }

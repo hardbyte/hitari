@@ -11,7 +11,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use hitari_control::crd::{TelemetryOverride, TelemetryOverrideSpec, TelemetryPolicy};
+use hitari_control::crd::{TelemetryOverride, TelemetryOverridePolicy, TelemetryOverrideSpec};
 use kube::api::{DeleteParams, ListParams};
 use kube::{Api, Client, ResourceExt};
 use serde::Deserialize;
@@ -152,7 +152,7 @@ type Answer = Result<Json<Value>, Refused>;
 
 async fn me(State(ui): State<Arc<Ui>>) -> Json<Value> {
     // Only namespaces with a policy allow to set a level. Many people may not list them all.
-    let policies: Api<TelemetryPolicy> = Api::all(ui.client.clone());
+    let policies: Api<TelemetryOverridePolicy> = Api::all(ui.client.clone());
     let policies = policies.list(&ListParams::default()).await;
     let mut namespaces: Vec<_> = policies
         .into_iter()
@@ -172,7 +172,7 @@ async fn me(State(ui): State<Arc<Ui>>) -> Json<Value> {
 }
 
 async fn state(State(ui): State<Arc<Ui>>, Path(namespace): Path<String>) -> Answer {
-    let policies: Api<TelemetryPolicy> = Api::namespaced(ui.client.clone(), &namespace);
+    let policies: Api<TelemetryOverridePolicy> = Api::namespaced(ui.client.clone(), &namespace);
     let overrides: Api<TelemetryOverride> = Api::namespaced(ui.client.clone(), &namespace);
     let all = ListParams::default();
     let (policies, overrides) = tokio::join!(policies.list(&all), overrides.list(&all));

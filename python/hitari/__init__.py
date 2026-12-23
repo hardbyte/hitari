@@ -1,7 +1,7 @@
-"""Raises the level of a running service's logs and spans for a while, without a restart.
+"""Changes the level of a running service's logs and spans for a while, without a restart.
 
 A service keeps its usual level. The `Dial` asks Hītari's control service every few seconds
-whether an override wants more from it, and goes back by itself when the override ends. That
+whether an override wants more or less from it, and goes back by itself when the override ends. That
 works without the control service too, since each override comes with its end.
 
     dial = Dial("shop")
@@ -43,14 +43,16 @@ BY_NAME = (
     "requests",
     "urllib3",
 )
-"""Libraries that carry the telemetry itself, or run under it. An override that names no module
-leaves them alone, because each export would cause more records. One that names them raises
-them."""
+"""Libraries that carry the telemetry itself, or run under it. An override that doesn't name
+them leaves them alone, because each export would cause more records."""
 
 
 class _Raised(Protocol):
     def update(self) -> None:
         """Makes the change that the overrides now in force need."""
+
+    def usual_levels(self) -> list[tuple[str, int]]:
+        """The levels at other times, by the starts of names. The empty one is for all others."""
 
 
 class Dial:
@@ -60,7 +62,7 @@ class Dial:
     Kubernetes namespace comes from `POD_NAMESPACE`, or else from the service account that
     Kubernetes mounts, unless `namespace` says it. Without any of these it is `default`.
 
-    `never` has modules that no override can raise, such as one that logs credentials. Each is
+    `never` has modules that no override changes, such as one that logs credentials. Each is
     the start of a logger's name. Each output gets at most `extra_per_second` records beyond
     the usual, or 1,000 when it is None.
     """
@@ -81,19 +83,19 @@ class Dial:
         self._answered = threading.Event()
 
     def logging(self, *handlers: logging.Handler) -> None:
-        """Raises the loggers of the standard library, for these handlers.
+        """Lets overrides change the loggers of the standard library, for these handlers.
 
         Without any, it is for those that the root logger has now. A handler that no logger has
-        gets only what an override adds. Other handlers never get more than usual.
+        gets only what an override adds. Other handlers get what they usually do.
         """
         from hitari._logging import RaisedLogging
 
         self._add(RaisedLogging(self._state, handlers or tuple(logging.root.handlers)))
 
     def loguru(self, sink: Any, **options: Any) -> int:
-        """`loguru.logger.add` for a sink that overrides can raise.
+        """`loguru.logger.add` for a sink that overrides can change.
 
-        It takes the same options, and returns the same. To raise a file, open it yourself: two
+        It takes the same options, and returns the same. For a file, open it yourself: two
         writers can't share a file that loguru rotates.
         """
         from hitari._loguru import RaisedLoguru
@@ -103,7 +105,7 @@ class Dial:
         return raised.usual
 
     def logging_to_loguru(self) -> None:
-        """Raises the loggers of the standard library, and writes what that adds to loguru.
+        """Lets overrides add records of the standard library's loggers, and writes them to loguru.
 
         This is for a service that logs with loguru, whose libraries use `logging`. What such
         libraries usually write stays where it goes now.
@@ -134,7 +136,7 @@ class Dial:
         return RaisedTracerProvider(self._state, provider, _number(level))
 
     def follow(self, url: str) -> None:
-        """Asks the control service at `url` what to raise, from a thread of its own. Only
+        """Asks the control service at `url` for levels, from a thread of its own. Only
         `http` is supported.
 
         It goes on in processes that are forked from this one.
@@ -162,6 +164,7 @@ class Dial:
         with self._lock:
             self._raised.append(raised)
             raised.update()
+            self._state.set_usual(self._raised[0].usual_levels())
 
     def _update(self) -> None:
         with self._lock:
@@ -170,6 +173,9 @@ class Dial:
                     raised.update()
                 except Exception:
                     _log.warning("Can't change a level", exc_info=True)
+            if self._raised:
+                # The first is what the service itself writes with.
+                self._state.set_usual(self._raised[0].usual_levels())
 
     def _forked(self) -> None:
         # Threads don't survive a fork, and the lock may have been held.

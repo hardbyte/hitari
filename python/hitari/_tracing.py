@@ -29,7 +29,7 @@ class RaisedTracerProvider(trace.TracerProvider):
         if lowest is None or self._number < lowest:
             return False
         find = finder(own or {}, context)
-        return self._output.add(name, self._number, find)
+        return self._output.lets(name, self._number, False, True, find)
 
 
 class _Tracer(trace.Tracer):
