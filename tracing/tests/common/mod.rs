@@ -172,6 +172,7 @@ impl Service {
         tracing::trace!(target: "shop", "trace");
         tracing::debug!(target: "h2::client", "transport");
         tracing::debug!(target: "opentelemetry_sdk", "exporter");
+        tracing::trace!(target: "tokio::task::waker", "runtime");
         self.output.take()
     }
 }

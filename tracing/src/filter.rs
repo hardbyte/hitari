@@ -55,6 +55,8 @@ impl DialFilter {
     fn has_room(&self) -> bool {
         let second = self.shared.started.elapsed().as_secs() << 32;
         let limit = u64::from(self.shared.extra_per_second);
+        // Its new name, `try_update`, needs a recent Rust.
+        #[allow(deprecated)]
         let taken = self.window.fetch_update(Relaxed, Relaxed, |window| {
             let used = match window >> 32 == second >> 32 {
                 true => window & u64::from(u32::MAX),

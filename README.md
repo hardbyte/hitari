@@ -70,7 +70,8 @@ shows what is raised, by whom and for how long.
 - **An override can't be edited.** End it and make another one.
 - **Only whoever made it, or an approver, can end it early.**
 - **Without a module, it raises all of them,** except the libraries that carry the telemetry
-  itself, such as `h2` and `tonic`. Those log more with each export. `--target h2` raises them.
+  itself, such as `h2` and `tonic`, and Tokio. The first log more with each export, and Tokio
+  writes thousands of records a second for tokio-console. `--target h2` raises one of them.
 - **An attribute is a field of an event, or of a span around it.** With several, an event and the
   spans around it must have all of them between them.
 - **It covers requests that start after it.** The attributes of older spans are not known.
