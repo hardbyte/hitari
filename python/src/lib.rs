@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use hitari_core::{
     EXTRA_PER_SECOND, Follower as CoreFollower, Found, Level, Output as CoreOutput, Override,
-    Record,
+    Record, Signal,
 };
 use pyo3::prelude::*;
 
@@ -28,6 +28,14 @@ fn number(level: Level) -> i64 {
         Level::Info => 20,
         Level::Debug => 10,
         Level::Trace => 1,
+    }
+}
+
+fn signal(name: &str) -> PyResult<Signal> {
+    match name {
+        "logs" => Ok(Signal::Logs),
+        "traces" => Ok(Signal::Traces),
+        _ => Err(pyo3::exceptions::PyValueError::new_err("logs or traces")),
     }
 }
 
@@ -55,15 +63,16 @@ impl State {
         Self(Arc::new(state))
     }
 
-    fn output(&self) -> Output {
-        Output {
+    /// What it is for is `logs` or `traces`, as in the methods below.
+    fn output(&self, of: &str) -> PyResult<Output> {
+        Ok(Output {
             state: self.0.clone(),
-            output: self.0.output(),
-        }
+            output: self.0.output(signal(of)?),
+        })
     }
 
     /// Tells the usual levels of some targets. The empty one is for all others.
-    fn set_usual(&self, levels: Vec<(String, i64)>) {
+    fn set_usual(&self, of: &str, levels: Vec<(String, i64)>) -> PyResult<()> {
         let text = |(name, lowest): &(String, i64)| {
             let level = match lowest {
                 51.. => Level::Off,
@@ -75,28 +84,32 @@ impl State {
             }
         };
         let text: Vec<_> = levels.iter().map(text).collect();
-        self.0.usual.store(Arc::new(text.join(",")));
+        self.0.set_usual(signal(of)?, text.join(","));
+        Ok(())
     }
 
     /// The lowest level that is asked for in any target. None when nothing is.
-    fn lowest(&self) -> Option<i64> {
+    fn lowest(&self, of: &str) -> PyResult<Option<i64>> {
+        let signal = signal(of)?;
         let overrides = self.0.overrides();
-        let levels = overrides.iter().filter_map(|o| o.levels.as_ref()?.most());
-        levels.max().map(number)
+        let levels = overrides.iter().filter_map(|o| o.levels(signal)?.most());
+        Ok(levels.max().map(number))
     }
 
     /// The lowest level that is asked for in this target.
-    fn lowest_for(&self, target: &str) -> Option<i64> {
+    fn lowest_for(&self, of: &str, target: &str) -> PyResult<Option<i64>> {
+        let signal = signal(of)?;
         let overrides = self.0.overrides();
-        let levels = overrides.iter().filter_map(|o| o.level_for(target));
-        levels.max().map(number)
+        let levels = overrides.iter().filter_map(|o| o.level_for(signal, target));
+        Ok(levels.max().map(number))
     }
 
     /// The starts of targets that are asked for by name.
-    fn targets(&self) -> Vec<String> {
+    fn targets(&self, of: &str) -> PyResult<Vec<String>> {
+        let signal = signal(of)?;
         let overrides = self.0.overrides();
-        let names = overrides.iter().flat_map(|o| o.names());
-        names.map(str::to_owned).collect()
+        let names = overrides.iter().flat_map(|o| o.names(signal));
+        Ok(names.map(str::to_owned).collect())
     }
 
     /// The names of what is in force.
@@ -190,7 +203,8 @@ impl Follower {
 
     /// Seconds.
     fn pause(&self) -> f64 {
-        self.follower.lock().unwrap().pause().as_secs_f64()
+        let follower = self.follower.lock().unwrap();
+        follower.pause(&self.state).as_secs_f64()
     }
 }
 

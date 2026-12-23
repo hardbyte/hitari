@@ -1,4 +1,4 @@
-"""Changes the level of a running service's logs and spans for a while, without a restart.
+"""Changes the levels of a running service's logs and traces for a while, without a restart.
 
 A service keeps its usual level. The `Dial` asks Hītari's control service every few seconds
 whether an override wants more or less from it, and goes back by itself when the override ends. That
@@ -16,6 +16,7 @@ import os
 import socket
 import threading
 import time
+import traceback
 import weakref
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -125,15 +126,19 @@ class Dial:
     ) -> TracerProvider:
         """A provider for spans that are too detailed to make at all times.
 
-        Its tracers make a span only while an override raises the tracer's name to `level`. It
-        wraps `provider`, or else the global one.
+        Its tracers make a span only while the `traces` of an override are at `level` or more
+        for the tracer's name. It wraps `provider`, or else the global one. Spans of other
+        tracers are always made, and no override changes that.
         """
         from opentelemetry import trace
 
         from hitari._tracing import RaisedTracerProvider
 
         provider = provider or trace.get_tracer_provider()
-        return RaisedTracerProvider(self._state, provider, _number(level))
+        number = _number(level)
+        # One level less detailed than its spans.
+        self._state.set_usual("traces", [("", number + 10)])
+        return RaisedTracerProvider(self._state, provider, number)
 
     def follow(self, url: str) -> None:
         """Asks the control service at `url` for levels, from a thread of its own. Only
@@ -164,7 +169,7 @@ class Dial:
         with self._lock:
             self._raised.append(raised)
             raised.update()
-            self._state.set_usual(self._raised[0].usual_levels())
+            self._state.set_usual("logs", self._raised[0].usual_levels())
 
     def _update(self) -> None:
         with self._lock:
@@ -175,7 +180,7 @@ class Dial:
                     _log.warning("Can't change a level", exc_info=True)
             if self._raised:
                 # The first is what the service itself writes with.
-                self._state.set_usual(self._raised[0].usual_levels())
+                self._state.set_usual("logs", self._raised[0].usual_levels())
 
     def _forked(self) -> None:
         # Threads don't survive a fork, and the lock may have been held.
@@ -195,34 +200,41 @@ class Dial:
         thread.start()
 
     def _follow(self, follower: Follower) -> None:
-        reached = True
-        while True:
-            # An end doesn't wait for an answer.
-            if follower.expire():
-                self._changed()
-            if self._stopped.is_set():
-                if not self._state.names():
-                    return
-                time.sleep(max(follower.pause(), 0.05))
-                continue
+        self._reached = True
+        while not self._stopped.is_set() or self._state.names():
             try:
-                is_changed = follower.ask()
-                reached = True
-            except ConnectionError as error:
-                if reached:
-                    _log.warning("Can't ask about overrides, trying again: %s", error)
-                is_changed = reached = False
-            if is_changed:
-                self._changed()
+                self._round(follower)
+            except Exception:
+                # What this logs goes through the service's own filters. If one of them fails,
+                # overrides still have to start and end. Logging it could fail again.
+                traceback.print_exc()
+            if self._stopped.is_set():
+                time.sleep(max(follower.pause(), 0.05))
             else:
-                # There can be new loggers.
-                self._update()
-            if reached:
-                self._answered.set()
-            self._stopped.wait(follower.pause())
+                self._stopped.wait(follower.pause())
 
-    def _changed(self) -> None:
+    def _round(self, follower: Follower) -> None:
+        # An end doesn't wait for an answer.
+        if follower.expire():
+            self._update()
+            self._tell()
+        if self._stopped.is_set():
+            return
+        try:
+            is_changed = follower.ask()
+        except ConnectionError as error:
+            was_reached, self._reached = self._reached, False
+            if was_reached:
+                _log.warning("Can't ask about overrides, trying again: %s", error)
+            return
+        self._reached = True
+        # Without a change there can still be new loggers.
         self._update()
+        self._answered.set()
+        if is_changed:
+            self._tell()
+
+    def _tell(self) -> None:
         names = self._state.names()
         _log.info("Changed the level of this service's telemetry: %s", names)
 

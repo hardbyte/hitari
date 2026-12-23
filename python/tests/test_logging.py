@@ -24,7 +24,7 @@ def dial(**options):
 def test_one_module_is_raised_and_goes_back_by_itself(root, kept, control, follow):
     prices, cards = logging.getLogger("t1.prices"), logging.getLogger("t1.cards")
     shop = dial()
-    control.raise_to(seconds=3, level="t1.prices=debug")
+    control.ask(seconds=3, logs="t1.prices=debug")
     follow(shop)
     kept.kept.clear()
     prices.debug("a price")
@@ -32,7 +32,7 @@ def test_one_module_is_raised_and_goes_back_by_itself(root, kept, control, follo
     cards.debug("a card")
     cards.info("usual")
     assert kept.kept == ["a price", "usual"]
-    until(lambda: control.report().get("added", 0) == 1)
+    until(lambda: control.report().get("logsAdded", 0) == 1)
     assert control.questions[-1]["instance"].endswith(f":{os.getpid()}")
     control.overrides = []
     until(lambda: not prices.isEnabledFor(logging.DEBUG))
@@ -41,14 +41,32 @@ def test_one_module_is_raised_and_goes_back_by_itself(root, kept, control, follo
 
 def test_it_ends_without_the_control_service(root, kept, control, follow):
     log = logging.getLogger("t2")
-    control.raise_to(seconds=3, level="t2=debug")
+    control.ask(seconds=3, logs="t2=debug")
     follow(dial())
     control.server.shutdown()
     control.server.server_close()
     assert log.isEnabledFor(logging.DEBUG)
-    end = control.overrides[0]["expiresAt"]
+    end = control.overrides[0]["endsAt"]
     until(lambda: not log.isEnabledFor(logging.DEBUG))
-    assert end <= time.time() < end + 1
+    # The time that the answer took is taken off.
+    assert end - 0.1 <= time.time() < end + 1
+
+
+def test_a_filter_that_fails_keeps_nothing_in_force(root, kept, control, follow, capfd):
+    """What the library logs goes through the service's own filters too."""
+    log = logging.getLogger("t2b")
+
+    def needs_an_id(record):
+        record.request_id = record.args["id"]
+        return True
+
+    kept.addFilter(needs_an_id)
+    control.ask(seconds=3, logs="t2b=debug")
+    follow(dial())
+    until(lambda: not log.isEnabledFor(logging.DEBUG))
+    control.ask(seconds=60, logs="t2b=debug")
+    until(lambda: log.isEnabledFor(logging.DEBUG))
+    assert "needs_an_id" in capfd.readouterr().err
 
 
 def test_levels_that_the_service_set_stay_the_usual(root, kept, control, follow):
@@ -56,11 +74,11 @@ def test_levels_that_the_service_set_stay_the_usual(root, kept, control, follow)
     quiet.setLevel(logging.ERROR)
     strict = Kept(logging.WARNING)
     root.addHandler(strict)
-    control.raise_to(level="t3.loud=debug")
+    control.ask(logs="t3.loud=debug")
     follow(dial())
     kept.kept.clear()
     quiet.warning("not wanted")
-    usual = control.questions[-1]["usual"].split(",")
+    usual = control.questions[-1]["usualLogs"].split(",")
     assert usual[0] == "info" and "t3.quiet=error" in usual
     logging.getLogger("t3.loud").debug("added")
     logging.getLogger("t3.loud").info("added too")
@@ -72,7 +90,7 @@ def test_levels_that_the_service_set_stay_the_usual(root, kept, control, follow)
 def test_other_handlers_get_no_more_than_usual(root, kept, control, follow):
     mail = Kept(logging.DEBUG)
     logging.getLogger("t4").addHandler(mail)
-    control.raise_to(level="t4=debug")
+    control.ask(logs="t4=debug")
     follow(dial())
     logging.getLogger("t4").debug("added")
     logging.getLogger("t4").info("usual")
@@ -83,7 +101,7 @@ def test_other_handlers_get_no_more_than_usual(root, kept, control, follow):
 def test_attributes(root, kept, control, follow):
     log = logging.getLogger("t5")
     both = [equal("customer", "42"), equal("is_new", "true")]
-    control.raise_to(level="t5=debug", when={"all": both})
+    control.ask(logs="t5=debug", when={"all": both})
     follow(dial())
     kept.kept.clear()
     log.debug("yes", extra={"customer": 42, "is_new": True})
@@ -94,7 +112,7 @@ def test_attributes(root, kept, control, follow):
 
 def test_limit(root, kept, control, follow):
     log = logging.getLogger("t6")
-    control.raise_to(level="t6=debug")
+    control.ask(logs="t6=debug")
     follow(dial(extra_per_second=10))
     kept.kept.clear()
     for _ in range(1000):
@@ -105,29 +123,29 @@ def test_limit(root, kept, control, follow):
 
 
 def test_carriers_are_only_raised_by_name(root, kept, control, follow):
-    control.raise_to()
+    control.ask(logs="debug")
     follow(dial())
     kept.kept.clear()
     logging.getLogger("httpx").debug("headers")
     logging.getLogger("t7").debug("added")
     assert kept.kept == ["added"]
-    control.raise_to(name="y", level="httpx=debug")
+    control.ask(name="y", logs="httpx=debug")
     until(lambda: control.report("y"))
     logging.getLogger("httpx").debug("headers")
     assert kept.kept[-1] == "headers"
 
 
 def test_never(root, kept, control, follow):
-    control.raise_to(level="t8.secrets=debug")
+    control.ask(logs="t8.secrets=debug")
     follow(dial(never=["t8.secrets"]))
     logging.getLogger("t8.secrets").debug("a key")
     assert "a key" not in kept.kept
     until(control.report)
-    assert control.report()["problem"] == "this service never changes t8.secrets"
+    assert control.report()["problem"] == {"cause": "never", "about": "t8.secrets"}
 
 
 def test_logger_that_is_made_later(root, kept, control, follow):
-    control.raise_to(level="t9=debug")
+    control.ask(logs="t9=debug")
     follow(dial())
     assert logging.getLogger("t9.new").isEnabledFor(logging.DEBUG)
     # One that doesn't take its level from the one above is found soon.
@@ -136,7 +154,7 @@ def test_logger_that_is_made_later(root, kept, control, follow):
 
 
 def test_a_forked_process_follows_too(root, kept, control, follow):
-    control.raise_to(level="t10=debug")
+    control.ask(logs="t10=debug")
     follow(dial())
     pid = os.fork()
     if pid == 0:
@@ -151,7 +169,7 @@ def test_less_than_usual(root, kept, control, follow):
     mail = Kept()
     logging.getLogger("t11").addHandler(mail)
     noisy = {"attribute": {"name": "message", "is": "startsWith", "value": "tick"}}
-    control.raise_to(level="t11=warn", seconds=4, when=noisy)
+    control.ask(logs="t11=warn", seconds=4, when=noisy)
     follow(dial())
     log = logging.getLogger("t11")
     kept.kept.clear()
@@ -165,7 +183,7 @@ def test_less_than_usual(root, kept, control, follow):
     )
     assert kept.kept == ["tick 2", "a price"]
     assert mail.kept[0] == "tick 1"
-    until(lambda: control.report().get("removed") == 1)
+    until(lambda: control.report().get("logsRemoved") == 1)
     until(lambda: not kept.filters)
     log.info("tick %d", 3)
     assert kept.kept[-1] == "tick 3"

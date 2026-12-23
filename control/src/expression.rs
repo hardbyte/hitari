@@ -35,11 +35,28 @@ pub fn condition(text: &str) -> Result<Condition> {
                 Some(_) => ". Write &&, || and !",
                 None => "",
             };
-            format!("at character {}: {}{hint}", error.pos.1.max(1), error.msg)
+            format!("{}{hint}", what_is_wrong(text, error.pos, &error.msg))
         })?;
     let condition = read(&parsed.expr, 0)?;
     condition.targets()?;
     Ok(condition)
+}
+
+/// The parser's own words name the tokens of its grammar, which say little to whoever wrote this.
+fn what_is_wrong(text: &str, (line, column): (isize, isize), error: &str) -> String {
+    if let Some((before, _)) = error.split_once("'<EOF>'") {
+        let missing = before.split_once("missing ").map(|(_, token)| token);
+        let missing = missing.and_then(|token| token.strip_suffix(" at "));
+        return format!("{} is missing at the end", missing.unwrap_or("something"));
+    }
+    let (line, column) = (line.max(1) as usize, column.max(1) as usize);
+    let rest = text.lines().nth(line - 1).unwrap_or_default();
+    let rest: String = rest.chars().skip(column - 1).take(20).collect();
+    let line = match line {
+        1 => String::new(),
+        line => format!(" of line {line}"),
+    };
+    format!("it can't be read from character {column}{line} on, which is {rest}")
 }
 
 fn read(expr: &Expr, depth: usize) -> Result<Condition> {
@@ -280,8 +297,15 @@ mod tests {
     #[test]
     fn what_a_service_cannot_check_is_refused_with_a_reason() {
         for (text, why) in [
-            ("", "at character"),
-            ("customer.id = 42", "Write == to compare"),
+            ("", "something is missing at the end"),
+            ("id ==", "something is missing at the end"),
+            ("(id == 1", "')' is missing at the end"),
+            ("a == 1 b", "from character 8 on, which is b"),
+            ("a == 1 &&\n ~", "from character 2 of line 2 on, which is ~"),
+            (
+                "customer.id = 42",
+                "13 on, which is = 42. Write == to compare",
+            ),
             ("a == 1 and b == 2", "Write &&, || and !"),
             (r#"a.matches("x.*")"#, "no matches() here"),
             ("size(a) > 3", "can use"),

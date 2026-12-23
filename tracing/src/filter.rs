@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use hitari_core::{Found, Output, Override, Record};
+use hitari_core::{Found, Level, Output, Override, Record, Signal};
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::Interest;
 use tracing::{Event, Metadata};
@@ -14,7 +14,7 @@ use crate::Shared;
 use crate::search::{Search, level, level_filter, possible};
 use crate::spans::around;
 
-/// See [`Dial::filter`](crate::Dial::filter).
+/// See [`Dial::logs`](crate::Dial::logs) and [`Dial::traces`](crate::Dial::traces).
 pub struct DialFilter {
     shared: Arc<Shared>,
     usual: Targets,
@@ -22,9 +22,13 @@ pub struct DialFilter {
 }
 
 impl DialFilter {
-    pub(crate) fn new(shared: Arc<Shared>, usual: Targets) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>, signal: Signal, usual: Targets) -> Self {
+        // The first is what the service itself writes with.
+        if shared.state.usual(signal).is_none() {
+            shared.state.set_usual(signal, usual.to_string());
+        }
         Self {
-            output: shared.state.output(),
+            output: shared.state.output(signal),
             shared,
             usual,
         }
@@ -44,10 +48,14 @@ impl DialFilter {
         self.output.lets(&self.shared.state, record, find)
     }
 
-    /// A usual span always stays. Without it, the spans of other services would lose their
-    /// place in the trace.
+    /// In logs, the usual spans say where a record comes from, so they always stay.
     fn is_kept(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.is_span() && self.is_usual(metadata)
+        self.output.signal() == Signal::Logs && metadata.is_span() && self.is_usual(metadata)
+    }
+
+    /// The level that an override asks for here.
+    fn level_for(&self, change: &Override, target: &str) -> Option<Level> {
+        change.level_for(self.output.signal(), target)
     }
 }
 
@@ -61,7 +69,7 @@ impl<S> Filter<S> for DialFilter {
         let overrides = self.shared.state.overrides();
         let mut levels = overrides
             .iter()
-            .filter_map(|change| change.level_for(metadata.target()));
+            .filter_map(|change| self.level_for(change, metadata.target()));
         // Whether one of them may decide otherwise than the usual level.
         if levels.any(|most| (own <= most) != is_usual) {
             Interest::sometimes()
@@ -85,7 +93,8 @@ impl<S> Filter<S> for DialFilter {
         // `event_enabled` decides.
         let (target, own) = (metadata.target(), level(*metadata.level()));
         let is_possible = |change: &Override| {
-            change.level_for(target).is_some_and(|most| own <= most)
+            self.level_for(change, target)
+                .is_some_and(|most| own <= most)
                 && change.may_hold(target, around(change), possible(change, metadata))
         };
         self.is_usual(metadata)
@@ -118,7 +127,7 @@ impl<S> Filter<S> for DialFilter {
         let overrides = self.shared.state.overrides();
         let levels = overrides
             .iter()
-            .filter_map(|change| change.levels.as_ref()?.most());
+            .filter_map(|change| change.levels(self.output.signal())?.most());
         let usual = self.usual.iter().map(|(_, level)| level);
         usual
             .chain(self.usual.default_level())

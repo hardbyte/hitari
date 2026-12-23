@@ -18,7 +18,7 @@ use hitari_control::crd::{
     TelemetryOverrideStatus,
 };
 use hitari_control::instances::{Answer, Ask, Instances, Question};
-use hitari_control::overrides::{self, Situation, is_in_force, is_over};
+use hitari_control::overrides::{self, Situation, Wanted, is_in_force, is_over};
 use k8s_openapi::NamespaceResourceScope;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{DeleteParams, PostParams, Preconditions};
@@ -95,8 +95,8 @@ fn note_end(change: &TelemetryOverride) {
     let status = change.status.clone().unwrap_or_default();
     if !is_over(&status) {
         let name = ObjectRef::from_obj(change);
-        let (by, reason) = (&change.spec.requested_by, &change.spec.reason);
-        tracing::info!("override" = %name, by, reason, "Ended early");
+        let (made_by, reason) = (&change.spec.requested_by, &change.spec.reason);
+        tracing::info!("override" = %name, made_by, reason, "Ended early");
     }
 }
 
@@ -143,14 +143,16 @@ async fn answer(
             && is_in_force(status, now)
             && let Some(policy) = control.policy(&change)
             && let Some(expires_at) = &status.expires_at
-            && let Ok((levels, when)) = overrides::read(&change.spec)
+            && let Ok(Wanted { logs, traces, when }) = overrides::read(&change.spec)
         {
             asks.push(Ask {
                 name: change.name_any(),
-                levels,
+                uid: change.uid().unwrap_or_default(),
+                logs,
+                traces,
                 except: policy.spec.except.clone(),
                 when,
-                expires_at: expires_at.0.as_second(),
+                ends_in: expires_at.0.duration_since(now).as_secs_f64(),
             });
         }
     }
@@ -230,7 +232,8 @@ impl Control {
             let namespace = change.namespace().unwrap_or_default();
             let seen = || {
                 let service = &change.spec.service;
-                self.instances.seen(&namespace, service, &change.name_any())
+                let uid = change.uid().unwrap_or_default();
+                self.instances.seen(&namespace, service, &uid)
             };
             let policy = self.policy(&change);
             let count = active.entry(holder(&change)).or_default();

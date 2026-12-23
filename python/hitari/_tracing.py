@@ -1,4 +1,4 @@
-"""Spans that are only made while they are raised."""
+"""Spans that are only made while an override asks for them."""
 
 from __future__ import annotations
 
@@ -18,14 +18,14 @@ class RaisedTracerProvider(trace.TracerProvider):
         self._state = state
         self._provider = provider
         self._number = number
-        self._output = state.output()
+        self._output = state.output("traces")
 
     def get_tracer(self, instrumenting_module_name: str, *args: Any, **kwargs: Any) -> trace.Tracer:
         tracer = self._provider.get_tracer(instrumenting_module_name, *args, **kwargs)
         return _Tracer(self, tracer, instrumenting_module_name)
 
     def is_added(self, name: str, own: Any, context: otel.Context | None) -> bool:
-        lowest = self._state.lowest()
+        lowest = self._state.lowest("traces")
         if lowest is None or self._number < lowest:
             return False
         find = finder(own or {}, context)
