@@ -199,6 +199,10 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 - **It has a limit.** Each output of an instance gets at most 1,000 extra records, spans and
   events on spans a second. The status says how many were skipped. `Dial::with_extra_per_second` changes it, or
   `extra_per_second` in Python.
+- **What it adds can push out usual logs.** An exporter keeps records in a queue and drops what doesn't
+  fit, so a slow collector loses usual records too. The status still counts what the queue drops. For
+  logs, give what is added [a queue of its own](tracing/README.md#a-queue-for-extra-logs). For traces
+  that isn't possible yet, so keep the limit low if the collector has little room.
 - **Secrets.** Detailed levels can log passwords, tokens and personal data, and Hītari can't
   recognise them. So redact in the pipeline, as for all other logs. Standard output doesn't pass
   through that. A policy can also limit the level or leave out modules, and `Dial::with_never`, or

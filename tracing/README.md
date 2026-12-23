@@ -47,3 +47,22 @@ that up. Without an override, the usual levels hold.
 - **Remove an `EnvFilter` that is for all layers.** It would drop what an override adds.
 - **The usual spans always stay in logs,** as they say where a record belongs. In traces, a level can
   hold them back. The spans inside then belong to the one around it.
+
+## A queue for extra logs
+
+OpenTelemetry's batch exporter has room for 2,048 records, and drops the rest. When the collector is
+slow, the extra records of an override can take the place of usual ones. To prevent that, export
+them through a second provider, which has its own queue:
+
+```rust
+let usual = SdkLoggerProvider::builder().with_batch_exporter(exporter()?).build();
+let extra = SdkLoggerProvider::builder().with_batch_exporter(exporter()?).build();
+tracing_subscriber::registry()
+    .with(dial.spans())
+    .with(OpenTelemetryTracingBridge::new(&usual).with_filter(dial.logs().without_extra()))
+    .with(OpenTelemetryTracingBridge::new(&extra).with_filter(dial.logs().only_extra()))
+    .init();
+```
+
+Give both the same resource. This is for logs only. For traces, the spans of both layers would have
+to end up in the same trace, and OpenTelemetry's layer can't do that.

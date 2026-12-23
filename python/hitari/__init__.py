@@ -14,10 +14,12 @@ from __future__ import annotations
 import logging
 import os
 import socket
+import sys
 import threading
 import time
 import traceback
 import weakref
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hitari import _attributes
@@ -46,6 +48,21 @@ BY_NAME = (
 )
 """Libraries that carry the telemetry itself, or run under it. An override that doesn't name
 them leaves them alone, because each export would cause more records."""
+
+
+def _start_real_thread() -> Callable[..., Any] | None:
+    """What starts a thread, where gevent or eventlet has replaced threads.
+
+    All of a process's work shares one thread there. A question to a control service that doesn't
+    answer would hold it up until the question is given up.
+    """
+    gevent = sys.modules.get("gevent.monkey")
+    if gevent is not None and gevent.is_module_patched("threading"):
+        return gevent.get_original("_thread", "start_new_thread")
+    eventlet = sys.modules.get("eventlet.patcher")
+    if eventlet is not None and eventlet.is_monkey_patched("thread"):
+        return eventlet.original("_thread").start_new_thread
+    return None
 
 
 class _Raised(Protocol):
@@ -81,6 +98,7 @@ class Dial:
         self._usual_spans: int | None = None
         self._lock = threading.Lock()
         self._url: str | None = None
+        self._follower: Follower | None = None
         self._stopped = threading.Event()
         self._answered = threading.Event()
 
@@ -221,7 +239,7 @@ class Dial:
     def _start(self) -> None:
         # Several processes can share a host name, which is the name of the pod.
         instance = f"{socket.gethostname()}:{os.getpid()}"
-        follower = Follower(self._state, self._url, instance)
+        self._follower = follower = Follower(self._state, self._url, instance)
         thread = threading.Thread(
             target=self._follow, args=(follower,), name="hitari-dial", daemon=True
         )
@@ -229,7 +247,8 @@ class Dial:
 
     def _follow(self, follower: Follower) -> None:
         self._reached = True
-        while not self._stopped.is_set() or self._state.names():
+        # What gevent runs goes on in a forked process, where another follower takes over.
+        while self._follower is follower and (not self._stopped.is_set() or self._state.names()):
             try:
                 self._round(follower)
             except Exception:
@@ -241,6 +260,27 @@ class Dial:
             else:
                 self._stopped.wait(follower.pause())
 
+    def _ask(self, follower: Follower) -> bool:
+        start = _start_real_thread()
+        if start is None:
+            return follower.ask()
+        answers: list[bool | Exception] = []
+
+        def ask() -> None:
+            try:
+                answers.append(follower.ask())
+            except Exception as error:
+                answers.append(error)
+
+        start(ask, ())
+        # A fork may leave the thread behind.
+        while not answers and self._follower is follower:
+            time.sleep(0.02)
+        answer = answers[0] if answers else False
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
     def _round(self, follower: Follower) -> None:
         # An end doesn't wait for an answer.
         if follower.expire():
@@ -249,11 +289,13 @@ class Dial:
         if self._stopped.is_set():
             return
         try:
-            is_changed = follower.ask()
+            is_changed = self._ask(follower)
         except ConnectionError as error:
             was_reached, self._reached = self._reached, False
             if was_reached:
                 _log.warning("Can't ask about overrides, trying again: %s", error)
+            return
+        if self._follower is not follower:
             return
         self._reached = True
         # Without a change there can still be new loggers.

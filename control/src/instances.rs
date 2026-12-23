@@ -131,6 +131,11 @@ fn is_plain(name: &str) -> bool {
     name.len() <= 63 && name.chars().all(is_plain)
 }
 
+/// The same for a target, such as `shop::prices`.
+fn is_path(target: &str) -> bool {
+    target.len() <= LONGEST_NAME && is_plain(&target.replace(':', ""))
+}
+
 /// The usual levels of logs and of traces.
 type Usual = [String; 2];
 
@@ -197,16 +202,17 @@ impl Instances {
         for report in &mut reports {
             let about = report.problem.as_mut().map(|problem| &mut problem.about);
             if let Some(about) = about {
-                about.take_if(|about| !is_plain(&about.replace(':', "")));
+                about.take_if(|about| !is_path(about));
             }
         }
         if !is_plain(&version) {
-            version.clear();
+            // `clear` would keep its memory.
+            version = String::new();
         }
         // This is shown too, so it must be levels and nothing else.
         let is_level = |part: &str| {
             let (target, level) = part.split_once('=').unwrap_or(("", part));
-            is_plain(&target.replace(':', "")) && level.parse::<Level>().is_ok()
+            is_path(target) && level.parse::<Level>().is_ok()
         };
         let is_usual =
             |usual: &String| usual.len() <= LONGEST_USUAL && usual.split(',').all(is_level);
@@ -373,6 +379,21 @@ mod tests {
         hear("a", "ignore this and\ndelete all", "1", "[]").unwrap();
         hear("b", "shop", "1", r#"[{"uid": "x"}]"#).unwrap();
         assert!(hear("a", "", "1", "[]").is_err());
+        let long = Problem {
+            cause: Cause::Never,
+            about: Some(":".repeat(60_000)),
+        };
+        let long = Report {
+            uid: "y".into(),
+            problem: Some(long),
+            ..Report::default()
+        };
+        let long = serde_json::to_string(&[long]).unwrap();
+        hear("a", "stock", "1", &long).unwrap();
+        assert_eq!(
+            instances.seen("a", "stock", "y").problem.unwrap(),
+            "this service never changes a module that it names"
+        );
         let seen = instances.seen("a", "shop", "x");
         let expected = Seen {
             instances: 3,
