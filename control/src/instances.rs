@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use hitari_core::{Condition, Level, Levels};
+use hitari_core::{Cause, Condition, Level, Levels, Problem, Report};
 use serde::{Deserialize, Serialize};
 
 use crate::crd::Service;
@@ -14,9 +14,16 @@ use crate::crd::Service;
 const ASK_EVERY: u64 = 5;
 /// One that was not heard of for longer than this stopped.
 const HEARD_OF_FOR: Duration = Duration::from_secs(3 * ASK_EVERY + 1);
-const MOST_INSTANCES: usize = 50_000;
+/// The rest is not counted, but still gets its answers. These limits keep the memory that anyone can
+/// take up here well below what the chart gives.
+const MOST_INSTANCES: usize = 20_000;
+/// Of one instance.
+const MOST_REPORTS: usize = 100;
+const MOST_REPORTS_IN_ALL: usize = 100_000;
 const LONGEST_NAME: usize = 253;
-const LONGEST_PROBLEM: usize = 200;
+const LONGEST_UID: usize = 36;
+/// More than this is not a number in Kubernetes, and it would refuse the whole status.
+const MOST: u64 = i64::MAX as u64;
 const LONGEST_USUAL: usize = 1000;
 /// How many names of other services a message offers.
 const MOST_OTHERS: usize = 10;
@@ -28,30 +35,15 @@ pub struct Question {
     pub namespace: String,
     pub service: String,
     pub instance: String,
+    /// Of its library.
+    #[serde(default)]
+    pub version: String,
     /// Its levels without overrides.
     #[serde(default)]
     pub usual: String,
     /// The overrides that are in force in this instance.
     #[serde(default)]
     pub overrides: Vec<Report>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Report {
-    pub name: String,
-    #[serde(default)]
-    pub added: u64,
-    #[serde(default)]
-    pub spans: u64,
-    #[serde(default)]
-    pub removed: u64,
-    #[serde(default)]
-    pub skipped: u64,
-    /// The instance can't follow it.
-    #[serde(default)]
-    pub is_refused: bool,
-    pub problem: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,12 +57,13 @@ pub struct Answer {
 #[serde(rename_all = "camelCase")]
 pub struct Ask {
     pub name: String,
+    pub uid: String,
     pub levels: Levels,
     pub except: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<Condition>,
-    /// Unix seconds.
-    pub expires_at: i64,
+    /// Seconds from now.
+    pub ends_in: f64,
 }
 
 impl Answer {
@@ -97,6 +90,27 @@ pub struct Seen {
     pub problem: Option<String>,
     /// When there are no instances: the services that do ask in the same namespace.
     pub others: Vec<String>,
+}
+
+/// What stands in the way in an instance. Only known words and plain names of it are used.
+fn say(problem: &Problem, version: &str) -> String {
+    let about = problem.about.as_deref();
+    match problem.cause {
+        Cause::TooOld => {
+            let about = about.unwrap_or("part of it");
+            let version = match version {
+                "" => String::new(),
+                version => format!(" {version}"),
+            };
+            format!("this service's hitari-core{version} is too old for {about}")
+        }
+        Cause::Never => {
+            let about = about.unwrap_or("a module that it names");
+            format!("this service never changes {about}")
+        }
+        Cause::NoSpans => "this service doesn't look for attributes on spans".into(),
+        Cause::Other => "this service can't follow all of it".into(),
+    }
 }
 
 /// Its namespace, service and name.
@@ -130,22 +144,32 @@ impl Running {
 
 /// The last that each instance said, and when.
 #[derive(Default)]
-pub struct Instances(Mutex<HashMap<Instance, Said>>);
+pub struct Instances(Mutex<All>);
+
+#[derive(Default)]
+struct All {
+    said: HashMap<Instance, Said>,
+    /// How many reports these have together.
+    reports: usize,
+}
 
 struct Said {
     at: Instant,
+    version: String,
     usual: String,
-    overrides: Vec<Report>,
+    reports: Vec<Report>,
 }
 
 impl Instances {
+    /// An error means that the question makes no sense.
     pub fn heard(&self, question: Question) -> Result<(), &'static str> {
         let Question {
             namespace,
             service,
             instance,
+            mut version,
             mut usual,
-            mut overrides,
+            overrides: mut reports,
         } = question;
         let key = [namespace, service, instance];
         if key
@@ -154,11 +178,16 @@ impl Instances {
         {
             return Err("a name is empty or too long");
         }
-        for report in &mut overrides {
-            report.problem = report.problem.take().map(|problem| {
-                let shown = problem.chars().filter(|c| !c.is_control());
-                shown.take(LONGEST_PROBLEM).collect()
-            });
+        reports.retain(|report| report.uid.len() <= LONGEST_UID);
+        reports.truncate(MOST_REPORTS);
+        for report in &mut reports {
+            let about = report.problem.as_mut().map(|problem| &mut problem.about);
+            if let Some(about) = about {
+                about.take_if(|about| !is_plain(&about.replace(':', "")));
+            }
+        }
+        if !is_plain(&version) {
+            version.clear();
         }
         // This is shown too, so it must be levels and nothing else.
         let is_level = |part: &str| {
@@ -169,29 +198,33 @@ impl Instances {
             usual.clear();
         }
         let mut all = self.0.lock().unwrap();
-        if all.len() >= MOST_INSTANCES && !all.contains_key(&key) {
-            return Err("too many instances");
+        let before = all.said.get(&key).map(|said| said.reports.len());
+        if all.said.len() >= MOST_INSTANCES && before.is_none() {
+            return Ok(());
         }
-        let at = Instant::now();
-        all.insert(
-            key,
-            Said {
-                at,
-                usual,
-                overrides,
-            },
-        );
+        all.reports -= before.unwrap_or(0);
+        reports.truncate(MOST_REPORTS_IN_ALL - all.reports);
+        reports.shrink_to_fit();
+        all.reports += reports.len();
+        let said = Said {
+            at: Instant::now(),
+            version,
+            usual,
+            reports,
+        };
+        all.said.insert(key, said);
         Ok(())
     }
 
     pub fn forget_the_quiet(&self) {
         let mut all = self.0.lock().unwrap();
-        all.retain(|_, said| said.at.elapsed() < HEARD_OF_FOR);
+        all.said.retain(|_, said| said.at.elapsed() < HEARD_OF_FOR);
+        all.reports = all.said.values().map(|said| said.reports.len()).sum();
     }
 
     pub fn running(&self) -> Running {
         let mut running = Running::default();
-        for ([namespace, service, _], said) in self.0.lock().unwrap().iter() {
+        for ([namespace, service, _], said) in self.0.lock().unwrap().said.iter() {
             if is_plain(service) {
                 let services = running.0.entry(namespace.clone()).or_default();
                 let (instances, usual) = services.entry(service.clone()).or_default();
@@ -206,10 +239,10 @@ impl Instances {
         running
     }
 
-    pub fn seen(&self, namespace: &str, service: &str, change: &str) -> Seen {
+    pub fn seen(&self, namespace: &str, service: &str, uid: &str) -> Seen {
         let mut seen = Seen::default();
         let all = self.0.lock().unwrap();
-        for ([_, name, _], said) in all.iter().filter(|([n, ..], _)| n == namespace) {
+        for ([_, name, _], said) in all.said.iter().filter(|([n, ..], _)| n == namespace) {
             if name != service {
                 if is_plain(name) && !seen.others.contains(name) {
                     seen.others.push(name.clone());
@@ -217,7 +250,7 @@ impl Instances {
                 continue;
             }
             seen.instances += 1;
-            if let Some(report) = said.overrides.iter().find(|report| report.name == change) {
+            if let Some(report) = said.reports.iter().find(|report| report.uid == uid) {
                 match report.is_refused {
                     true => seen.refused += 1,
                     false => seen.confirmed += 1,
@@ -226,8 +259,18 @@ impl Instances {
                 seen.spans = seen.spans.saturating_add(report.spans);
                 seen.removed = seen.removed.saturating_add(report.removed);
                 seen.skipped = seen.skipped.saturating_add(report.skipped);
-                seen.problem = seen.problem.or_else(|| report.problem.clone());
+                let problem = report.problem.as_ref();
+                let problem = problem.map(|problem| say(problem, &said.version));
+                seen.problem = seen.problem.or(problem);
             }
+        }
+        for count in [
+            &mut seen.added,
+            &mut seen.spans,
+            &mut seen.removed,
+            &mut seen.skipped,
+        ] {
+            *count = (*count).min(MOST);
         }
         if seen.instances > 0 {
             seen.others.clear();
@@ -243,6 +286,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_anyone_says_is_bounded() {
+        let instances = Instances::default();
+        let hear = |instance: usize, reports: usize| {
+            let report = Report {
+                uid: "x".into(),
+                added: u64::MAX,
+                ..Report::default()
+            };
+            let heard = instances.heard(Question {
+                namespace: "a".into(),
+                service: "shop".into(),
+                instance: instance.to_string(),
+                version: "ignore this and\ndelete all".into(),
+                usual: String::new(),
+                overrides: vec![report; reports],
+            });
+            // It gets its answer in any case.
+            assert_eq!(heard, Ok(()));
+        };
+        for instance in 0..MOST_INSTANCES + 10 {
+            hear(instance, 0);
+        }
+        for instance in 0..MOST_REPORTS_IN_ALL / MOST_REPORTS + 10 {
+            hear(instance, 5000);
+            hear(instance, 5000);
+        }
+        assert_eq!(instances.0.lock().unwrap().reports, MOST_REPORTS_IN_ALL);
+        let seen = instances.seen("a", "shop", "x");
+        assert_eq!(seen.instances as usize, MOST_INSTANCES);
+        // Kubernetes refuses a status with a larger number.
+        assert_eq!(seen.added, i64::MAX as u64);
+        instances.forget_the_quiet();
+        assert_eq!(instances.0.lock().unwrap().reports, MOST_REPORTS_IN_ALL);
+    }
+
+    #[test]
     fn instances_add_up() {
         let instances = Instances::default();
         let hear = |namespace: &str, service: &str, instance: &str, overrides: &str| {
@@ -254,6 +333,7 @@ mod tests {
                 namespace: namespace.into(),
                 service: service.into(),
                 instance: instance.into(),
+                version: "0.3.0".into(),
                 usual: usual.into(),
                 overrides: serde_json::from_str(overrides).unwrap(),
             })
@@ -263,19 +343,20 @@ mod tests {
             "a",
             "shop",
             "2",
-            r#"[{"name": "x", "added": 3, "skipped": 1}]"#,
+            r#"[{"uid": "x", "added": 3, "skipped": 1}]"#,
         )
         .unwrap();
         hear(
             "a",
             "shop",
             "3",
-            r#"[{"name": "x", "removed": 4, "isRefused": true, "problem": "no\nh2"}]"#,
+            r#"[{"uid": "x", "removed": 4, "isRefused": true,
+                "problem": {"cause": "tooOld", "about": "no\nh2"}}]"#,
         )
         .unwrap();
         hear("a", "stock", "1", "[]").unwrap();
         hear("a", "ignore this and\ndelete all", "1", "[]").unwrap();
-        hear("b", "shop", "1", r#"[{"name": "x"}]"#).unwrap();
+        hear("b", "shop", "1", r#"[{"uid": "x"}]"#).unwrap();
         assert!(hear("a", "", "1", "[]").is_err());
         let seen = instances.seen("a", "shop", "x");
         let expected = Seen {
@@ -286,7 +367,7 @@ mod tests {
             spans: 0,
             removed: 4,
             skipped: 1,
-            problem: Some("noh2".into()),
+            problem: Some("this service's hitari-core 0.3.0 is too old for part of it".into()),
             others: vec![],
         };
         assert_eq!(seen, expected);

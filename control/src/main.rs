@@ -147,10 +147,11 @@ async fn answer(
         {
             asks.push(Ask {
                 name: change.name_any(),
+                uid: change.uid().unwrap_or_default(),
                 levels,
                 except: policy.spec.except.clone(),
                 when,
-                expires_at: expires_at.0.as_second(),
+                ends_in: expires_at.0.duration_since(now).as_secs_f64(),
             });
         }
     }
@@ -230,7 +231,8 @@ impl Control {
             let namespace = change.namespace().unwrap_or_default();
             let seen = || {
                 let service = &change.spec.service;
-                self.instances.seen(&namespace, service, &change.name_any())
+                let uid = change.uid().unwrap_or_default();
+                self.instances.seen(&namespace, service, &uid)
             };
             let policy = self.policy(&change);
             let count = active.entry(holder(&change)).or_default();

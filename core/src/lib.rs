@@ -16,7 +16,7 @@ use arc_swap::{ArcSwap, Guard};
 pub use condition::{Attribute, Condition, Is, MOST_TESTS, Met, Target, Value};
 pub use follow::{Follower, namespace};
 pub use level::{Level, Levels};
-pub use overrides::{Asked, Override, Report};
+pub use overrides::{Asked, Cause, Override, Problem, Report};
 
 use overrides::Count;
 
@@ -59,6 +59,11 @@ impl State {
             outputs: AtomicUsize::new(0),
             started: Instant::now(),
         }
+    }
+
+    /// Milliseconds since this was made. Unlike the time of day, nobody can set this clock.
+    pub(crate) fn now(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
     pub fn overrides(&self) -> Guard<Arc<Vec<Arc<Override>>>> {
@@ -128,6 +133,10 @@ impl Output {
             let is_wanted = level <= most;
             // It would change nothing.
             if !is_wanted && !is_usual {
+                continue;
+            }
+            // The follower takes it away then, but it could be late, or have failed.
+            if change.is_over(state) {
                 continue;
             }
             let found = find(change);

@@ -9,29 +9,49 @@ use crate::State;
 use crate::condition::{Attribute, Compiled, Condition, Met};
 use crate::level::{Level, Levels};
 
-/// What stands in the way when an override asks for more than this knows.
-const LIBRARY: &str = concat!("this service's hitari-core ", env!("CARGO_PKG_VERSION"));
-
 /// Outputs past this many are counted together.
 const MOST_OUTPUTS: usize = 8;
 
 /// An override as the control service tells it. What it asks for is read later, so that one from a
 /// newer control service doesn't stand in the way of others.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Asked {
     pub name: String,
-    /// Unix seconds.
-    pub expires_at: u64,
+    /// Another one can get the name of one that is over.
+    pub uid: String,
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
 
-/// What an override did here since it started.
-#[derive(Debug, Serialize)]
+/// Why this service doesn't do all that an override asks for. The control service has the words, as
+/// anyone could send any text there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Problem {
+    pub cause: Cause,
+    /// Such as a module or a field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum Cause {
+    /// This library doesn't know what the override asks for.
+    TooOld,
+    /// The service never changes a module that is named.
+    Never,
+    /// The service doesn't look for attributes on spans.
+    NoSpans,
+    /// One that only a later version knows.
+    #[serde(other)]
+    Other,
+}
+
+/// What an override did here since it started.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Report {
-    pub name: String,
+    pub uid: String,
     /// Records beyond the usual.
     pub added: u64,
     /// The same for spans. Not each output that is asked about them writes them.
@@ -44,11 +64,13 @@ pub struct Report {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_refused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub problem: Option<String>,
+    pub problem: Option<Problem>,
 }
 
 pub struct Override {
     pub asked: Asked,
+    /// By [`State::now`].
+    end: AtomicU64,
     /// None when it can't be followed.
     pub levels: Option<Levels>,
     when: Compiled,
@@ -56,7 +78,7 @@ pub struct Override {
     never: Vec<String>,
     /// What to leave alone unless it is named.
     by_name: Vec<String>,
-    problem: Option<String>,
+    problem: Option<Problem>,
     outputs: [Counts; MOST_OUTPUTS],
 }
 
@@ -81,56 +103,72 @@ fn starts_with_any(target: &str, starts: &[String]) -> bool {
 }
 
 /// What a library must know to follow an override. It refuses anything else, which could narrow
-/// the override.
+/// the override. An error is what it doesn't know.
 fn read(asked: &Asked) -> Result<(Levels, Compiled, Vec<String>), String> {
     let mut rest = asked.rest.clone();
     let levels = rest.remove("levels").unwrap_or_default();
     let except = rest.remove("except");
     let when = rest.remove("when");
     if let Some(field) = rest.keys().next() {
-        return Err(format!("{LIBRARY} is too old for {field}"));
+        return Err(field.clone());
     }
-    let too_old = |what: &str| format!("{LIBRARY} is too old for its {what}");
-    let levels = serde_json::from_value(levels).map_err(|_| too_old("levels"))?;
+    let levels = serde_json::from_value(levels).map_err(|_| "levels")?;
     let when = match when {
         None | Some(Value::Null) => Compiled::always(),
         Some(when) => {
-            let when: Condition = serde_json::from_value(when).map_err(|_| too_old("condition"))?;
-            Compiled::new(when)?
+            let when: Condition = serde_json::from_value(when).map_err(|_| "when")?;
+            Compiled::new(when).map_err(|_| "when")?
         }
     };
     let except = except.map(serde_json::from_value).transpose();
-    let except = except.map_err(|_| too_old("except"))?.unwrap_or_default();
+    let except = except.map_err(|_| "except")?.unwrap_or_default();
     Ok((levels, when, except))
 }
 
 impl Override {
-    pub fn new(asked: Asked, state: &State) -> Self {
-        let (levels, when, mut never, mut problem) = match read(&asked) {
+    pub(crate) fn new(asked: Asked, end: u64, state: &State) -> Self {
+        let problem = |cause, about| Some(Problem { cause, about });
+        let (levels, when, mut never, mut found) = match read(&asked) {
             Ok((levels, when, except)) => (Some(levels), when, except, None),
-            Err(problem) => (None, Compiled::always(), Vec::new(), Some(problem)),
+            Err(unknown) => {
+                let found = problem(Cause::TooOld, Some(unknown));
+                (None, Compiled::always(), Vec::new(), found)
+            }
         };
         never.extend(state.never.iter().cloned());
-        if problem.is_none() {
+        if found.is_none() {
             let names = levels.iter().flat_map(Levels::names);
             let mut names = names.chain(when.names.iter().map(String::as_str));
-            problem = if let Some(name) = names.find(|name| starts_with_any(name, &state.never)) {
-                Some(format!("this service never changes {name}"))
+            found = if let Some(name) = names.find(|name| starts_with_any(name, &state.never)) {
+                problem(Cause::Never, Some(name.to_owned()))
             } else if !state.has_spans.load(Relaxed) && !when.tests.is_empty() {
-                Some("this service doesn't look for attributes on spans".into())
+                problem(Cause::NoSpans, None)
             } else {
                 None
             };
         }
         Self {
             asked,
+            end: end.into(),
             levels,
             when,
             never,
             by_name: state.by_name.clone(),
-            problem,
+            problem: found,
             outputs: Default::default(),
         }
+    }
+
+    pub(crate) fn end(&self) -> u64 {
+        self.end.load(Relaxed)
+    }
+
+    pub(crate) fn ends_at(&self, end: u64) {
+        self.end.store(end, Relaxed);
+    }
+
+    pub(crate) fn is_over(&self, state: &State) -> bool {
+        self.end() <= state.now()
     }
 
     pub(crate) fn count(&self, output: usize, what: &Count) {
@@ -151,7 +189,7 @@ impl Override {
             counts.max().unwrap_or(0)
         };
         Report {
-            name: self.asked.name.clone(),
+            uid: self.asked.uid.clone(),
             added: most(|counts| &counts.added),
             spans: most(|counts| &counts.spans),
             removed: most(|counts| &counts.removed),

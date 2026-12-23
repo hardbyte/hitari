@@ -46,9 +46,26 @@ def test_it_ends_without_the_control_service(root, kept, control, follow):
     control.server.shutdown()
     control.server.server_close()
     assert log.isEnabledFor(logging.DEBUG)
-    end = control.overrides[0]["expiresAt"]
+    end = control.overrides[0]["endsAt"]
     until(lambda: not log.isEnabledFor(logging.DEBUG))
     assert end <= time.time() < end + 1
+
+
+def test_a_filter_that_fails_keeps_nothing_in_force(root, kept, control, follow, capfd):
+    """What the library logs goes through the service's own filters too."""
+    log = logging.getLogger("t2b")
+
+    def needs_an_id(record):
+        record.request_id = record.args["id"]
+        return True
+
+    kept.addFilter(needs_an_id)
+    control.raise_to(seconds=3, level="t2b=debug")
+    follow(dial())
+    until(lambda: not log.isEnabledFor(logging.DEBUG))
+    control.raise_to(seconds=60, level="t2b=debug")
+    until(lambda: log.isEnabledFor(logging.DEBUG))
+    assert "needs_an_id" in capfd.readouterr().err
 
 
 def test_levels_that_the_service_set_stay_the_usual(root, kept, control, follow):
@@ -123,7 +140,7 @@ def test_never(root, kept, control, follow):
     logging.getLogger("t8.secrets").debug("a key")
     assert "a key" not in kept.kept
     until(control.report)
-    assert control.report()["problem"] == "this service never changes t8.secrets"
+    assert control.report()["problem"] == {"cause": "never", "about": "t8.secrets"}
 
 
 def test_logger_that_is_made_later(root, kept, control, follow):

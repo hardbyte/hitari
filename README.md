@@ -203,21 +203,24 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 Each instance asks `POST /v1/overrides`, and says what it has in force and its usual levels:
 
     {"namespace": "shop", "service": "shop", "instance": "shop-7d9f-x2x4k",
-     "usual": "info,sqlx=warn", "overrides": [
-      {"name": "shop-dkn57", "added": 120, "spans": 8, "removed": 0, "skipped": 0}]}
+     "version": "0.3.0", "usual": "info,sqlx=warn", "overrides": [
+      {"uid": "5f0c2f6e", "added": 120, "spans": 8, "removed": 0, "skipped": 0}]}
 
 The answer has all that is in force for the service:
 
-    {"askEvery": 5, "overrides": [{"name": "shop-dkn57", "expiresAt": 1798000000,
+    {"askEvery": 5, "overrides": [{"name": "shop-dkn57", "uid": "5f0c2f6e", "endsIn": 1193.4,
      "levels": [{"target": "shop::prices", "level": "debug"}], "except": [],
      "when": {"attribute": {"name": "customer.id", "is": "equal", "value": "42"}}}]}
 
 The control service has read the CEL, so a library for another language needs no parser. `when` is
 a tree of `all`, `any`, `not`, `attribute` and `target`, and `core/src/condition.rs` has all of it.
-Without `when` it is about every record. `askEvery` is in seconds.
+Without `when` it is about every record. `askEvery` and `endsIn` are in seconds. Clocks differ between
+machines, so a library counts from when it asked, with a clock that nobody sets. It ends an override
+after a week whatever the answer says.
 
 If an override has a field, a level or a test that the library doesn't know, it must not follow it,
-and says so with `"isRefused": true` and a `problem`. What it doesn't know could narrow the override,
+and says so with `"isRefused": true` and
+`"problem": {"cause": "tooOld", "about": "share"}`. What it doesn't know could narrow the override,
 and without it too much would change. It goes on with the others.
 
 The request needs no token. So anything that can reach the control service can read which levels

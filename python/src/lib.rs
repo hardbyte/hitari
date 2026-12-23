@@ -190,7 +190,8 @@ impl Follower {
 
     /// Seconds.
     fn pause(&self) -> f64 {
-        self.follower.lock().unwrap().pause().as_secs_f64()
+        let follower = self.follower.lock().unwrap();
+        follower.pause(&self.state).as_secs_f64()
     }
 }
 

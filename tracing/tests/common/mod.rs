@@ -13,6 +13,11 @@ use tracing::subscriber::DefaultGuard;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{filter::Targets, fmt, fmt::FormatFields};
 
+fn now() -> f64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap().as_secs_f64()
+}
+
 pub struct Control {
     pub url: String,
     pub says: Arc<Mutex<Value>>,
@@ -52,7 +57,13 @@ impl Control {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 *asked.lock().unwrap() = serde_json::from_slice(&body).unwrap();
-                let body = json!({ "overrides": *says.lock().unwrap() }).to_string();
+                let mut overrides = says.lock().unwrap().clone();
+                for change in overrides.as_array_mut().unwrap() {
+                    let ends_at = change.as_object_mut().unwrap().remove("endsAt").unwrap();
+                    change["endsIn"] = json!(ends_at.as_f64().unwrap() - now());
+                    change["uid"] = change["name"].clone();
+                }
+                let body = json!({ "overrides": overrides }).to_string();
                 let reply = format!(
                     "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -64,9 +75,8 @@ impl Control {
     }
 
     pub fn change(&self, changes: Value, seconds: u64) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let mut change = json!({"name": "loud", "levels": levels("debug"),
-            "expiresAt": now.as_secs() + seconds});
+            "endsAt": now() + seconds as f64});
         for (key, value) in changes.as_object().unwrap() {
             change[key] = value.clone();
         }
@@ -140,15 +150,19 @@ impl Service {
     }
 
     pub fn with(dial: Dial, control: &Control) -> Self {
-        Self::build(dial, control, false)
+        Self::build(dial, control, false, None)
     }
 
     /// For a test that has a process of its own.
     pub fn global(control: &Control) -> Self {
-        Self::build(Dial::new("shop", usual()), control, true)
+        Self::global_with(control, None)
     }
 
-    fn build(dial: Dial, control: &Control, is_global: bool) -> Self {
+    pub fn global_with(control: &Control, extra: Option<Fails>) -> Self {
+        Self::build(Dial::new("shop", usual()), control, true, extra)
+    }
+
+    fn build(dial: Dial, control: &Control, is_global: bool, extra: Option<Fails>) -> Self {
         let output = Output::default();
         let service = Self {
             _default: {
@@ -162,6 +176,7 @@ impl Service {
                     .event_format(Bare)
                     .with_filter(dial.filter());
                 let subscriber = tracing_subscriber::registry().with(dial.spans()).with(text);
+                let subscriber = subscriber.with(extra);
                 match is_global {
                     true => {
                         subscriber.init();
@@ -199,6 +214,15 @@ impl Service {
     }
 }
 
+/// A layer that can't cope with what the library itself logs.
+pub struct Fails;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Fails {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        assert_ne!(event.metadata().target(), "hitari_tracing::follow");
+    }
+}
+
 /// Writes only the message.
 pub struct Bare;
 
@@ -219,5 +243,5 @@ where
 }
 
 pub fn is_in_force(change: &Value) -> bool {
-    change["name"] == "loud"
+    change["uid"] == "loud"
 }

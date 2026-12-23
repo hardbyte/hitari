@@ -16,6 +16,7 @@ import os
 import socket
 import threading
 import time
+import traceback
 import weakref
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -195,34 +196,41 @@ class Dial:
         thread.start()
 
     def _follow(self, follower: Follower) -> None:
-        reached = True
-        while True:
-            # An end doesn't wait for an answer.
-            if follower.expire():
-                self._changed()
-            if self._stopped.is_set():
-                if not self._state.names():
-                    return
-                time.sleep(max(follower.pause(), 0.05))
-                continue
+        self._reached = True
+        while not self._stopped.is_set() or self._state.names():
             try:
-                is_changed = follower.ask()
-                reached = True
-            except ConnectionError as error:
-                if reached:
-                    _log.warning("Can't ask about overrides, trying again: %s", error)
-                is_changed = reached = False
-            if is_changed:
-                self._changed()
+                self._round(follower)
+            except Exception:
+                # What this logs goes through the service's own filters. If one of them fails,
+                # overrides still have to start and end. Logging it could fail again.
+                traceback.print_exc()
+            if self._stopped.is_set():
+                time.sleep(max(follower.pause(), 0.05))
             else:
-                # There can be new loggers.
-                self._update()
-            if reached:
-                self._answered.set()
-            self._stopped.wait(follower.pause())
+                self._stopped.wait(follower.pause())
 
-    def _changed(self) -> None:
+    def _round(self, follower: Follower) -> None:
+        # An end doesn't wait for an answer.
+        if follower.expire():
+            self._update()
+            self._tell()
+        if self._stopped.is_set():
+            return
+        try:
+            is_changed = follower.ask()
+        except ConnectionError as error:
+            was_reached, self._reached = self._reached, False
+            if was_reached:
+                _log.warning("Can't ask about overrides, trying again: %s", error)
+            return
+        self._reached = True
+        # Without a change there can still be new loggers.
         self._update()
+        self._answered.set()
+        if is_changed:
+            self._tell()
+
+    def _tell(self) -> None:
         names = self._state.names()
         _log.info("Changed the level of this service's telemetry: %s", names)
 

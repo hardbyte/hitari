@@ -1,7 +1,7 @@
 //! Asks the control service for levels, and tells it what was done.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,8 @@ use crate::overrides::{Asked, Override, Report};
 const ASK_EVERY: u64 = 5;
 const MOST_OFTEN: u64 = 1;
 const LEAST_OFTEN: u64 = 60;
+/// An override ends then even if the control service says otherwise.
+const LONGEST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const NAMESPACE_FILE: &str = "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
 
 #[derive(Serialize)]
@@ -19,6 +21,8 @@ struct Question<'a> {
     namespace: &'a str,
     service: &'a str,
     instance: &'a str,
+    /// The version of this library.
+    version: &'a str,
     usual: &'a str,
     /// What is in force here.
     overrides: Vec<Report>,
@@ -34,16 +38,20 @@ struct Answer {
     overrides: Vec<serde_json::Value>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Told {
+    /// Seconds from now, as clocks differ between machines.
+    ends_in: f64,
+    #[serde(flatten)]
+    asked: Asked,
+}
+
 pub fn namespace() -> String {
     std::env::var("POD_NAMESPACE")
         .or_else(|_| std::fs::read_to_string(NAMESPACE_FILE))
         .map(|namespace| namespace.trim().to_owned())
         .unwrap_or_else(|_| "default".into())
-}
-
-fn now() -> Duration {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    now.unwrap_or_default()
 }
 
 /// Keeps a [`State`] as the control service wants it. The library calls [`Follower::expire`]
@@ -53,7 +61,8 @@ pub struct Follower {
     agent: ureq::Agent,
     url: String,
     instance: String,
-    asked: Vec<Asked>,
+    /// With when each ends, by [`State::now`].
+    asked: Vec<(Asked, u64)>,
     ask_every: Duration,
     is_changed: bool,
 }
@@ -68,9 +77,11 @@ impl Follower {
             .proxy(None)
             .build()
             .new_agent();
-        let asked: Vec<_> = state.overrides().iter().map(|o| o.asked.clone()).collect();
+        let overrides = state.overrides();
+        let asked = overrides.iter().map(|o| (o.asked.clone(), o.end()));
+        let asked: Vec<_> = asked.collect();
         let fresh = asked.iter().cloned();
-        let fresh = fresh.map(|asked| Arc::new(Override::new(asked, state)));
+        let fresh = fresh.map(|(asked, end)| Arc::new(Override::new(asked, end, state)));
         state.overrides.store(Arc::new(fresh.collect()));
         Self {
             agent,
@@ -96,49 +107,62 @@ impl Follower {
             namespace: &state.namespace,
             service: &state.service,
             instance: &self.instance,
+            version: env!("CARGO_PKG_VERSION"),
             usual: &state.usual.load(),
             overrides: state.overrides().iter().map(|o| o.report()).collect(),
         };
+        // The time that the answer takes ends an override a little early, and never late.
+        let now = state.now();
         let mut reply = self.agent.post(&self.url).send_json(question)?;
         let answer: Answer = reply.body_mut().read_json()?;
         let ask_every = answer.ask_every.unwrap_or(ASK_EVERY);
         self.ask_every = Duration::from_secs(ask_every.clamp(MOST_OFTEN, LEAST_OFTEN));
-        let asked = answer.overrides.into_iter();
-        self.asked = asked
-            .filter_map(|o| serde_json::from_value(o).ok())
-            .collect();
+        let told = answer.overrides.into_iter();
+        let told = told.filter_map(|o| serde_json::from_value::<Told>(o).ok());
+        let asked = told.map(|Told { ends_in, asked }| {
+            let ends_in = (ends_in * 1000.0).clamp(0.0, LONGEST.as_millis() as f64);
+            (asked, now + ends_in as u64)
+        });
+        self.asked = asked.collect();
         self.is_changed = self.apply(state);
         Ok(self.is_changed)
     }
 
     /// How long to wait before the next round.
-    pub fn pause(&self) -> Duration {
+    pub fn pause(&self, state: &State) -> Duration {
         // After a change, it soon tells that it was made.
         let pause = match self.is_changed {
             true => Duration::from_millis(100),
             false => self.ask_every,
         };
-        let ends = self.asked.iter().map(|asked| asked.expires_at);
-        let next_end = ends
-            .min()
-            .map(|at| Duration::from_secs(at).saturating_sub(now()));
+        let next_end = self.asked.iter().map(|(_, end)| *end).min();
+        let next_end = next_end.map(|end| Duration::from_millis(end.saturating_sub(state.now())));
         next_end.unwrap_or(pause).min(pause)
     }
 
     fn apply(&mut self, state: &State) -> bool {
-        let now = now().as_secs();
-        self.asked.retain(|asked| asked.expires_at > now);
+        let now = state.now();
+        self.asked.retain(|(_, end)| *end > now);
         let before = state.overrides.load_full();
-        if before.iter().map(|o| &o.asked).eq(&self.asked) {
-            return false;
-        }
-        let overrides = self.asked.iter().map(|asked| {
+        let overrides = self.asked.iter().map(|(asked, end)| {
             // One that goes on keeps its counts.
             let same = before.iter().find(|o| o.asked == *asked);
-            same.cloned()
-                .unwrap_or_else(|| Arc::new(Override::new(asked.clone(), state)))
+            if let Some(same) = same {
+                same.ends_at(*end);
+                return same.clone();
+            }
+            Arc::new(Override::new(asked.clone(), *end, state))
         });
-        state.overrides.store(Arc::new(overrides.collect()));
+        let overrides: Vec<_> = overrides.collect();
+        if before.len() == overrides.len()
+            && before
+                .iter()
+                .zip(&overrides)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            return false;
+        }
+        state.overrides.store(Arc::new(overrides));
         true
     }
 }

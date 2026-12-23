@@ -44,7 +44,7 @@ fn an_override_names_modules_and_never_changes_protected_ones() {
         60,
     );
     let change = control.until(is_in_force);
-    assert_eq!(change["problem"], "this service never changes aws");
+    assert_eq!(change["problem"], json!({"cause": "never", "about": "aws"}));
     assert_eq!(service.writes(), ["info", "debug", "trace", "transport"]);
     tracing::debug!(target: "shop::cards", "card");
     assert_eq!(service.output.take(), Vec::<String>::new());
@@ -67,12 +67,9 @@ fn an_override_that_the_library_does_not_know_is_not_followed_and_others_are() {
     control.change(json!({"levels": levels("shop::prices=debug")}), 60);
     let known = control.says.lock().unwrap()[0].clone();
     for (more, problem) in [
-        (json!({"share": 0.1}), "too old for share"),
-        (
-            json!({"when": {"between": [1, 2]}}),
-            "too old for its condition",
-        ),
-        (json!({"levels": levels("loud")}), "too old for its levels"),
+        (json!({"share": 0.1}), "share"),
+        (json!({"when": {"between": [1, 2]}}), "when"),
+        (json!({"levels": levels("loud")}), "levels"),
     ] {
         control.change(more, 60);
         let mut prices = known.clone();
@@ -85,13 +82,12 @@ fn an_override_that_the_library_does_not_know_is_not_followed_and_others_are() {
             .unwrap()
             .push(prices);
         let change = control.until(|change| {
-            let said = change["problem"].as_str().unwrap_or_default();
-            is_in_force(change) && said.contains(problem)
+            is_in_force(change) && change["problem"] == json!({"cause": "tooOld", "about": problem})
         });
         assert_eq!(change["isRefused"], true);
         assert_eq!(service.writes(), ["info", "prices"]);
         let others = &control.asked.lock().unwrap()["overrides"][1];
-        assert_eq!(others["name"], "prices");
+        assert_eq!(others["uid"], "prices");
         assert_eq!(others.get("problem"), None);
         assert_eq!(others.get("isRefused"), None);
     }
@@ -245,6 +241,16 @@ fn an_override_for_one_customer_is_chosen_in_the_service() {
     assert_eq!(service.output.take(), ["own", "late"]);
     let change = control.until(|change| change["added"] == 4);
     assert_eq!(change["skipped"], 0);
+}
+
+/// It is cut to a week, and must not overflow.
+#[test]
+fn an_end_can_be_too_far_away() {
+    let control = Control::start();
+    let service = Service::start(&control);
+    control.change(json!({}), u64::MAX);
+    control.until(is_in_force);
+    assert_eq!(service.writes().len(), 3);
 }
 
 /// What was found on a span is about the tests of the override that it was found for.
