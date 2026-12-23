@@ -33,18 +33,18 @@ struct State(Arc<hitari_core::State>);
 #[pymethods]
 impl State {
     #[new]
-    #[pyo3(signature = (service, namespace, never, carriers, extra_per_second))]
+    #[pyo3(signature = (service, namespace, never, by_name, extra_per_second))]
     fn new(
         service: String,
         namespace: Option<String>,
         never: Vec<String>,
-        carriers: Vec<String>,
+        by_name: Vec<String>,
         extra_per_second: Option<u32>,
     ) -> Self {
         let mut state = hitari_core::State::new(service, &[]);
         state.namespace = namespace.unwrap_or(state.namespace);
         state.never = never;
-        state.carriers = carriers;
+        state.by_name = by_name;
         // The Python code always does.
         state.has_spans = true.into();
         state.extra_per_second = extra_per_second.unwrap_or(EXTRA_PER_SECOND);

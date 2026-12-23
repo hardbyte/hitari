@@ -6,7 +6,7 @@ class State:
         service: str,
         namespace: str | None,
         never: list[str],
-        carriers: list[str],
+        by_name: list[str],
         extra_per_second: int | None,
     ) -> None: ...
     def output(self) -> Output: ...

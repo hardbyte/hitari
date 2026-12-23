@@ -57,7 +57,7 @@ override raises the tracer's name to `debug`. This also works for a library's in
 - **An attribute is one of `extra`,** of loguru's `bind` and `contextualize`, or of a span around.
 - **`trace` is everything below `debug`.** loguru has such a level, and `logging` has not.
 - **Without a module, the libraries that carry telemetry stay as they are,** such as `httpx`,
-  `urllib3` and `grpc`. `hitari.CARRIERS` has all of them. Naming one raises it.
+  `urllib3` and `grpc`. `hitari.BY_NAME` has all of them. Naming one raises it.
 
 ## Good to know
 

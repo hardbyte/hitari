@@ -25,10 +25,10 @@ pub struct State {
     pub namespace: String,
     /// The starts of targets that no override can raise.
     pub never: Vec<String>,
-    /// The starts of the targets of libraries that carry the telemetry and the questions to the
-    /// control service. Each export makes them log more, which would be exported too. So only
-    /// an override that names them raises them.
-    pub carriers: Vec<String>,
+    /// The starts of targets that only an override that names them raises. They are for libraries
+    /// that would use up the limit. Those that carry the telemetry are such: each export makes
+    /// them log more, which would be exported too.
+    pub by_name: Vec<String>,
     pub extra_per_second: u32,
     /// Whether the library looks for attributes on the spans around a record.
     pub has_spans: AtomicBool,
@@ -38,12 +38,12 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(service: impl Into<String>, carriers: &[&str]) -> Self {
+    pub fn new(service: impl Into<String>, by_name: &[&str]) -> Self {
         Self {
             service: service.into(),
             namespace: namespace(),
             never: Vec::new(),
-            carriers: carriers.iter().map(|&target| target.to_owned()).collect(),
+            by_name: by_name.iter().map(|&target| target.to_owned()).collect(),
             extra_per_second: EXTRA_PER_SECOND,
             has_spans: AtomicBool::new(false),
             overrides: ArcSwap::default(),
@@ -88,6 +88,8 @@ impl Output {
     fn has_room(&self, state: &State) -> bool {
         let second = state.started.elapsed().as_secs() << 32;
         let limit = u64::from(state.extra_per_second);
+        // Its new name, `try_update`, needs a recent Rust.
+        #[allow(deprecated)]
         let taken = self.window.fetch_update(Relaxed, Relaxed, |window| {
             let used = match window >> 32 == second >> 32 {
                 true => window & u64::from(u32::MAX),

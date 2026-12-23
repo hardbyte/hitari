@@ -57,6 +57,22 @@ fn an_override_names_modules_and_never_raises_protected_ones() {
     }
 }
 
+#[test]
+fn libraries_that_would_use_up_the_limit_are_only_raised_by_name() {
+    let control = Control::start();
+    let service = Service::start(&control);
+    control.change(json!({"level": "trace"}), 60);
+    control.until(is_in_force);
+    assert_eq!(service.writes(), ["info", "debug", "prices", "trace"]);
+
+    control.change(json!({"targets": ["tokio::"], "level": "trace"}), 60);
+    let start = Instant::now();
+    while service.writes() != ["info", "runtime"] {
+        assert!(start.elapsed() < Duration::from_secs(7));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn request(customer: u64) {
     let span = tracing::info_span!(target: "shop", "request", customer.id = customer, route = "/");
     let _entered = span.enter();

@@ -26,11 +26,11 @@ if TYPE_CHECKING:
     from opentelemetry.sdk.trace import SpanProcessor
     from opentelemetry.trace import TracerProvider
 
-__all__ = ["CARRIERS", "Dial"]
+__all__ = ["BY_NAME", "Dial"]
 
 _log = logging.getLogger("hitari")
 
-CARRIERS = (
+BY_NAME = (
     "asyncio",
     "grpc",
     "h11",
@@ -73,7 +73,7 @@ class Dial:
         never: tuple[str, ...] | list[str] = (),
         extra_per_second: int | None = None,
     ) -> None:
-        self._state = State(service, namespace, list(never), list(CARRIERS), extra_per_second)
+        self._state = State(service, namespace, list(never), list(BY_NAME), extra_per_second)
         self._raised: list[_Raised] = []
         self._lock = threading.Lock()
         self._url: str | None = None

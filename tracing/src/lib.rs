@@ -24,7 +24,7 @@
 //! [`EXTRA_PER_SECOND`] events and spans more than usual.
 //!
 //! An override that names no modules raises all of them, except the libraries that carry the
-//! telemetry itself, such as `h2`. Those log more with each export. Naming one raises it.
+//! telemetry itself, such as `h2`, and Tokio. Those would use up the limit. Naming one raises it.
 //!
 //! # Overrides for some attributes
 //!
@@ -53,8 +53,9 @@ use tracing_subscriber::registry::LookupSpan;
 pub use filter::DialFilter;
 pub use hitari_core::EXTRA_PER_SECOND;
 
-/// See [`State::carriers`].
-const CARRIERS: [&str; 8] = [
+/// Most carry the telemetry and the questions to the control service. The last two are what the
+/// runtime tells tokio-console, which alone is more than the limit. See [`State::by_name`].
+const BY_NAME: [&str; 10] = [
     "h2",
     "hyper",
     "opentelemetry",
@@ -63,6 +64,8 @@ const CARRIERS: [&str; 8] = [
     "tonic",
     "tower::",
     "ureq",
+    "tokio::",
+    "runtime::resource",
 ];
 
 struct Shared {
@@ -97,7 +100,7 @@ impl Dial {
     /// account that Kubernetes mounts.
     pub fn new(service: impl Into<String>, usual: Targets) -> Self {
         Self(Arc::new(Shared {
-            state: State::new(service, &CARRIERS),
+            state: State::new(service, &BY_NAME),
             usual,
             usual_log_level: OnceLock::new(),
             answered: Mutex::new(false),
