@@ -111,7 +111,6 @@ pub enum Phase {
     /// It was not looked at yet, or waits until others of the same person end.
     #[default]
     Pending,
-    PendingApproval,
     Active,
     Ended,
     Denied,
@@ -124,12 +123,9 @@ pub struct TelemetryOverrideStatus {
     pub phase: Phase,
     #[serde(default)]
     pub message: String,
-    /// While it is pending: it is denied at this time.
+    /// While it is pending. It is denied at this time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits_until: Option<Time>,
-    /// The only part that an approver writes.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub decision: Option<Decision>,
     /// Set when it becomes active, and never moved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Time>,
@@ -163,14 +159,6 @@ pub struct TelemetryOverrideStatus {
     pub skipped: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, JsonSchema, Serialize, Deserialize)]
-pub struct Decision {
-    pub approved: bool,
-    pub by: String,
-    #[serde(default)]
-    pub reason: String,
-}
-
 /// What overrides in this namespace may do. Deleting it, or making it stricter, also ends the overrides that it allowed.
 #[derive(Clone, Debug, CustomResource, KubeSchema, Serialize, Deserialize)]
 #[kube(
@@ -181,8 +169,7 @@ pub struct Decision {
     status = "TelemetryOverridePolicyStatus",
     category = "hitari",
     printcolumn = r#"{"name":"Max level","type":"string","jsonPath":".spec.maxLevel"}"#,
-    printcolumn = r#"{"name":"Max duration","type":"string","jsonPath":".spec.duration.max"}"#,
-    printcolumn = r#"{"name":"Approval","type":"string","jsonPath":".spec.approval.mode"}"#
+    printcolumn = r#"{"name":"Max duration","type":"string","jsonPath":".spec.duration.max"}"#
 )]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryOverridePolicySpec {
@@ -192,9 +179,6 @@ pub struct TelemetryOverridePolicySpec {
     /// The most detailed level.
     #[serde(default = "trace")]
     pub max_level: Level,
-    /// The least detailed level. With `error`, nobody can hide errors.
-    #[serde(default = "off")]
-    pub min_level: Level,
     /// Modules that an override leaves alone, such as one that logs credentials. Each is the start
     /// of a target.
     #[serde(default)]
@@ -207,9 +191,6 @@ pub struct TelemetryOverridePolicySpec {
     #[serde(default = "five")]
     #[schemars(range(min = 1))]
     pub max_active_each: u32,
-    /// Whether someone else must approve an override.
-    #[serde(default)]
-    pub approval: Approval,
     /// What only a later version knows. It may forbid something, so it allows nothing.
     #[serde(flatten, skip_serializing)]
     #[schemars(skip)]
@@ -237,10 +218,6 @@ fn trace() -> Level {
     Level::Trace
 }
 
-fn off() -> Level {
-    Level::Off
-}
-
 fn five() -> u32 {
     5
 }
@@ -261,30 +238,4 @@ impl Default for DurationRange {
             max: "8h".into(),
         }
     }
-}
-
-#[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Approval {
-    pub mode: ApprovalMode,
-    /// A request that still waits after this time is denied.
-    pub within: String,
-}
-
-impl Default for Approval {
-    fn default() -> Self {
-        Self {
-            mode: ApprovalMode::default(),
-            within: "15m".into(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, JsonSchema, Serialize, Deserialize)]
-pub enum ApprovalMode {
-    /// Nobody has to.
-    #[default]
-    Automatic,
-    /// Someone else must approve it.
-    Required,
 }

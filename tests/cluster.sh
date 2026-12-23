@@ -51,10 +51,6 @@ EOF
 phase() { k get telemetryoverride "$1" -o jsonpath='{.status.phase}: {.status.message}'; }
 status() { k get telemetryoverride "$1" -o json | jq -r ".status.$2"; }
 ended_early() { kubectl -n hitari-system logs deploy/hitari-control | grep "Ended early.*$1"; }
-decide() { # decide <override> <user> <approved>
-    k patch telemetryoverride "$1" --as="$2" --subresource=status --type=merge \
-        -p "{\"status\": {\"decision\": {\"approved\": $3, \"by\": \"$2\"}}}"
-}
 order() { # order <customer> <number>
     # The image has no curl.
     k exec shop-client -- bash -c 'for i in $(seq 1 '"$2"'); do
@@ -227,46 +223,32 @@ sleep 3
 eventually 1 'There are no overrides now.' hitari list
 
 step "Limits hold"
-refused 'no more detail than debug' hitari set shop --as ana --level trace --policy reviewed
+refused 'no more detail than debug' hitari set shop --as ana --level trace --policy strict
 refused 'at most 8h' hitari set shop --as ana --level debug --for 9h
 refused 'more than 7 days' hitari set shop --as ana --level debug --for 100000y
-refused 'does not allow to change shop::cards' hitari set shop --as ana --level shop::cards=debug --policy reviewed
-refused 'no less detail than error' hitari set shop --as ana --level off --policy reviewed
+refused 'does not allow to change shop::cards' hitari set shop --as ana --level shop::cards=debug --policy strict
 refused 'no TelemetryOverridePolicy other here' hitari set shop --level debug --policy other
 
-step "Only the right people ask, approve and end"
-reviewed='"policyRef": {"name": "reviewed"}'
+step "Only the right people make and end overrides"
+strict='"policyRef": {"name": "strict"}'
 refused 'dan may not use' override x dan '{}'
 refused 'requestedBy must be ana' override x ana '{"requestedBy": "ben"}'
-refused 'kubectl hitari approve' hitari set shop --as ana --level debug --policy reviewed --wait 4s
-k delete telemetryoverrides --all >/dev/null
-override asked ana "{$reviewed}"
-eventually 10 'PendingApproval: *' phase asked
-refused "can't be edited" k patch telemetryoverride asked --type=merge -p '{"spec": {"level": "info"}}'
-refused 'someone else' k patch telemetryoverride asked --subresource=status --type=merge \
-    --as=ana --as-group=system:masters \
-    -p '{"status": {"decision": {"approved": true, "by": "ana"}}}'
-refused 'dan may not approve' decide asked dan true
-refused 'only the control service' k patch telemetryoverride asked --as=ben --subresource=status \
-    --type=merge -p '{"status": {"phase": "Active"}}'
-refused 'decision.by must be ben' k patch telemetryoverride asked --as=ben --subresource=status \
-    --type=merge -p '{"status": {"decision": {"approved": true, "by": "ana"}}}'
-hitari approve asked --as ben
+override asked ana "{$strict}"
 eventually 15 'Active: in force on 2 of 2*' phase asked
+refused "can't be edited" k patch telemetryoverride asked --type=merge -p '{"spec": {"level": "info"}}'
+refused 'cannot patch' k patch telemetryoverride asked --as=ana --subresource=status \
+    --type=merge -p '{"status": {"expiresAt": "2099-01-01T00:00:00Z"}}'
 before=$(written shop '.level == "DEBUG"')
 order 41 1
 sleep 1
 [ "$(written shop '.level == "DEBUG"')" -gt "$before" ] || fail "nothing was added"
 eventually 1 0 written shop '.fields.card != null'
-refused 'only ana or an approver' hitari end asked --as agent
-hitari end asked --as ben
-eventually 5 '*asked*by="ana"*' ended_early asked
-override unwanted ana "{$reviewed}"
-eventually 10 'PendingApproval: *' phase unwanted
-hitari deny unwanted --as ben --reason "use debug"
-eventually 10 'Denied: denied by ben: use debug' phase unwanted
+refused 'dan may not use' k delete telemetryoverride asked --as=dan
+# Whoever may use the policy can end the overrides of others too.
+hitari end asked --as agent
+eventually 5 '*asked*made_by="ana"*' ended_early asked
 
-step "Any level and module, without asking anyone"
+step "Any level and module"
 hitari set shop --as ana --level trace | grep 'in force on 2 of 2'
 order 42 1
 eventually 5 '[1-9]*' written shop '.level == "TRACE"'

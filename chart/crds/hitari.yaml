@@ -28,11 +28,6 @@
             "jsonPath": ".spec.duration.max",
             "name": "Max duration",
             "type": "string"
-          },
-          {
-            "jsonPath": ".spec.approval.mode",
-            "name": "Approval",
-            "type": "string"
           }
         ],
         "name": "v1alpha1",
@@ -43,29 +38,6 @@
               "spec": {
                 "description": "What overrides in this namespace may do. Deleting it, or making it stricter, also ends the overrides that it allowed.",
                 "properties": {
-                  "approval": {
-                    "default": {
-                      "mode": "Automatic",
-                      "within": "15m"
-                    },
-                    "description": "Whether someone else must approve an override.",
-                    "properties": {
-                      "mode": {
-                        "default": "Automatic",
-                        "enum": [
-                          "Automatic",
-                          "Required"
-                        ],
-                        "type": "string"
-                      },
-                      "within": {
-                        "default": "15m",
-                        "description": "A request that still waits after this time is denied.",
-                        "type": "string"
-                      }
-                    },
-                    "type": "object"
-                  },
                   "duration": {
                     "default": {
                       "default": "30m",
@@ -106,19 +78,6 @@
                   "maxLevel": {
                     "default": "trace",
                     "description": "The most detailed level.",
-                    "enum": [
-                      "trace",
-                      "debug",
-                      "info",
-                      "warn",
-                      "error",
-                      "off"
-                    ],
-                    "type": "string"
-                  },
-                  "minLevel": {
-                    "default": "off",
-                    "description": "The least detailed level. With `error`, nobody can hide errors.",
                     "enum": [
                       "trace",
                       "debug",
@@ -334,27 +293,6 @@
                     "nullable": true,
                     "type": "integer"
                   },
-                  "decision": {
-                    "description": "The only part that an approver writes.",
-                    "nullable": true,
-                    "properties": {
-                      "approved": {
-                        "type": "boolean"
-                      },
-                      "by": {
-                        "type": "string"
-                      },
-                      "reason": {
-                        "default": "",
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "approved",
-                      "by"
-                    ],
-                    "type": "object"
-                  },
                   "endedAt": {
                     "description": "Time is a wrapper around time.Time which supports correct marshaling to YAML and JSON.  Wrappers are provided for many of the factory methods that the time package offers.",
                     "format": "date-time",
@@ -380,7 +318,6 @@
                   "phase": {
                     "default": "Pending",
                     "enum": [
-                      "PendingApproval",
                       "Active",
                       "Ended",
                       "Denied",
@@ -418,7 +355,7 @@
                     "type": "integer"
                   },
                   "waitsUntil": {
-                    "description": "While it is pending: it is denied at this time.",
+                    "description": "While it is pending. It is denied at this time.",
                     "format": "date-time",
                     "nullable": true,
                     "type": "string"

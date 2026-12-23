@@ -17,7 +17,7 @@ use hitari_control::crd::{
 use hitari_control::overrides::{is_over, read};
 use k8s_openapi::api::authentication::v1::SelfSubjectReview;
 use k8s_openapi::jiff::Timestamp;
-use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
+use kube::api::{DeleteParams, ListParams, PostParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::Request;
 use kube::{Api, Client, Config, Resource as _, ResourceExt};
@@ -57,14 +57,6 @@ enum Command {
     },
     /// End an override early.
     End { name: String },
-    /// Approve the override of someone else.
-    Approve { name: String },
-    /// Deny the override of someone else.
-    Deny {
-        name: String,
-        #[arg(long, default_value = "")]
-        reason: String,
-    },
     /// Do all of this on a page in the browser, with your own rights in the cluster.
     Ui(ui::Options),
 }
@@ -174,14 +166,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
             }
             Ok(())
-        }
-        Command::Approve { name } => {
-            println!("{place}");
-            decide(&client, &overrides, &name, true, "").await
-        }
-        Command::Deny { name, reason } => {
-            println!("{place}");
-            decide(&client, &overrides, &name, false, &reason).await
         }
         Command::Ui(options) => ui::serve(client, place, &options).await,
     }
@@ -344,10 +328,6 @@ async fn set(
         }
         if start.elapsed() > asked.wait {
             return Err(match status.phase {
-                Phase::PendingApproval => anyhow!(
-                    "Not approved yet. Someone else can: {}",
-                    place.command(&format!("approve {name}"))
-                ),
                 Phase::Active => anyhow!("Not every instance confirmed it yet. It stays in force."),
                 _ => anyhow!("It is not in force yet, and goes on waiting."),
             });
@@ -359,7 +339,6 @@ async fn set(
 fn phase(status: &TelemetryOverrideStatus) -> &'static str {
     match status.phase {
         Phase::Pending => "Waiting",
-        Phase::PendingApproval => "Waiting for approval",
         Phase::Active => "Active",
         Phase::Ended => "Ended",
         Phase::Denied => "Denied",
@@ -422,25 +401,6 @@ async fn list(
             .collect();
         println!("{}", line.join("  ").trim_end());
     }
-    Ok(())
-}
-
-async fn decide(
-    client: &Client,
-    overrides: &Api<TelemetryOverride>,
-    name: &str,
-    approved: bool,
-    reason: &str,
-) -> anyhow::Result<()> {
-    let by = user(client).await?;
-    let decision = serde_json::json!({"approved": approved, "by": by, "reason": reason});
-    let patch = Patch::Merge(serde_json::json!({"status": {"decision": decision}}));
-    let params = PatchParams::default();
-    overrides.patch_status(name, &params, &patch).await?;
-    println!(
-        "{name} is {}.",
-        if approved { "approved" } else { "denied" }
-    );
     Ok(())
 }
 

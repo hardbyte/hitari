@@ -7,14 +7,15 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use k8s_openapi::jiff::Timestamp;
 
 use crate::crd::{
-    ApprovalMode, Phase, TelemetryOverridePolicySpec, TelemetryOverrideSpec,
-    TelemetryOverrideStatus,
+    Phase, TelemetryOverridePolicySpec, TelemetryOverrideSpec, TelemetryOverrideStatus,
 };
 use crate::expression;
 use crate::instances::Seen;
 
 /// An override is temporary, whatever a policy says.
 const LONGEST: Duration = Duration::from_secs(7 * 24 * 3600);
+/// How long one waits for a place among those of the same person.
+const WAITS: Duration = Duration::from_secs(15 * 60);
 
 fn duration(text: &str) -> Result<Duration, String> {
     let parsed = humantime::parse_duration(text).map_err(|error| format!("{text}: {error}"))?;
@@ -51,12 +52,9 @@ fn check(
         ));
     }
     let (levels, when) = read(spec)?;
-    let (min, max) = (policy.min_level.into(), policy.max_level.into());
+    let max = policy.max_level.into();
     if levels.iter().any(|(_, level)| level > max) {
         return Err(format!("{allowed} allows no more detail than {max}"));
-    }
-    if levels.iter().any(|(_, level)| level < min) {
-        return Err(format!("{allowed} allows no less detail than {min}"));
     }
     if !policy.services.is_empty() && !policy.services.contains(&spec.service) {
         let services = policy.services.join(", ");
@@ -136,49 +134,18 @@ pub fn next(
         return next;
     }
 
-    let wait = |mut next: TelemetryOverrideStatus, phase, message: String| {
-        let within = match duration(&policy.approval.within) {
-            Ok(within) => within,
-            Err(reason) => return end(next, Phase::Denied, reason),
-        };
-        // Waiting for approval and waiting for a place count apart.
-        let before = status.waits_until.clone().filter(|_| status.phase == phase);
-        let until = before.unwrap_or_else(|| after(now, within));
-        if now >= until.0 {
-            let reason = match phase {
-                Phase::PendingApproval => "nobody decided in time".into(),
-                _ => format!("gave up: {message}"),
-            };
-            return end(next, Phase::Denied, reason);
-        }
-        next.phase = phase;
-        next.message = message;
-        next.waits_until = Some(until);
-        next
-    };
-    if policy.approval.mode == ApprovalMode::Required {
-        match &status.decision {
-            Some(decision) if decision.by == spec.requested_by => {
-                return end(next, Phase::Denied, "whoever asks can't also decide".into());
-            }
-            Some(decision) if !decision.approved => {
-                let mut reason = format!("denied by {}", decision.by);
-                if !decision.reason.is_empty() {
-                    reason += &format!(": {}", decision.reason);
-                }
-                return end(next, Phase::Denied, reason);
-            }
-            Some(_) => {}
-            None => {
-                let message = "someone else must approve it".into();
-                return wait(next, Phase::PendingApproval, message);
-            }
-        }
-    }
     if situation.active >= policy.max_active_each {
         let (by, active) = (&spec.requested_by, situation.active);
         let message = format!("{by} has {active} overrides in force, which is the most allowed");
-        return wait(next, Phase::Pending, message);
+        let until = status.waits_until.clone();
+        let until = until.unwrap_or_else(|| after(now, WAITS));
+        if now >= until.0 {
+            return end(next, Phase::Denied, format!("gave up: {message}"));
+        }
+        next.phase = Phase::Pending;
+        next.message = message;
+        next.waits_until = Some(until);
+        return next;
     }
     next.phase = Phase::Active;
     next.waits_until = None;
@@ -299,7 +266,7 @@ mod tests {
     #[test]
     fn an_override_outside_its_policy_is_denied() {
         let allows = json!({"services": ["shop"], "except": ["shop::cards"], "maxLevel": "debug",
-            "minLevel": "error"});
+            "maxActiveEach": 1});
         for (spec, message) in [
             (json!({"level": "trace"}), "no more detail than debug"),
             (json!({"service": "stock"}), "only the services shop"),
@@ -312,10 +279,6 @@ mod tests {
                 "change shop::cards",
             ),
             (json!({"level": "sqlx=trace"}), "no more detail than debug"),
-            (
-                json!({"level": "debug,sqlx=off"}),
-                "no less detail than error",
-            ),
             (json!({"level": "loud"}), "level: there is no level loud"),
             (json!({"when": "a = 1"}), "when: at character"),
             // Whoever wrote these thinks that they matter.
@@ -413,31 +376,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn approval_comes_from_someone_else_and_in_time() {
-        let allows = policy(json!({"approval": {"mode": "Required"}}));
-        let spec = change(json!({}));
-        let next = |status: &_, now| step(&spec, status, &allows, 0, now);
-
-        let waiting = next(&TelemetryOverrideStatus::default(), 1000);
-        assert_eq!(waiting.phase, Phase::PendingApproval);
-        assert_eq!(next(&waiting, 1010), waiting);
-        assert_eq!(next(&waiting, 1000 + 900).phase, Phase::Denied);
-
-        let decided = |approved: bool, by: &str| {
-            let decision = json!({ "approved": approved, "by": by });
-            let mut status = waiting.clone();
-            status.decision = Some(serde_json::from_value(decision).unwrap());
-            next(&status, 1060)
-        };
-        assert_eq!(decided(true, "ana").phase, Phase::Denied);
-        assert_eq!(decided(false, "ben").phase, Phase::Denied);
-        let approved = decided(true, "ben");
-        assert_eq!(approved.phase, Phase::Active);
-        // The time runs from the approval.
-        assert_eq!(approved.expires_at, Some(Time(at(1060 + 1800))));
-    }
-
     proptest! {
         /// A resource can hold any text and any time. None of it may stop the control service,
         /// which serves everyone.
@@ -445,16 +383,11 @@ mod tests {
         fn nothing_in_a_resource_stops_the_control_service(
             asked in "[0-9]{1,20}(ns|ms|s|m|h|d|w|M|y)|.*",
             max in "[0-9]{1,20}(s|h|y)|.*",
-            within in "[0-9]{1,20}(s|h|y)|.*",
             now in -9_000_000_000_i64..250_000_000_000,
             end in proptest::option::of(-9_000_000_000_i64..250_000_000_000),
         ) {
             let spec = change(json!({"duration": asked}));
-            let mode = if now % 2 == 0 { "Required" } else { "Automatic" };
-            let allows = policy(json!({
-                "duration": {"max": max},
-                "approval": {"mode": mode, "within": within},
-            }));
+            let allows = policy(json!({"duration": {"max": max}}));
             let mut status = TelemetryOverrideStatus::default();
             step(&spec, &status, &allows, 9, now);
             status = step(&spec, &status, &allows, 0, now);

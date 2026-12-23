@@ -493,9 +493,9 @@ const sync = () => {
     : half ? 'An attribute needs a name and a value.'
     : !form.service ? 'Choose a service.'
     : `${known} of ${form.service} will write ${spec.targets.length ? and(spec.targets) : 'everything'} at ${form.level}${pairs(spec).length ? ', but only where ' + and(pairs(spec)) : ''}, `
-      + (rules.approval.mode === 'Required' ? `for ${duration()} once someone else approves it.` : `until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.`);
+      + (rules.approval?.mode === 'Required' ? `for ${duration()} once someone else approves it.` : `until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.`);
   $('go').disabled = sending || !chosen || isLong || !!refusedTarget || !!half;
-  $('go').textContent = (rules?.approval.mode === 'Required' ? 'Ask to set ' : 'Set ') + `${form.service || 'the service'} to ${form.level}`;
+  $('go').textContent = (rules?.approval?.mode === 'Required' ? 'Ask to set ' : 'Set ') + `${form.service || 'the service'} to ${form.level}`;
   $('command').textContent = command();
   store.set('hitari-form', JSON.stringify(form));
 };
@@ -508,7 +508,7 @@ $('form').addEventListener('submit', async event => {
   $('refused').hidden = true;
   sync();
   const { service, level, reason } = form;
-  const isAsked = policy().spec.approval.mode === 'Required';
+  const isAsked = policy().spec.approval?.mode === 'Required';
   try {
     await api.set(space, { policyRef: { name: policy().name }, requestedBy: me.user, reason: reason.trim(), service: service.trim(),
       ...rule({ level, targets: targets(), attributes: attributes() }), duration: duration() });

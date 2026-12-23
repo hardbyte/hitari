@@ -14,7 +14,6 @@ use axum::{Json, Router};
 use hitari_control::crd::{TelemetryOverride, TelemetryOverridePolicy, TelemetryOverrideSpec};
 use kube::api::{DeleteParams, ListParams};
 use kube::{Api, Client, ResourceExt};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 const PAGE: &str = include_str!("page.html");
@@ -106,7 +105,6 @@ fn app(ui: Arc<Ui>) -> Router {
         .route("/{namespace}", get(state))
         .route("/{namespace}/overrides", post(set))
         .route("/{namespace}/overrides/{name}", delete(end))
-        .route("/{namespace}/overrides/{name}/decision", post(decide))
         .layer(middleware::from_fn_with_state(ui.clone(), only_with_token))
         .with_state(ui);
     Router::new()
@@ -178,7 +176,7 @@ async fn state(State(ui): State<Arc<Ui>>, Path(namespace): Path<String>) -> Answ
     let (policies, overrides) = tokio::join!(policies.list(&all), overrides.list(&all));
     let overrides = overrides?;
     let policies = match policies {
-        // Someone who only approves need not see them.
+        // Whoever only looks need not see them.
         Err(kube::Error::Api(status)) if status.code == 403 => None,
         policies => Some(policies?),
     };
@@ -216,23 +214,5 @@ async fn set(
 async fn end(State(ui): State<Arc<Ui>>, Path((namespace, name)): Path<(String, String)>) -> Answer {
     let overrides: Api<TelemetryOverride> = Api::namespaced(ui.client.clone(), &namespace);
     overrides.delete(&name, &DeleteParams::default()).await?;
-    Ok(Json(json!({})))
-}
-
-#[derive(Deserialize)]
-struct Decision {
-    approved: bool,
-    #[serde(default)]
-    reason: String,
-}
-
-async fn decide(
-    State(ui): State<Arc<Ui>>,
-    Path((namespace, name)): Path<(String, String)>,
-    Json(decision): Json<Decision>,
-) -> Answer {
-    let overrides: Api<TelemetryOverride> = Api::namespaced(ui.client.clone(), &namespace);
-    let Decision { approved, reason } = decision;
-    crate::decide(&ui.client, &overrides, &name, approved, &reason).await?;
     Ok(Json(json!({})))
 }

@@ -95,8 +95,8 @@ fn note_end(change: &TelemetryOverride) {
     let status = change.status.clone().unwrap_or_default();
     if !is_over(&status) {
         let name = ObjectRef::from_obj(change);
-        let (by, reason) = (&change.spec.requested_by, &change.spec.reason);
-        tracing::info!("override" = %name, by, reason, "Ended early");
+        let (made_by, reason) = (&change.spec.requested_by, &change.spec.reason);
+        tracing::info!("override" = %name, made_by, reason, "Ended early");
     }
 }
 

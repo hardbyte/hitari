@@ -9,20 +9,17 @@ spec: {}
 apiVersion: hitari.dev/v1alpha1
 kind: TelemetryOverridePolicy
 metadata:
-  name: reviewed
+  name: strict
 spec:
   maxLevel: debug
-  # Nobody can hide errors.
-  minLevel: error
   # Modules whose detail nobody should see.
   except: ["shop::cards"]
   duration:
     default: 15m
     max: 1h
-  approval:
-    mode: Required
 ---
-# For people, agents and alerts that may change the services of this namespace.
+# For people, agents and alerts that may change the services of this namespace. The second rule says
+# with which policies: all, unless it has `resourceNames`.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -34,18 +31,3 @@ rules:
   - apiGroups: [hitari.dev]
     resources: [telemetryoverridepolicies]
     verbs: [get, list, watch, use]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: hitari-approver
-rules:
-  - apiGroups: [hitari.dev]
-    resources: [telemetryoverrides]
-    verbs: [get, list, watch, delete]
-  - apiGroups: [hitari.dev]
-    resources: [telemetryoverrides/status]
-    verbs: [get, patch]
-  - apiGroups: [hitari.dev]
-    resources: [telemetryoverridepolicies]
-    verbs: [approve]

@@ -74,19 +74,15 @@ services in the namespace `shop`:
 | --- | --- | --- |
 | `services` | which services | all in the namespace |
 | `maxLevel` | the most detailed level | `trace` |
-| `minLevel` | the least detailed level. With `error`, nobody can hide errors | `off` |
 | `except` | modules to leave alone | none |
 | `duration.default`, `duration.max` | how long, at most 7 days | `30m`, `8h` |
 | `maxActiveEach` | how many overrides one person can have at a time. More wait. | 5 |
-| `approval.mode` | `Required` if someone else must approve | `Automatic` |
-| `approval.within` | how long a request can wait before it is denied | `15m` |
 
 So `spec: {}` lets whoever may use it set anything to any level. Deleting a policy, or making it
 stricter, ends the overrides that it no longer allows.
 
-Who may do what follows from verbs on the `TelemetryOverridePolicy`: `use` to change services, and `approve`
-to decide on requests. `examples/policies.yaml` has a role for each. Bind them to whoever needs
-them:
+The verb `use` on a `TelemetryOverridePolicy` says who may set levels with it, and end any of its
+overrides early. `examples/policies.yaml` has a role for that. Bind it to whoever needs it:
 
     kubectl create rolebinding levels --role=hitari-requester --user=ana -n shop
 
@@ -143,7 +139,7 @@ And in general:
   unless they are named. The first log more with each export, and Tokio writes thousands of records
   a second for tokio-console. `--level h2=debug` names one of them.
 - **An override can't be edited.** End it and make another one.
-- **Only whoever made it, or an approver, can end it early.**
+- **Whoever may use its policy can end it early,** also when someone else made it.
 - **It starts within a few seconds, and ends on time.** When it is ended early, that takes up to 5
   seconds.
 
@@ -153,7 +149,7 @@ And in general:
 
 This serves a page on your own machine and prints its address. It shows the services of a
 namespace, which levels are changed on each and for how long, and has a form to set one. It also
-shows the same as a command that names the cluster, and has the buttons to end, approve and deny.
+shows the same as a command that names the cluster, and has a button to end each.
 
 - **It acts as you.** It uses your kubeconfig and your rights, so the cluster needs nothing more.
 - **Only you can use it.** It listens on this machine only, and the address has a secret that each
@@ -175,8 +171,7 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 
 ## Safety
 
-- **It can hide errors.** A level of `off` holds back everything, unless `minLevel` in the policy forbids
-  it.
+- **It can hide errors.** A level of `off` holds back everything.
 - **It has a limit.** Each output of an instance gets at most 1,000 extra events and spans a
   second. The status says how many were skipped. `Dial::with_extra_per_second` changes it, or
   `extra_per_second` in Python.
