@@ -1,0 +1,23 @@
+apiVersion: hitari.dev/v1alpha1
+kind: SamplingGateway
+metadata:
+  name: main
+spec:
+  engine: Small
+  replicas: 2
+  forwardTo: http://backend:4317
+  baseline:
+    traces: 5
+    logs: 100
+---
+apiVersion: hitari.dev/v1alpha1
+kind: SamplingPolicy
+metadata:
+  name: errors
+spec:
+  gatewayRef:
+    name: main
+  match:
+    error: true
+  samplingPercentage: 100
+  reason: every trace with a failed span

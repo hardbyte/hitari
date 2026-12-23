@@ -1,0 +1,40 @@
+version: otel_dataflow/v1
+engine:
+  http_admin:
+    # Its default port, 8080, is the one the policy service uses.
+    bind_address: "127.0.0.1:8085"
+groups:
+  default:
+    pipelines:
+      traces:
+        nodes:
+          receiver:
+            type: receiver:otlp
+            config:
+              protocols:
+                grpc:
+                  listening_addr: "0.0.0.0:4317"
+                  # Otherwise the sender is told that all is well when the engine refuses.
+                  wait_for_result: true
+          policies:
+            type: urn:hitari:processor:policies
+          retry:
+            type: processor:retry
+            config:
+              initial_interval: 200ms
+              max_interval: 5s
+              # As long as a backend may be away. Memory fills up long before that, and then
+              # the engine refuses what comes in, so the collectors keep it.
+              max_elapsed_time: 1h
+          exporter:
+            type: exporter:otlp_grpc
+            config:
+              grpc_endpoint: "http://backend:4317"
+              timeout: 10s
+        connections:
+          - from: receiver
+            to: policies
+          - from: policies
+            to: retry
+          - from: retry
+            to: exporter

@@ -1,0 +1,137 @@
+{{- if .Values.admission }}
+# Two verbs on a TelemetryPolicy say who may do what with it: `use` to ask for overrides, and
+# `approve` to decide on them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-override-request
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [hitari.dev]
+        apiVersions: ["*"]
+        resources: [telemetryoverrides]
+        operations: [CREATE]
+  validations:
+    - expression: object.spec.requestedBy == request.userInfo.username
+      messageExpression: "'requestedBy must be ' + request.userInfo.username"
+      reason: Forbidden
+    - expression: >-
+        authorizer.group('hitari.dev').resource('telemetrypolicies')
+        .namespace(request.namespace).name(object.spec.policyRef.name)
+        .check('use').allowed()
+      messageExpression: >-
+        request.userInfo.username + ' may not use the TelemetryPolicy '
+        + object.spec.policyRef.name
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-override-request
+spec:
+  policyName: {{ .Release.Name }}-override-request
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-override-status
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [hitari.dev]
+        apiVersions: ["*"]
+        resources: [telemetryoverrides/status]
+        operations: [UPDATE]
+  variables:
+    - name: old
+      expression: "has(oldObject.status) ? oldObject.status : dyn({})"
+    - name: new
+      expression: "has(object.status) ? object.status : dyn({})"
+    - name: decides
+      expression: >-
+        has(variables.new.decision) != has(variables.old.decision)
+        || has(variables.new.decision) && variables.new.decision != variables.old.decision
+    - name: manages
+      expression: >-
+        authorizer.group('hitari.dev').resource('telemetryoverrides')
+        .namespace(request.namespace).name(request.name).check('manage').allowed()
+  validations:
+    - expression: "!variables.decides || has(variables.new.decision)"
+      message: a decision can't be taken back
+      reason: Forbidden
+    - expression: >-
+        !variables.decides || has(variables.old.phase) && variables.old.phase == 'PendingApproval'
+      message: there is nothing to decide
+    - expression: >-
+        !variables.decides || !has(variables.new.decision)
+        || variables.new.decision.by == request.userInfo.username
+      messageExpression: "'decision.by must be ' + request.userInfo.username"
+      reason: Forbidden
+    - expression: "!variables.decides || object.spec.requestedBy != request.userInfo.username"
+      message: someone else than who asked must decide
+      reason: Forbidden
+    - expression: >-
+        !variables.decides
+        || authorizer.group('hitari.dev').resource('telemetrypolicies')
+        .namespace(request.namespace).name(object.spec.policyRef.name)
+        .check('approve').allowed()
+      messageExpression: >-
+        request.userInfo.username + ' may not approve overrides of '
+        + object.spec.policyRef.name
+      reason: Forbidden
+    - expression: >-
+        variables.manages
+        || ['phase', 'message', 'waitsUntil', 'expiresAt', 'endedAt', 'instances', 'raised',
+        'added', 'skipped'].all(key,
+        (key in variables.new) == (key in variables.old)
+        && (!(key in variables.new) || variables.new[key] == variables.old[key]))
+      message: only the control service writes this part of the status
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-override-status
+spec:
+  policyName: {{ .Release.Name }}-override-status
+  validationActions: [Deny]
+---
+# Ending someone else's override early could hide what they look for.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-override-end
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [hitari.dev]
+        apiVersions: ["*"]
+        resources: [telemetryoverrides]
+        operations: [DELETE]
+  validations:
+    # Kubernetes' own controllers delete a namespace with all that is in it.
+    - expression: >-
+        oldObject.spec.requestedBy == request.userInfo.username
+        || request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
+        || authorizer.group('hitari.dev').resource('telemetrypolicies')
+        .namespace(request.namespace).name(oldObject.spec.policyRef.name)
+        .check('approve').allowed()
+        || authorizer.group('hitari.dev').resource('telemetryoverrides')
+        .namespace(request.namespace).name(oldObject.metadata.name).check('manage').allowed()
+      messageExpression: >-
+        'only ' + oldObject.spec.requestedBy + ' or an approver may end this override'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-override-end
+spec:
+  policyName: {{ .Release.Name }}-override-end
+  validationActions: [Deny]
+{{- end }}

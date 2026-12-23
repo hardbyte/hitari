@@ -1,0 +1,7 @@
+apiVersion: v2
+name: hitari-gateway
+description: A tail sampling gateway for traces and logs, with policies that change live
+type: application
+version: 0.1.0
+appVersion: 0.1.0
+kubeVersion: ">=1.30.0-0"

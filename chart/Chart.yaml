@@ -1,0 +1,6 @@
+apiVersion: v2
+name: hitari
+description: Turns the logs and traces of a running service up for a while, without a restart
+version: 0.2.0
+appVersion: 0.2.0
+kubeVersion: ">=1.30.0-0"

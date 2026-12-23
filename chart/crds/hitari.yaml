@@ -1,0 +1,380 @@
+---
+{
+  "apiVersion": "apiextensions.k8s.io/v1",
+  "kind": "CustomResourceDefinition",
+  "metadata": {
+    "name": "telemetrypolicies.hitari.dev"
+  },
+  "spec": {
+    "group": "hitari.dev",
+    "names": {
+      "categories": [
+        "hitari"
+      ],
+      "kind": "TelemetryPolicy",
+      "plural": "telemetrypolicies",
+      "singular": "telemetrypolicy"
+    },
+    "scope": "Namespaced",
+    "versions": [
+      {
+        "additionalPrinterColumns": [
+          {
+            "jsonPath": ".spec.maxLevel",
+            "name": "Max level",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".spec.duration.max",
+            "name": "Max duration",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".spec.approval.mode",
+            "name": "Approval",
+            "type": "string"
+          }
+        ],
+        "name": "v1alpha1",
+        "schema": {
+          "openAPIV3Schema": {
+            "description": "Auto-generated derived type for TelemetryPolicySpec via `CustomResource`",
+            "properties": {
+              "spec": {
+                "description": "What overrides in this namespace may do. Deleting it, or making it stricter, also ends the overrides that it allowed.",
+                "properties": {
+                  "approval": {
+                    "default": {
+                      "mode": "Automatic",
+                      "within": "15m"
+                    },
+                    "properties": {
+                      "mode": {
+                        "default": "Automatic",
+                        "enum": [
+                          "Automatic",
+                          "Required"
+                        ],
+                        "type": "string"
+                      },
+                      "within": {
+                        "default": "15m",
+                        "description": "A request that still waits after this time is denied.",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "duration": {
+                    "default": {
+                      "default": "30m",
+                      "max": "8h"
+                    },
+                    "properties": {
+                      "default": {
+                        "default": "30m",
+                        "type": "string"
+                      },
+                      "max": {
+                        "default": "8h",
+                        "description": "At most `7d`.",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "except": {
+                    "default": [],
+                    "description": "Modules that an override leaves alone, such as one that logs credentials. Each is the start\nof a target.",
+                    "items": {
+                      "maxLength": 253,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 200,
+                    "type": "array"
+                  },
+                  "maxActiveEach": {
+                    "default": 5,
+                    "description": "The overrides that one person can have in force at the same time. More wait.",
+                    "minimum": 1.0,
+                    "type": "integer"
+                  },
+                  "maxLevel": {
+                    "default": "trace",
+                    "description": "The most detailed level.",
+                    "enum": [
+                      "trace",
+                      "debug",
+                      "info",
+                      "warn"
+                    ],
+                    "type": "string"
+                  },
+                  "services": {
+                    "default": [],
+                    "description": "The services that an override may raise. All in this namespace when empty.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "spec"
+            ],
+            "title": "TelemetryPolicy",
+            "type": "object"
+          }
+        },
+        "served": true,
+        "storage": true
+      }
+    ]
+  }
+}
+---
+{
+  "apiVersion": "apiextensions.k8s.io/v1",
+  "kind": "CustomResourceDefinition",
+  "metadata": {
+    "name": "telemetryoverrides.hitari.dev"
+  },
+  "spec": {
+    "group": "hitari.dev",
+    "names": {
+      "categories": [
+        "hitari"
+      ],
+      "kind": "TelemetryOverride",
+      "plural": "telemetryoverrides",
+      "singular": "telemetryoverride"
+    },
+    "scope": "Namespaced",
+    "versions": [
+      {
+        "additionalPrinterColumns": [
+          {
+            "jsonPath": ".spec.service",
+            "name": "Service",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".spec.level",
+            "name": "Level",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".status.phase",
+            "name": "Phase",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".spec.requestedBy",
+            "name": "By",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".status.expiresAt",
+            "name": "Ends",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".status.message",
+            "name": "Message",
+            "type": "string"
+          }
+        ],
+        "name": "v1alpha1",
+        "schema": {
+          "openAPIV3Schema": {
+            "description": "Auto-generated derived type for TelemetryOverrideSpec via `CustomResource`",
+            "properties": {
+              "spec": {
+                "description": "More detail from one service in this namespace, for a while. It only ever adds. It can't be edited. Deleting it ends it early.",
+                "properties": {
+                  "attributes": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Only what has all of these attributes, such as `customer.id`. They can be fields of an\nevent, or of a span around it that started after the override.",
+                    "maxProperties": 8,
+                    "type": "object"
+                  },
+                  "duration": {
+                    "description": "Such as `90m`. The policy has a default.",
+                    "maxLength": 40,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "level": {
+                    "default": "debug",
+                    "description": "The level of a service's logs and spans, from the most detailed.",
+                    "enum": [
+                      "trace",
+                      "debug",
+                      "info",
+                      "warn"
+                    ],
+                    "type": "string"
+                  },
+                  "policyRef": {
+                    "default": {
+                      "name": "default"
+                    },
+                    "description": "The TelemetryPolicy that permits it.",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "reason": {
+                    "maxLength": 1000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "requestedBy": {
+                    "description": "Who asks. The chart's admission policy checks it.",
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "service": {
+                    "description": "What the service calls itself, which is best its `service.name`.",
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "targets": {
+                    "description": "Which modules to raise, such as `shop::checkout`. Each is the start of a target, as in\n`RUST_LOG`. All when empty, but for the libraries that carry the telemetry itself, such\nas `h2`. Those log more with each export, so they are only raised by name.",
+                    "items": {
+                      "maxLength": 253,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "reason",
+                  "requestedBy",
+                  "service"
+                ],
+                "type": "object",
+                "x-kubernetes-validations": [
+                  {
+                    "message": "an override can't be edited, make another one",
+                    "rule": "self == oldSelf"
+                  }
+                ]
+              },
+              "status": {
+                "nullable": true,
+                "properties": {
+                  "added": {
+                    "description": "The log records that it added, over all instances. One that goes to several outputs,\nsuch as the console and OpenTelemetry, counts once.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "decision": {
+                    "description": "The only part that an approver writes.",
+                    "nullable": true,
+                    "properties": {
+                      "approved": {
+                        "type": "boolean"
+                      },
+                      "by": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "default": "",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "approved",
+                      "by"
+                    ],
+                    "type": "object"
+                  },
+                  "endedAt": {
+                    "description": "Time is a wrapper around time.Time which supports correct marshaling to YAML and JSON.  Wrappers are provided for many of the factory methods that the time package offers.",
+                    "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "expiresAt": {
+                    "description": "Set when it becomes active, and never moved.",
+                    "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "instances": {
+                    "description": "The running instances of the service.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "message": {
+                    "default": "",
+                    "type": "string"
+                  },
+                  "phase": {
+                    "default": "Pending",
+                    "enum": [
+                      "PendingApproval",
+                      "Active",
+                      "Ended",
+                      "Denied",
+                      "Pending"
+                    ],
+                    "type": "string"
+                  },
+                  "raised": {
+                    "description": "Those that confirmed it.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "skipped": {
+                    "description": "The log records and spans that it did not add, because they were over the limit of their\ninstance.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "waitsUntil": {
+                    "description": "While it is pending: it is denied at this time.",
+                    "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "spec"
+            ],
+            "title": "TelemetryOverride",
+            "type": "object"
+          }
+        },
+        "served": true,
+        "storage": true,
+        "subresources": {
+          "status": {}
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+# Whoever has the first role below may raise any service of this namespace to any level.
+apiVersion: hitari.dev/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: default
+spec: {}
+---
+# A stricter one, for where that is too much.
+apiVersion: hitari.dev/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: reviewed
+spec:
+  maxLevel: debug
+  # Modules whose detail nobody should see.
+  except: ["shop::cards"]
+  duration:
+    default: 15m
+    max: 1h
+  approval:
+    mode: Required
+---
+# For people, agents and alerts that may raise the services of this namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hitari-requester
+rules:
+  - apiGroups: [hitari.dev]
+    resources: [telemetryoverrides]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [hitari.dev]
+    resources: [telemetrypolicies]
+    verbs: [get, list, watch, use]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hitari-approver
+rules:
+  - apiGroups: [hitari.dev]
+    resources: [telemetryoverrides]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [hitari.dev]
+    resources: [telemetryoverrides/status]
+    verbs: [get, patch]
+  - apiGroups: [hitari.dev]
+    resources: [telemetrypolicies]
+    verbs: [approve]

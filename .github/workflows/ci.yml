@@ -1,0 +1,43 @@
+name: CI
+
+# Only when someone starts it. Until the first release, the tests run on the developer's machine.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: small-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: The chart has the current resource definitions
+        run: |
+          cargo run --locked -p hitari-control --bin crdgen > chart/crds/hitari.yaml
+          cargo run --locked -p hitari-operator --bin gateway-crdgen > gateway/chart/crds/hitari.yaml
+          git diff --exit-code chart/crds gateway/chart/crds
+
+  cluster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t hitari:test .
+      - run: docker run --rm -v "$PWD:/out" hitari:test cp /usr/local/bin/kubectl-hitari /out/
+      - run: kind create cluster
+      - run: kind load docker-image hitari:test
+      - run: kubectl wait node --all --for=condition=Ready --timeout=120s
+      - run: tests/cluster.sh
+        env:
+          HITARI: ./kubectl-hitari
