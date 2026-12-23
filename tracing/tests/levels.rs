@@ -247,6 +247,27 @@ fn an_override_for_one_customer_is_chosen_in_the_service() {
     assert_eq!(change["skipped"], 0);
 }
 
+/// What was found on a span is about the tests of the override that it was found for.
+#[test]
+fn an_override_that_takes_the_name_of_an_older_one_starts_afresh() {
+    let control = Control::start();
+    let service = Service::start(&control);
+    let customer = |id: &str| json!({"when": is("customer.id", id)});
+    control.change(customer("42"), 60);
+    control.until(is_in_force);
+    let _request = tracing::info_span!("request", customer.id = 42).entered();
+    service.output.take();
+    tracing::debug!("detail");
+    assert_eq!(service.output.take(), ["detail"]);
+    control.until(|change| change["added"] == 1);
+
+    control.change(customer("43"), 60);
+    control.until(|change| change["added"] == 0);
+    service.output.take();
+    tracing::debug!("detail");
+    assert_eq!(service.output.take(), Vec::<String>::new());
+}
+
 #[test]
 fn an_outer_span_can_get_its_attribute_inside_of_an_inner_one() {
     let control = Control::start();
