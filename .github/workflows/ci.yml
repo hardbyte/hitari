@@ -24,7 +24,7 @@ jobs:
       - run: cargo test --workspace --locked
       - name: The chart has the current resource definitions
         run: |
-          cargo run --locked -p hitari-control --bin crdgen > chart/crds/hitari.yaml
+          cargo run --locked -p hitari-control --example crdgen > chart/crds/hitari.yaml
           cargo run --locked -p hitari-operator --bin gateway-crdgen > gateway/chart/crds/hitari.yaml
           git diff --exit-code chart/crds gateway/chart/crds
 
