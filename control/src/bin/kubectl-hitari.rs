@@ -17,7 +17,7 @@ use hitari_control::crd::{
 use hitari_control::overrides::{is_over, read};
 use k8s_openapi::api::authentication::v1::SelfSubjectReview;
 use k8s_openapi::jiff::Timestamp;
-use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
+use kube::api::{DeleteParams, ListParams, PostParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::Request;
 use kube::{Api, Client, Config, Resource as _, ResourceExt};
@@ -57,14 +57,6 @@ enum Command {
     },
     /// End an override early.
     End { name: String },
-    /// Approve the override of someone else.
-    Approve { name: String },
-    /// Deny the override of someone else.
-    Deny {
-        name: String,
-        #[arg(long, default_value = "")]
-        reason: String,
-    },
     /// Do all of this on a page in the browser, with your own rights in the cluster.
     Ui(ui::Options),
 }
@@ -174,14 +166,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
             }
             Ok(())
-        }
-        Command::Approve { name } => {
-            println!("{place}");
-            decide(&client, &overrides, &name, true, "").await
-        }
-        Command::Deny { name, reason } => {
-            println!("{place}");
-            decide(&client, &overrides, &name, false, &reason).await
         }
         Command::Ui(options) => ui::serve(client, place, &options).await,
     }
@@ -342,12 +326,18 @@ async fn set(
             println!("It ends in {}.", ends_in(&status));
             return Ok(());
         }
-        if start.elapsed() > asked.wait {
+        let refused = status.refused.unwrap_or(0);
+        let answered = status.confirmed.unwrap_or(0) + refused;
+        let is_late = start.elapsed() > asked.wait;
+        if status.phase == Phase::Active && refused > 0 && (answered >= instances || is_late) {
+            let problem = status.problem.unwrap_or_default();
+            bail!(
+                "{refused} of {instances} instances refused it: {problem}. It stays in force on \
+                 those that confirmed it."
+            );
+        }
+        if is_late {
             return Err(match status.phase {
-                Phase::PendingApproval => anyhow!(
-                    "Not approved yet. Someone else can: {}",
-                    place.command(&format!("approve {name}"))
-                ),
                 Phase::Active => anyhow!("Not every instance confirmed it yet. It stays in force."),
                 _ => anyhow!("It is not in force yet, and goes on waiting."),
             });
@@ -358,11 +348,10 @@ async fn set(
 
 fn phase(status: &TelemetryOverrideStatus) -> &'static str {
     match status.phase {
-        Phase::Pending => "Waiting",
-        Phase::PendingApproval => "Waiting for approval",
         Phase::Active => "Active",
         Phase::Ended => "Ended",
         Phase::Denied => "Denied",
+        _ => "Waiting",
     }
 }
 
@@ -381,10 +370,12 @@ async fn list(
 ) -> anyhow::Result<()> {
     let mut rows = vec![
         [
-            "NAME", "SERVICE", "LEVEL", "WHEN", "BY", "ENDS IN", "ADDED", "STATUS", "REASON",
+            "NAME", "SERVICE", "LEVEL", "WHEN", "BY", "ENDS IN", "ADDED", "SPANS", "REMOVED",
+            "STATUS", "REASON",
         ]
         .map(str::to_owned),
     ];
+    let count = |count: Option<u64>| count.map_or("-".into(), |count| count.to_string());
     for change in overrides.list(&ListParams::default()).await? {
         let status = change.status.clone().unwrap_or_default();
         if is_over(&status) && !ended {
@@ -404,7 +395,9 @@ async fn list(
                 Phase::Active => ends_in(&status),
                 _ => "-".into(),
             },
-            status.added.map_or("-".into(), |added| added.to_string()),
+            count(status.added),
+            count(status.spans),
+            count(status.removed),
             format!("{}: {}", phase(&status), status.message),
             change.spec.reason.replace(|c: char| c.is_control(), " "),
         ]);
@@ -414,7 +407,7 @@ async fn list(
         return Ok(());
     }
     let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
-    let widths: Vec<_> = (0..9).map(|column| width(column).unwrap_or(0)).collect();
+    let widths: Vec<_> = (0..11).map(|column| width(column).unwrap_or(0)).collect();
     for row in &rows {
         let cells = row.iter().zip(&widths);
         let line: Vec<_> = cells
@@ -422,25 +415,6 @@ async fn list(
             .collect();
         println!("{}", line.join("  ").trim_end());
     }
-    Ok(())
-}
-
-async fn decide(
-    client: &Client,
-    overrides: &Api<TelemetryOverride>,
-    name: &str,
-    approved: bool,
-    reason: &str,
-) -> anyhow::Result<()> {
-    let by = user(client).await?;
-    let decision = serde_json::json!({"approved": approved, "by": by, "reason": reason});
-    let patch = Patch::Merge(serde_json::json!({"status": {"decision": decision}}));
-    let params = PatchParams::default();
-    overrides.patch_status(name, &params, &patch).await?;
-    println!(
-        "{name} is {}.",
-        if approved { "approved" } else { "denied" }
-    );
     Ok(())
 }
 

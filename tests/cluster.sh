@@ -163,6 +163,10 @@ eventually 15 '*shop*ana*in force on 2 of 2*' hitari list
 token=wrong eventually 1 'open the address*' page GET "$ns"
 page DELETE "$ns/overrides/$made" >/dev/null
 refused 'not found' k get telemetryoverride "$made"
+check() { page POST -/check "$(jq -nc --arg level "$1" --arg when "$2" '{level: $level, when: $when}')"; }
+eventually 1 '{"error":null}' check shop::prices=trace '"x-tenant" in attributes || has(attributes.took) || took > 5'
+eventually 1 '*Write == to compare*' check debug 'customer.id = 42'
+eventually 1 '*level: *no level loud*' check loud 'customer.id == 42'
 kill "$ui"
 serve dan
 eventually 1 '*dan may not use*' page POST "$ns/overrides" "$(asks dan)"
@@ -184,6 +188,20 @@ eventually 8 '[1-9]*' status "$quiet" removed
 eventually 35 'Ended: its time is over' phase "$quiet"
 order 41 1
 eventually 5 $((before + 1)) written shop "$info"
+
+step "An instance that can't follow it makes the command fail"
+# Stands in for a service with an old library.
+k exec shop-client -- timeout 40 bash -c 'reports=
+    while sleep 1; do
+        body="{\"namespace\": \"'"$ns"'\", \"service\": \"legacy\", \"instance\": \"1\", \"overrides\": [$reports]}"
+        exec 3<>/dev/tcp/hitari-control.hitari-system/80
+        printf "POST /overrides HTTP/1.1\r\nhost: hitari\r\ncontent-type: application/json\r\ncontent-length: %s\r\nconnection: close\r\n\r\n%s" "${#body}" "$body" >&3
+        name=$(cat <&3 | grep -o "\"name\":\"[^\"]*\"" | head -1)
+        reports=${name:+"{$name, \"isRefused\": true, \"problem\": \"its library is too old\"}"}
+    done' >/dev/null 2>&1 &
+sleep 3
+refused '1 of 1 instances refused it: its library is too old' hitari set legacy --as ana --level debug
+k delete telemetryoverrides --all >/dev/null
 
 step "A condition that services can't check is refused"
 refused 'Write == to compare' hitari set shop --as ana --level debug --when 'customer.id = 42'
