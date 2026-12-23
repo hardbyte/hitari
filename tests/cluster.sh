@@ -249,7 +249,7 @@ step "Ending one says what still holds"
 hitari set stock --as ana --logs trace >/dev/null
 hitari set stock --as ana --logs debug >/dev/null
 name=$(k get telemetryoverrides -o json | jq -r '.items[] | select(.spec.logs == "debug").metadata.name')
-eventually 1 '*still sets stock to trace.' hitari end "$name" --as ana
+eventually 1 "*still sets stock's logs to trace." hitari end "$name" --as ana
 k delete telemetryoverrides --all >/dev/null
 
 step "An older resource definition refuses what it doesn't know"
@@ -276,8 +276,10 @@ refused 'requestedBy must be ana' override x ana '{"requestedBy": "ben"}'
 override asked ana "{$strict}"
 eventually 15 'Active: in force on 2 of 2*' phase asked
 refused "can't be edited" k patch telemetryoverride asked --type=merge -p '{"spec": {"logs": "info"}}'
-refused 'cannot patch' k patch telemetryoverride asked --as=ana --subresource=status \
-    --type=merge -p '{"status": {"expiresAt": "2099-01-01T00:00:00Z"}}'
+# Its end is there.
+for verb in patch update; do
+    eventually 1 'no*' k auth can-i "$verb" telemetryoverrides.hitari.dev --subresource=status --as=ana
+done
 before=$(written shop '.level == "DEBUG"')
 order 41 1
 sleep 1
