@@ -86,6 +86,9 @@ shows what is raised, by whom and for how long.
   recognise them. So redact in the pipeline, as for all other logs. Standard output doesn't pass
   through that. A policy can also limit the level or leave out modules, and `Dial::with_never`
   protects a module in the service's own code. None of this is on by default.
+- **It leaves a record.** Overrides stay for 3 days after their end, but one that is ended early is
+  deleted at once. The control service logs both. Who ended it is only in the audit log of
+  Kubernetes.
 - **The control service has few rights.** It reads the two resources, writes the status of overrides
   and deletes old ones.
 
