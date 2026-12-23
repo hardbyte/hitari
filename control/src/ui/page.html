@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Hītari</title>
-<meta name="claude:search" content="A control panel for the detail of running services. It lists services and what is raised on each, with a countdown and how many instances confirmed it, and has a form to turn up the log and trace level of a service, a module or one customer for a limited time. Light grey, black and orange, like an instrument panel.">
+<meta name="claude:search" content="A control panel for the detail of running services. It lists services and which levels are changed on each, with a countdown and how many instances confirmed it, and has a form to set the log and trace level of a service, a module or one customer for a limited time. Light grey, black and orange, like an instrument panel.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style nonce="{nonce}">
 :root{color-scheme:light dark;
@@ -73,6 +73,7 @@ pre{margin:0;overflow-x:auto;background:var(--bg);border-radius:8px;padding:12px
 .facts{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:center;font-size:14px;color:var(--soft)}
 .facts .chips{margin-inline-start:auto}
 .facts b{color:var(--ink);font-weight:600}
+#command{white-space:pre-wrap;overflow-wrap:anywhere}
 .dots{display:inline-flex;gap:4px;margin-inline-end:8px}
 .dots i{width:10px;height:10px;border-radius:50%;border:2px solid var(--hot)}
 .dots .yes{background:var(--hot)}
@@ -104,7 +105,7 @@ dialog form{display:grid;gap:14px}
     <section id="past" hidden><div class="head"><h2>Earlier</h2></div><div id="past-list"></div></section>
   </section>
   <section id="panel" aria-labelledby="panel-title">
-    <h2 id="panel-title">Turn a service up</h2>
+    <h2 id="panel-title">Set a level</h2>
     <form id="form" class="field" autocomplete="off">
       <div class="field"><label for="service">Service</label><input id="service" list="service-names" required maxlength="253" placeholder="shop"></div>
       <datalist id="service-names"></datalist>
@@ -114,10 +115,10 @@ dialog form{display:grid;gap:14px}
       <datalist id="known-targets"></datalist><datalist id="known-names"></datalist>
       <fieldset><legend class="label">Only where</legend><div id="attributes" class="field"></div></fieldset>
       <fieldset><legend class="label">For</legend><div class="chips" id="durations"></div></fieldset>
-      <div class="field"><label for="reason">Why</label><input id="reason" required maxlength="1000" placeholder="Customer 42 sees wrong prices"></div>
+      <div class="field"><label for="reason">Reason (optional)</label><input id="reason" maxlength="1000"></div>
       <p class="say" id="say"></p>
       <p class="warn" id="refused" role="alert" hidden></p>
-      <button class="go" id="go">Turn it up</button>
+      <button class="go" id="go">Set level</button>
       <details class="cmd"><summary>The same as a command</summary><pre id="command"></pre><button type="button" id="copy">Copy</button></details>
     </form>
   </section>
@@ -167,7 +168,7 @@ const cluster = () => {
   return {
     me: () => call('GET', '/me'),
     state: space => call('GET', at(space)),
-    up: (space, spec) => call('POST', at(space, 'overrides'), spec),
+    set: (space, spec) => call('POST', at(space, 'overrides'), spec),
     end: (space, name) => call('DELETE', at(space, 'overrides', name)),
     decide: (space, name, approved, reason) => call('POST', at(space, 'overrides', name, 'decision'), { approved, reason }),
   };
@@ -177,7 +178,7 @@ const api = self.hitariDemo ?? cluster();
 // ---- Words and times ----
 
 const LEVELS = ['warn', 'info', 'debug', 'trace'];
-const SAYS = { warn: 'Warnings and errors.', info: 'What most services write at all times.', debug: 'What helps to find a problem.', trace: 'Every step. This can be a lot.' };
+const SAYS = { warn: 'Warnings and errors. A service that writes more keeps doing so.', info: 'What most services write at all times. A service that writes more keeps doing so.', debug: 'What helps to find a problem.', trace: 'Every step. This can be a lot.' };
 const UNITS = { s: 1, sec: 1, m: 60, min: 60, h: 3600, hr: 3600, d: 86400, day: 86400, days: 86400, w: 604800 };
 /** Seconds in a text such as `1h 30m`, or NaN. */
 const seconds = text => {
@@ -195,6 +196,7 @@ const clock = ms => {
 const and = words => words.length < 2 ? words.join('') : words.slice(0, -1).join(', ') + ' and ' + words.at(-1);
 const pairs = spec => Object.entries(spec.attributes ?? {}).map(([name, value]) => `${name}=${value}`);
 const covers = spec => [spec.targets?.length ? and(spec.targets) : 'all modules', pairs(spec).length ? 'where ' + and(pairs(spec)) : ''].filter(Boolean).join(', ');
+const said = spec => spec.reason ? `${spec.reason} (${spec.requestedBy})` : `Set by ${spec.requestedBy}`;
 const count = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 // ---- What is there ----
@@ -264,7 +266,7 @@ const drawChange = change => {
   const { name, spec, status } = change;
   const id = 'change-' + name;
   const what = h('p', {}, h('span.level', {}, spec.level), ' for ', covers(spec));
-  const why = h('p.hint', {}, `${spec.reason} (${spec.requestedBy})`);
+  const why = h('p.hint', {}, said(spec));
   if (status.phase === 'PendingApproval') {
     const mine = spec.requestedBy === me.user;
     return h('.change', {}, what, why, h('.facts', {},
@@ -278,7 +280,7 @@ const drawChange = change => {
   const ends = Date.parse(status.expiresAt), start = Date.parse(change.created);
   const { instances = 0, raised = 0, added = 0 } = status;
   const confirmed = instances ? `${raised} of ${instances} instances confirmed` : 'Waiting for the instances';
-  const isPlain = /^(raised on \d+ of \d+ instances|tells the service)?$/.test(status.message);
+  const isPlain = /^(in force on \d+ of \d+ instances|tells the service)?$/.test(status.message);
   return h('.change', {},
     h('.what', {}, what, active && h('span.left', { data: { ends } })),
     active && h('.bar', { ariaHidden: true }, h('i', { data: { start, end: ends } })),
@@ -293,17 +295,17 @@ const drawChange = change => {
 const drawService = service => h('article.service', {},
   h('.top', {}, h('h3', {}, service.name),
     h('span.hint', {}, service.instances ? count(service.instances, 'instance') : mayAsk ? 'No running instance asks' : ''),
-    mayAsk && h('button', { id: 'up-' + service.name, onclick: () => choose({ service: service.name }) }, 'Turn up')),
+    mayAsk && h('button', { id: 'set-' + service.name, onclick: () => choose({ service: service.name }) }, 'Set level')),
   service.changes.map(drawChange));
 
 const nothing = () => {
   if (!mayAsk) {
-    return h('.empty', {}, h('h3', {}, `Nothing is raised in ${space}`),
-      h('p', {}, 'Requests to approve appear here. You may not read the policies of this namespace, so you can’t turn a service up yourself.'));
+    return h('.empty', {}, h('h3', {}, `No level is changed in ${space}`),
+      h('p', {}, 'Requests to approve appear here. You may not read the policies of this namespace, so you can’t set a level yourself.'));
   }
   if (!policies.length) {
-    return h('.empty', {}, h('h3', {}, `Nothing can be turned up in ${space} yet`),
-      h('p', {}, 'A TelemetryPolicy says what may be raised in a namespace, and there is none here. This one allows everything:'),
+    return h('.empty', {}, h('h3', {}, `No level can be set in ${space} yet`),
+      h('p', {}, 'A TelemetryPolicy says which levels may be set in a namespace, and there is none here. This one allows everything:'),
       h('pre', {}, `kubectl apply -n ${space} -f - <<END\napiVersion: hitari.dev/v1alpha1\nkind: TelemetryPolicy\nmetadata: {name: default}\nspec: {}\nEND`));
   }
   return h('.empty', {}, h('h3', {}, 'No service has asked yet'),
@@ -319,7 +321,7 @@ const drawPast = () => {
       : `Ended ${clock(Date.parse(status.endedAt))}, ${count(status.added ?? 0, 'extra record')}`;
     return h('.past', {},
       h('p', {}, h('b', {}, spec.service), ` at ${spec.level} for ${covers(spec)}`),
-      h('p.hint', {}, `${end}. ${spec.reason} (${spec.requestedBy})`),
+      h('p.hint', {}, `${end}. ${said(spec)}`),
       mayAsk && h('button', { id: 'again-' + name, ariaLabel: `Use ${name} again`, onclick: () => choose(spec) }, 'Use again'));
   }));
 };
@@ -355,7 +357,7 @@ const tick = () => {
 
 const askDeny = change => {
   const dialog = $('deny');
-  $('deny-what').textContent = `${change.spec.requestedBy} wants ${change.spec.service} at ${change.spec.level}: ${change.spec.reason}`;
+  $('deny-what').textContent = `${change.spec.requestedBy} wants ${change.spec.service} at ${change.spec.level}${change.spec.reason ? `: ${change.spec.reason}` : ''}`;
   $('deny-reason').value = '';
   dialog.returnValue = '';
   dialog.onclose = () => {
@@ -380,12 +382,13 @@ const duration = () => form.duration || policy()?.spec.duration.default || '30m'
 
 const quote = text => /^[\w.:=/-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
 const command = () => {
-  const words = ['kubectl hitari up', quote(form.service || 'SERVICE'), '-n', quote(space), '--level', form.level];
+  const words = ['kubectl hitari set', quote(form.service || 'SERVICE'), ...me.cluster.map(quote), '-n', quote(space), '--level', form.level];
   const chosen = policy();
   if (chosen && chosen.name !== 'default') words.push('--policy', quote(chosen.name));
   for (const target of targets()) words.push('--target', quote(target));
   for (const [name, value] of Object.entries(attributes())) words.push('--where', quote(`${name}=${value}`));
-  words.push('--for', quote(duration()), '--reason', quote(form.reason || 'WHY'));
+  words.push('--for', quote(duration()));
+  if (form.reason.trim()) words.push('--reason', quote(form.reason.trim()));
   return words.join(' ');
 };
 
@@ -396,7 +399,7 @@ const choose = spec => {
   fill();
   $('refused').hidden = true;
   $('panel').scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-  $(spec.reason ? 'go' : 'targets').focus({ preventScroll: true });
+  $(spec.level ? 'go' : 'targets').focus({ preventScroll: true });
 };
 
 const drawAttributes = () => $('attributes').replaceChildren(...form.attributes.slice(0, 8).map((pair, i) => {
@@ -446,7 +449,7 @@ const sync = () => {
   const except = rules?.except ?? [];
   const refusedTarget = targets().find(target => except.some(start => target.startsWith(start)));
   $('targets-hint').hidden = !except.length;
-  $('targets-hint').textContent = `Never raised here: ${and(except)}.`;
+  $('targets-hint').textContent = `This policy doesn’t allow ${and(except)}.`;
   $('targets').setAttribute('aria-invalid', !!refusedTarget);
   const max = seconds(rules?.duration.max ?? '8h'), lasts = seconds(duration());
   const isLong = Number.isNaN(lasts) || lasts <= 0 || lasts > max;
@@ -461,15 +464,15 @@ const sync = () => {
   const running = policies.flatMap(policy => policy.services).find(({ name }) => name === form.service);
   const known = running ? `All ${count(running.instances, 'instance')}`.replace('All 1 ', 'The one ') : 'Every instance';
   $('say').textContent = !policies.length ? 'There is no policy here that permits this.'
-    : !chosen ? `No policy here allows to raise ${form.service}.`
+    : !chosen ? `No policy here covers ${form.service}.`
     : isLong ? (Number.isNaN(lasts) || lasts <= 0 ? 'Say for how long, such as 90m or 1h 30m.' : `This policy allows at most ${rules.duration.max}.`)
-    : refusedTarget ? `This policy never raises ${refusedTarget}.`
+    : refusedTarget ? `This policy doesn’t allow ${refusedTarget}.`
     : half ? 'An attribute needs a name and a value.'
     : !form.service ? 'Choose a service.'
     : `${known} of ${form.service} will write ${spec.targets.length ? and(spec.targets) : 'everything'} at ${form.level}${pairs(spec).length ? ', but only where ' + and(pairs(spec)) : ''}, `
       + (rules.approval.mode === 'Required' ? `for ${duration()} once someone else approves it.` : `until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.`);
   $('go').disabled = sending || !chosen || isLong || !!refusedTarget || !!half;
-  $('go').textContent = (rules?.approval.mode === 'Required' ? 'Ask to turn up ' : 'Turn up ') + (form.service || 'a service');
+  $('go').textContent = (rules?.approval.mode === 'Required' ? 'Ask to set ' : 'Set ') + `${form.service || 'the service'} to ${form.level}`;
   $('command').textContent = command();
   store.set('hitari-form', JSON.stringify(form));
 };
@@ -484,9 +487,9 @@ $('form').addEventListener('submit', async event => {
   const { service, level, reason } = form;
   const isAsked = policy().spec.approval.mode === 'Required';
   try {
-    await api.up(space, { policyRef: { name: policy().name }, requestedBy: me.user, reason: reason.trim(), service: service.trim(), level,
+    await api.set(space, { policyRef: { name: policy().name }, requestedBy: me.user, reason: reason.trim(), service: service.trim(), level,
       targets: targets(), attributes: attributes(), duration: duration() });
-    tell(isAsked ? 'Asked. Someone else must approve it.' : `Telling ${service} to go to ${level}`);
+    tell(isAsked ? 'Asked. Someone else must approve it.' : `Setting ${service} to ${level}`);
     form.reason = '';
     $('reason').value = '';
   } catch (error) {

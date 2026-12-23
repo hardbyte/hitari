@@ -5,6 +5,7 @@
 mod ui;
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,7 @@ use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::{Api, Client, Config, ResourceExt};
 
-/// Turns the detail of a running service up for a while, without a restart.
+/// Sets the log and trace level of a running service for a while, without a restart.
 #[derive(Parser)]
 #[command(name = "kubectl hitari", version)]
 struct Cli {
@@ -30,6 +31,9 @@ struct Cli {
     /// The context of the kubeconfig to use. The current one by default.
     #[arg(long, global = true)]
     context: Option<String>,
+    /// The kubeconfig to use. What `KUBECONFIG` names, or ~/.kube/config, by default.
+    #[arg(long, global = true, value_name = "FILE")]
+    kubeconfig: Option<PathBuf>,
     /// Act as this user, if you may.
     #[arg(long = "as", global = true)]
     impersonate: Option<String>,
@@ -39,8 +43,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Raise the level of a service, and wait until its instances confirm it.
-    Up(Up),
+    /// Set the level of a service, and wait until its instances confirm it.
+    Set(Set),
     /// Show the overrides.
     List {
         /// In all namespaces.
@@ -65,14 +69,14 @@ enum Command {
 }
 
 #[derive(clap::Args)]
-struct Up {
+struct Set {
     /// What the service calls itself.
     service: String,
-    /// Why, for whoever finds it later.
-    #[arg(short, long)]
+    /// Why, for whoever finds it later. It may be left out.
+    #[arg(short, long, default_value = "", hide_default_value = true)]
     reason: String,
     /// trace, debug, info or warn.
-    #[arg(short, long, default_value = "debug", value_parser = level)]
+    #[arg(short, long, value_parser = level)]
     level: Level,
     /// Only this module, such as shop::prices. Can be repeated. Without it, all but the
     /// libraries that carry the telemetry itself, such as h2.
@@ -129,28 +133,23 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     {
         return ui::demo(options).await;
     }
-    let mut context = "this cluster".to_owned();
-    let mut config = match Kubeconfig::read() {
-        Ok(file) => {
-            let current = file.current_context.clone();
-            if let Some(name) = cli.context.clone().or(current) {
-                context = name;
-            }
-            let options = KubeConfigOptions {
-                context: cli.context,
-                ..KubeConfigOptions::default()
-            };
-            Config::from_custom_kubeconfig(file, &options).await?
-        }
-        // Such as an agent that runs in the cluster.
-        Err(_) => Config::infer().await?,
-    };
+    let (mut config, context) = connect(cli.context, cli.kubeconfig.as_deref()).await?;
     config.auth_info.impersonate = cli.impersonate;
     let namespace = cli.namespace.unwrap_or(config.default_namespace.clone());
+    let place = Place {
+        context,
+        kubeconfig: cli.kubeconfig,
+        server: config.cluster_url.to_string(),
+        namespace,
+    };
+    let namespace = place.namespace.clone();
     let client = Client::try_from(config)?;
     let overrides: Api<TelemetryOverride> = Api::namespaced(client.clone(), &namespace);
     match cli.command {
-        Command::Up(up) => raise(&client, &overrides, up).await,
+        Command::Set(asked) => {
+            println!("{place}");
+            set(&client, &overrides, asked, &place).await
+        }
         Command::List {
             all_namespaces,
             ended,
@@ -163,13 +162,95 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             list(&overrides, all_namespaces, ended).await
         }
         Command::End { name } => {
+            println!("{place}");
             overrides.delete(&name, &DeleteParams::default()).await?;
             println!("{name} ends. Its instances go back within 5 seconds.");
             Ok(())
         }
-        Command::Approve { name } => decide(&client, &overrides, &name, true, "").await,
-        Command::Deny { name, reason } => decide(&client, &overrides, &name, false, &reason).await,
-        Command::Ui(options) => ui::serve(client, context, namespace, &options).await,
+        Command::Approve { name } => {
+            println!("{place}");
+            decide(&client, &overrides, &name, true, "").await
+        }
+        Command::Deny { name, reason } => {
+            println!("{place}");
+            decide(&client, &overrides, &name, false, &reason).await
+        }
+        Command::Ui(options) => ui::serve(client, place, &options).await,
+    }
+}
+
+/// The configuration, and the name of its context if it has one.
+async fn connect(
+    context: Option<String>,
+    kubeconfig: Option<&Path>,
+) -> anyhow::Result<(Config, Option<String>)> {
+    let file = match kubeconfig {
+        Some(path) => Kubeconfig::read_from(path),
+        None => Kubeconfig::read(),
+    };
+    let file = match file {
+        Ok(file) => file,
+        // Such as an agent that runs in the cluster. Whoever names a cluster must not get another.
+        Err(_) if context.is_none() && kubeconfig.is_none() => {
+            return Ok((Config::infer().await?, None));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let name = context.clone().or(file.current_context.clone());
+    let options = KubeConfigOptions {
+        context,
+        ..KubeConfigOptions::default()
+    };
+    let config = Config::from_custom_kubeconfig(file, &options).await?;
+    Ok((config, name))
+}
+
+/// Where a change is made.
+struct Place {
+    context: Option<String>,
+    kubeconfig: Option<PathBuf>,
+    server: String,
+    namespace: String,
+}
+
+impl Place {
+    /// The options that name the same cluster in another terminal, whatever its current context.
+    fn cluster(&self) -> Vec<String> {
+        let mut words = Vec::new();
+        if let Some(path) = &self.kubeconfig {
+            let path = std::path::absolute(path).unwrap_or(path.clone());
+            words.extend(["--kubeconfig".into(), path.display().to_string()]);
+        }
+        if let Some(context) = &self.context {
+            words.extend(["--context".into(), context.clone()]);
+        }
+        words
+    }
+
+    /// A command for the same namespace. Its options come last, as kubectl takes none before the
+    /// name of a plugin.
+    fn command(&self, words: &str) -> String {
+        let cluster = self.cluster().into_iter();
+        let options = cluster.chain(["-n".into(), self.namespace.clone()]);
+        let options: Vec<_> = options.map(|word| quote(&word)).collect();
+        format!("kubectl hitari {words} {}", options.join(" "))
+    }
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let context = self.context.as_deref().unwrap_or("this cluster");
+        write!(f, "In {} on {context} ({})", self.namespace, self.server)
+    }
+}
+
+/// Makes one word of it in a shell.
+fn quote(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_.:=/-".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.into()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
     }
 }
 
@@ -195,24 +276,29 @@ fn prefix(service: &str) -> String {
     }
 }
 
-async fn raise(client: &Client, overrides: &Api<TelemetryOverride>, up: Up) -> anyhow::Result<()> {
+async fn set(
+    client: &Client,
+    overrides: &Api<TelemetryOverride>,
+    asked: Set,
+    place: &Place,
+) -> anyhow::Result<()> {
     let spec = TelemetryOverrideSpec {
-        policy_ref: Reference { name: up.policy },
+        policy_ref: Reference { name: asked.policy },
         requested_by: user(client).await?,
-        reason: up.reason,
-        service: up.service.clone(),
-        level: up.level,
-        targets: up.target,
-        attributes: up.attribute.into_iter().collect::<BTreeMap<_, _>>(),
-        duration: up.duration,
+        reason: asked.reason,
+        service: asked.service.clone(),
+        level: asked.level,
+        targets: asked.target,
+        attributes: asked.attribute.into_iter().collect::<BTreeMap<_, _>>(),
+        duration: asked.duration,
     };
     let mut change = TelemetryOverride::new("", spec);
     change.metadata.name = None;
-    change.metadata.generate_name = Some(prefix(&up.service));
+    change.metadata.generate_name = Some(prefix(&asked.service));
     let change = overrides.create(&PostParams::default(), &change).await?;
     let name = change.name_any();
-    let namespace = change.namespace().unwrap_or_default();
-    println!("Made {name}. End it early with: kubectl hitari end {name} -n {namespace}");
+    let end = place.command(&format!("end {name}"));
+    println!("Made {name}. End it early with: {end}");
 
     let start = Instant::now();
     let mut told = String::new();
@@ -231,10 +317,11 @@ async fn raise(client: &Client, overrides: &Api<TelemetryOverride>, up: Up) -> a
             println!("It ends in {}.", ends_in(&status));
             return Ok(());
         }
-        if start.elapsed() > up.wait {
+        if start.elapsed() > asked.wait {
             return Err(match status.phase {
                 Phase::PendingApproval => anyhow!(
-                    "Not approved yet. Someone else can: kubectl hitari approve {name} -n {namespace}"
+                    "Not approved yet. Someone else can: {}",
+                    place.command(&format!("approve {name}"))
                 ),
                 Phase::Active => anyhow!("Not every instance confirmed it yet. It stays in force."),
                 _ => anyhow!("It is not in force yet, and goes on waiting."),
@@ -310,7 +397,7 @@ async fn list(
         ]);
     }
     if rows.len() == 1 {
-        println!("Nothing is raised.");
+        println!("There are no overrides now.");
         return Ok(());
     }
     let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
@@ -342,4 +429,35 @@ async fn decide(
         if approved { "approved" } else { "denied" }
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_to_copy_names_its_cluster_after_the_plugin() {
+        let mut place = Place {
+            context: Some("orbstack".into()),
+            kubeconfig: None,
+            server: "https://127.0.0.1:26443/".into(),
+            namespace: "shop".into(),
+        };
+        assert_eq!(
+            place.command("end shop-x"),
+            "kubectl hitari end shop-x --context orbstack -n shop"
+        );
+        place.context = Some("ana's cluster".into());
+        place.kubeconfig = Some("/tmp/other config".into());
+        assert_eq!(
+            place.command("end shop-x"),
+            r"kubectl hitari end shop-x --kubeconfig '/tmp/other config' --context 'ana'\''s cluster' -n shop"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_named_cluster_that_is_not_found_is_never_replaced_by_another() {
+        let missing = Path::new("/does/not/exist");
+        assert!(connect(None, Some(missing)).await.is_err());
+    }
 }

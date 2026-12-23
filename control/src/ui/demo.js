@@ -33,7 +33,7 @@
   };
   activate(add('shop', { service: 'shop', targets: ['shop::prices'], attributes: { 'customer.id': '42' }, duration: '20m', requestedBy: 'ana', reason: 'Customer 42 sees wrong prices' }, {}, 7 * minute), 7 * minute);
   activate(add('shop', { service: 'stock', level: 'trace', targets: ['stock::query'], duration: '1h', requestedBy: 'oncall-agent', reason: 'Slow answers since the deploy' }, {}, 22 * minute), 22 * minute);
-  add('shop', { service: 'basket', duration: '30m', requestedBy: 'ben', reason: 'Watching the new release' },
+  add('shop', { service: 'basket', duration: '30m', requestedBy: 'ben' },
     { phase: 'Ended', message: 'its time is over', endedAt: iso(now() - 50 * minute), added: 18240, instances: 3, raised: 3 }, 80 * minute);
   add('shop', { service: 'serach', duration: '30m', requestedBy: 'ana', reason: 'Empty results for "tyre"' },
     { phase: 'Ended', message: 'its time is over', endedAt: iso(now() - 95 * minute), added: 0, instances: 0, raised: 0 }, 125 * minute);
@@ -61,7 +61,7 @@
       const raised = Math.min(running.instances, Math.floor(age / 5000 * running.instances));
       const share = (spec.targets.length ? 0.3 : 1) * (Object.keys(spec.attributes).length ? 0.1 : 1);
       const added = Math.floor(Math.max(0, age - 5000) / 1000 * PER_SECOND[spec.level] * running.instances * share);
-      Object.assign(status, { instances: running.instances, raised, added, message: `raised on ${raised} of ${running.instances} instances` });
+      Object.assign(status, { instances: running.instances, raised, added, message: `in force on ${raised} of ${running.instances} instances` });
     }
   };
   const find = (space, name) => {
@@ -70,12 +70,12 @@
     return change;
   };
   self.hitariDemo = {
-    me: async () => ({ user, context: 'demo', namespace: 'shop', namespaces: Object.keys(spaces), note: 'A demo with made-up services. You are ana.' }),
+    me: async () => ({ user, context: 'demo', cluster: ['--context', 'demo'], namespace: 'shop', namespaces: Object.keys(spaces), note: 'A demo with made-up services. You are ana.' }),
     state: async space => {
       step(space);
       return structuredClone(spaces[space]);
     },
-    up: async (space, spec) => {
+    set: async (space, spec) => {
       const change = add(space, spec, {});
       const { except, maxLevel, approval } = spaces[space].policies[0].spec;
       if (LEVELS.indexOf(spec.level) > LEVELS.indexOf(maxLevel) || spec.targets.some(target => except.some(start => target.startsWith(start)))) {

@@ -173,7 +173,7 @@ fn observe(next: &mut TelemetryOverrideStatus, spec: &TelemetryOverrideSpec, see
             let others = seen.others.join(", ");
             format!("no instance of {service} asks for levels in this namespace, only {others}")
         }
-        (raised, instances) => format!("raised on {raised} of {instances} instances"),
+        (raised, instances) => format!("in force on {raised} of {instances} instances"),
     };
     if let Some(problem) = &seen.problem {
         next.message += &format!(", but {problem}");
@@ -337,7 +337,7 @@ mod tests {
         };
         assert_eq!(
             message(some),
-            "raised on 3 of 4 instances, but this service never raises h2, \
+            "in force on 3 of 4 instances, but this service never raises h2, \
              7 records and spans were over the limit"
         );
     }
