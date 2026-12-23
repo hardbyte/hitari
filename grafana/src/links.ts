@@ -74,6 +74,50 @@ export const withLevel = (text: string, level: Level) =>
     .map((part) => `${part.slice(0, part.lastIndexOf('='))}=${level}`)
     .join(',') || level;
 
+/** The level of a module, which the longest name that it starts with decides. */
+const levelAt = (text: string, module: string) => {
+  const levels = parts(text).map((part) => {
+    const at = part.lastIndexOf('=');
+    return { name: part.slice(0, Math.max(at, 0)), level: LEVELS.indexOf(part.slice(at + 1).toLowerCase() as Level) };
+  });
+  // The last one counts when a name is there twice.
+  const fits = levels.filter(({ name }) => module.startsWith(name)).reverse();
+  return fits.sort((a, b) => b.name.length - a.name.length)[0]?.level;
+};
+
+/** Whether some module would write less than usual. */
+export const isLower = (asked: string, usual: string) => {
+  // In between these names, no level changes.
+  const names = ['', ...parts(`${asked},${usual}`).map((part) => part.slice(0, Math.max(part.lastIndexOf('='), 0)))];
+  return names.some((name) => {
+    const [to, from] = [levelAt(asked, name), levelAt(usual, name)];
+    return to !== undefined && from !== undefined && to >= 0 && to < from;
+  });
+};
+
+/** What a poll saw of an override while it was in force. */
+export interface Seen {
+  /** In milliseconds. */
+  time: number;
+  logs: number;
+  spans: number;
+}
+
+/** Such as `about 12 per second`. Undefined until there is enough to go by. */
+export const ratesOf = (seen: Seen[]) => {
+  const [from, to] = [seen[0], seen[seen.length - 1]];
+  // The instances only tell their counts every 5 seconds.
+  if (!from || to.time - from.time < 10_000) {
+    return undefined;
+  }
+  const rate = (count: number) => {
+    const second = (1000 * count) / (to.time - from.time);
+    const [value, per] = second < 1 ? [60 * second, 'minute'] : [second, 'second'];
+    return count ? `about ${Math.round(value).toLocaleString('en')} per ${per}` : 'none';
+  };
+  return { logs: rate(to.logs - from.logs), spans: rate(to.spans - from.spans) };
+};
+
 /** The service that a LogQL or TraceQL query asks for, if it names exactly one. */
 export const serviceOfQueries = (queries: ReadonlyArray<object> = []): string | undefined => {
   const found = new Set<string>();

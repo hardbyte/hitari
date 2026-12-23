@@ -103,7 +103,7 @@ code of the services themselves, compiled to WebAssembly.
 It only knows what is stored already:
 
 - Records that are too detailed for the usual level aren't stored. So it can't say how many more there
-  will be. For that, set the level for a short time and look at the counts.
+  will be. A trial shows that.
 - When nothing stored has an attribute, the result is *not known* and not zero.
 - A record is judged with the spans around it, which come from its trace. Without that, an attribute
   that the record doesn't have itself is not known.
@@ -111,6 +111,11 @@ It only knows what is stored already:
   it from the start, and so can show too many matches.
 
 Loki must have the service as the label `service_name`, and Tempo as `service.name`.
+
+The button *Try for 30 seconds* really sets the level, so the extra records are written. It shows about
+how many there are per second over all instances, and says so when an instance reached its limit.
+The button is missing when some module would write less than usual, because its records would be lost.
+The preview counts those without a trial.
 
 ## Set a level when an alert fires
 

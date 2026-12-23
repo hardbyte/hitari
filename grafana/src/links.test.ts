@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { attributesOf, levelOf, moduleOf, serviceOf, serviceOfQueries, wantedOf, whenIs, withLevel } from './links.ts';
+import { attributesOf, isLower, levelOf, moduleOf, ratesOf, serviceOf, serviceOfQueries, wantedOf, whenIs, withLevel } from './links.ts';
 
 test('a query names its service', () => {
   const of = (...queries: object[]) => serviceOfQueries(queries);
@@ -53,4 +53,21 @@ test('a button changes the level and keeps the modules', () => {
   assert.equal(withLevel('shop=debug,sqlx=warn', 'trace'), 'shop=trace,sqlx=trace');
   assert.equal(withLevel('debug', 'off'), 'off');
   assert.equal(withLevel('', 'info'), 'info');
+});
+
+test('a level that is lower for some module is found', () => {
+  const usual = 'reqwest=error,shop::cards=debug,info';
+  const lower = (asked: string) => isLower(asked, usual);
+  assert.deepEqual(['debug', 'info,shop::cards=trace', 'shop=debug', 'reqwest=error', ''].map(lower), [false, false, false, false, false]);
+  assert.deepEqual(['warn', 'info', 'shop=info', 'debug,shop::prices=off', 'reqwest=OFF', 'debug,shop::cards::visa=info'].map(lower), Array(6).fill(true));
+  assert.equal(isLower('error', ''), false);
+});
+
+test('a rate goes by the time between two counts', () => {
+  const at = (second: number, logs: number, spans: number) => ({ time: 1000 * second, logs, spans });
+  assert.equal(ratesOf([]), undefined);
+  assert.equal(ratesOf([at(0, 5, 5), at(6, 50, 5)]), undefined);
+  // What was there at the first count is from a time that nobody knows.
+  assert.deepEqual(ratesOf([at(0, 5, 5), at(6, 50, 5), at(20, 24005, 15)]), { logs: 'about 1,200 per second', spans: 'about 30 per minute' });
+  assert.equal(ratesOf([at(0, 7, 0), at(20, 7, 0)])?.logs, 'none');
 });

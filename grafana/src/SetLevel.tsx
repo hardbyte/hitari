@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, Button, Combobox, Field, Input, LoadingPlaceholder, RadioButtonGroup, Stack, Text } from '@grafana/ui';
-import { setLevel as send, type Namespace } from './api';
-import { LEVELS, levelOf, withLevel, type Level, type Wanted } from './links';
-import { OverrideCard, useNamespaces } from './Overrides';
+import { setLevel as send, type Namespace, type Override } from './api';
+import { isLower, LEVELS, levelOf, ratesOf, withLevel, type Level, type Seen, type Wanted } from './links';
+import { isOver, OverrideCard, useNamespaces } from './Overrides';
 import { Preview } from './Preview';
 
+const TRIAL = '30s';
 const DURATIONS = ['15m', '30m', '1h', '4h', '8h'];
 
 /** The policy that an override of this service falls under. */
@@ -58,7 +59,7 @@ const LevelField = ({ label, level, usual, missing, maxLevel, onChange }: {
 export const LevelForm = ({ namespaces, wanted, onSet }: {
   namespaces: Namespace[];
   wanted?: Wanted;
-  onSet: (namespace: string, name: string, wanted: Wanted) => void;
+  onSet: (namespace: string, name: string, wanted: Wanted, isTrial: boolean) => void;
 }) => {
   const services = servicesOf(namespaces);
   const fits = services.filter(
@@ -88,12 +89,14 @@ export const LevelForm = ({ namespaces, wanted, onSet }: {
     traces: (chosen?.usualTraces && traces.trim()) || undefined,
   };
   const usual = policy?.spec.duration.default ?? '30m';
+  const maySet = !sending && !!policy && !!(asked.logs || asked.traces);
 
   if (!services.length) {
     return <Alert severity="info" title="There is no service whose level you may set" />;
   }
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  // A trial of that would lose records for good. The preview counts them without.
+  const isLoss = isLower(asked.logs ?? '', chosen?.usualLogs ?? '') || isLower(asked.traces ?? '', chosen?.usualTraces ?? '');
+  const set = async (isTrial: boolean) => {
     if (!chosen || !policy) {
       return;
     }
@@ -105,19 +108,22 @@ export const LevelForm = ({ namespaces, wanted, onSet }: {
         service: chosen.service,
         ...asked,
         when: when.trim() || undefined,
-        duration: duration ?? usual,
+        duration: isTrial ? TRIAL : (duration ?? usual),
         reason: reason.trim() || undefined,
       });
       onSet(chosen.namespace.id, name, {
         service: chosen.service, namespace: chosen.namespace.name, cluster: chosen.namespace.cluster, logs, traces, when,
-      });
+      }, isTrial);
     } catch (error) {
       setError((error as Error).message);
     }
     setSending(false);
   };
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      set(false);
+    }}>
       <Stack direction="column" gap={2}>
         {wanted?.service && !fitting.length && (
           <Alert severity="warning" title={`No running ${wanted.service} asks Hītari for its level`}>
@@ -149,20 +155,58 @@ export const LevelForm = ({ namespaces, wanted, onSet }: {
             onChange={(event) => setReason(event.currentTarget.value)} />
         </Field>
         {error && <Alert title={error} severity="error" />}
-        <div>
-          <Button type="submit" disabled={sending || !policy || !(asked.logs || asked.traces)}>
-            Set level
-          </Button>
-        </div>
+        <Stack>
+          <Button type="submit" disabled={!maySet}>Set level</Button>
+          {!isLoss && (
+            <Button type="button" variant="secondary" disabled={!maySet} onClick={() => set(true)}>Try for 30 seconds</Button>
+          )}
+        </Stack>
+        <Text color="secondary" variant="bodySmall">
+          {isLoss
+            ? 'This lowers a level, so a trial would lose records. See what it matches instead.'
+            : 'A trial really writes the extra records, and shows how many there are per second.'}
+        </Text>
       </Stack>
     </form>
+  );
+};
+
+/** How much a trial adds, from what the instances told between two times. */
+const Rates = ({ change }: { change: Override }) => {
+  const [seen, setSeen] = useState<Seen[]>([]);
+  const { phase, confirmed, instances, logsAdded = 0, spansAdded = 0, skipped } = change.status ?? {};
+  // Each poll gives a new object, also when nothing changed.
+  useEffect(() => {
+    if (phase === 'Active' && instances && confirmed === instances) {
+      setSeen((seen) => [...seen, { time: Date.now(), logs: logsAdded, spans: spansAdded }]);
+    }
+  }, [change]);
+  if (phase === 'Denied') {
+    return null;
+  }
+  const rates = ratesOf(seen);
+  if (!rates) {
+    return <Text>{isOver(change) ? 'The trial was too short to say how many there are per second.' : 'Counting for 30 seconds.'}</Text>;
+  }
+  const { logs, traces } = change.spec;
+  return (
+    <Stack direction="column" gap={0.5}>
+      {logs && <Text>Extra records: {rates.logs}.</Text>}
+      {traces && <Text>Extra spans: {rates.spans}.</Text>}
+      {!!skipped && (
+        <Text color="warning">
+          {skipped.toLocaleString('en')} more were over the limit of an instance and not written. So there would be more than this.
+        </Text>
+      )}
+      <Text color="secondary" variant="bodySmall">Over all instances{isOver(change) ? '' : ', so far'}. Other traffic gives another number.</Text>
+    </Stack>
   );
 };
 
 /** What a link in Explore, on a panel, a log line or a span opens, without leaving it. */
 export const LevelModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?: () => void }) => {
   const { namespaces, error, problems, load } = useNamespaces();
-  const [made, setMade] = useState<{ namespace: string; name: string }>();
+  const [made, setMade] = useState<{ namespace: string; name: string; isTrial: boolean }>();
   // Kept, so that a refused one can be corrected.
   const [last, setLast] = useState(wanted);
   if (error) {
@@ -175,9 +219,9 @@ export const LevelModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?:
     return (
       <Stack direction="column" gap={2}>
         {problems.map((problem) => <Alert key={problem} title={problem} severity="warning" />)}
-        <LevelForm namespaces={namespaces} wanted={last} onSet={(namespace, name, sent) => {
+        <LevelForm namespaces={namespaces} wanted={last} onSet={(namespace, name, sent, isTrial) => {
           setLast(sent);
-          setMade({ namespace, name });
+          setMade({ namespace, name, isTrial });
           load();
         }} />
       </Stack>
@@ -190,8 +234,10 @@ export const LevelModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?:
       {change
         ? <OverrideCard namespace={made.namespace} change={change} mayEnd={!!at?.policies} reload={load} />
         : <p>{made.name} is not there now.</p>}
+      {change && made.isTrial && <Rates change={change} />}
       <Stack>
         {change?.status?.phase === 'Denied' && <Button onClick={() => setMade(undefined)}>Correct it</Button>}
+        {made.isTrial && (!change || change.status?.phase === 'Ended') && <Button onClick={() => setMade(undefined)}>Back to the form</Button>}
         <Button variant="secondary" onClick={onDismiss}>Close</Button>
       </Stack>
     </Stack>
