@@ -57,6 +57,36 @@ fn an_override_names_modules_and_never_raises_protected_ones() {
     }
 }
 
+/// A later control service can ask for something that narrows an override. Without it, too much
+/// would be raised.
+#[test]
+fn an_override_with_an_unknown_field_is_not_followed_and_others_are() {
+    let control = Control::start();
+    let service = Service::start(&control);
+    control.change(json!({"share": 0.1}), 60);
+    let mut known = control.says.lock().unwrap()[0].clone();
+    known.as_object_mut().unwrap().remove("share");
+    known["name"] = json!("prices");
+    known["targets"] = json!(["shop::prices"]);
+    control
+        .says
+        .lock()
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(known);
+
+    let change = control.until(is_in_force);
+    assert_eq!(
+        change["problem"],
+        "this service's library is too old for share"
+    );
+    assert_eq!(service.writes(), ["info", "prices"]);
+    let others = &control.asked.lock().unwrap()["overrides"][1];
+    assert_eq!(others["name"], "prices");
+    assert_eq!(others.get("problem"), None);
+}
+
 #[test]
 fn libraries_that_would_use_up_the_limit_are_only_raised_by_name() {
     let control = Control::start();

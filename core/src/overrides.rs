@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::State;
@@ -52,6 +53,10 @@ pub struct Asked {
     attributes: BTreeMap<String, String>,
     /// Unix seconds.
     pub expires_at: u64,
+    /// What only a later control service knows. It may narrow the override, so an override with
+    /// such a field is not followed.
+    #[serde(flatten)]
+    unknown: BTreeMap<String, IgnoredAny>,
 }
 
 /// What an override did here since it started.
@@ -100,6 +105,8 @@ impl Override {
             Some(format!("this service knows no level {}", asked.level))
         } else if asked.attributes.len() > MOST_ATTRIBUTES {
             Some(format!("more than {MOST_ATTRIBUTES} attributes"))
+        } else if let Some(field) = asked.unknown.keys().next() {
+            Some(format!("this service's library is too old for {field}"))
         } else if let Some(target) = refused {
             Some(format!("this service never raises {target}"))
         } else if !state.has_spans.load(Relaxed) && !asked.attributes.is_empty() {
@@ -112,7 +119,8 @@ impl Override {
             false => &[],
         };
         Self {
-            level: level.filter(|_| asked.attributes.len() <= MOST_ATTRIBUTES),
+            level: level
+                .filter(|_| asked.attributes.len() <= MOST_ATTRIBUTES && asked.unknown.is_empty()),
             never: [&state.never, &asked.except, by_name].concat(),
             problem,
             outputs: Default::default(),
