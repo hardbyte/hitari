@@ -28,7 +28,7 @@ section{display:grid;gap:12px}
 #panel{background:var(--panel);border-radius:14px;padding:clamp(16px,2vw,26px);position:sticky;top:16px;gap:18px}
 input,select,button,textarea{font:inherit;color:inherit;border-radius:8px;min-height:44px}
 input,select,textarea{width:100%;background:var(--bg);border:1px solid var(--line);padding:0 12px}
-textarea{padding:10px 12px;resize:vertical}#when-text,#level-text,code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px}code{overflow-wrap:anywhere}
+textarea{padding:10px 12px;resize:vertical}#when-text,.texts input,code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px}code{overflow-wrap:anywhere}
 [aria-invalid=true]{border-color:var(--hot)}
 button{border:1px solid var(--line);background:none;padding:0 16px;cursor:pointer;font-weight:500}
 button:hover{border-color:var(--ink)}
@@ -61,6 +61,7 @@ legend select{width:auto;font-weight:500}
 .chips button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
 .chips input{flex:1 1 6em}
 .pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,7.5em) minmax(0,1fr);gap:8px;align-items:center}
+.texts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;align-items:center}
 .say{font-size:17px;line-height:1.45;overflow-wrap:anywhere;border-top:1px solid var(--line);padding-top:16px}
 .cmd summary{cursor:pointer;color:var(--soft);font-size:14px;min-height:32px}
 pre{margin:0;overflow-x:auto;background:var(--bg);border-radius:8px;padding:12px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace}
@@ -113,9 +114,9 @@ pre{margin:0;overflow-x:auto;background:var(--bg);border-radius:8px;padding:12px
       <div class="field"><label for="service">Service</label><input id="service" list="service-names" required maxlength="253" placeholder="shop"></div>
       <datalist id="service-names"></datalist>
       <div class="field" id="policy-field" hidden><label for="policy">Policy</label><select id="policy"></select></div>
-      <fieldset><legend class="label">Level for <select id="of" aria-label="What to change"><option value="both">logs and traces</option><option value="logs">logs only</option><option value="traces">traces only</option></select> <button type="button" class="swap" id="level-switch">Edit as text</button></legend>
+      <fieldset><legend class="label">Level <span id="of-field">for <select id="of" aria-label="What to change"><option value="both">logs and traces</option><option value="logs">logs only</option><option value="traces">traces only</option></select></span> <button type="button" class="swap" id="level-switch">Edit as text</button></legend>
         <div class="field" id="level-fields"><div class="scale" id="levels"></div><p class="hint" id="level-hint"></p><label for="targets">Modules</label><input id="targets" list="known-targets" placeholder="All, or such as shop::prices"></div>
-        <div class="field" id="level-text-field" hidden><input id="level-text" maxlength="2000" spellcheck="false" aria-label="Levels as text" placeholder="debug,shop::prices=trace,sqlx=off"><p class="hint">As in RUST_LOG. The longest name that fits a module decides.</p></div>
+        <div class="field" id="level-text-field" hidden><div class="texts"><label for="logs-text">Logs</label><input id="logs-text" maxlength="2000" spellcheck="false" placeholder="debug,shop::prices=trace,sqlx=off"><label for="traces-text">Traces</label><input id="traces-text" maxlength="2000" spellcheck="false" placeholder="As usual"></div><p class="hint">As in RUST_LOG. The longest name that fits a module decides. What is empty stays as usual.</p></div>
         <p class="hint" id="targets-hint" hidden></p></fieldset>
       <datalist id="known-targets"></datalist><datalist id="known-names"></datalist>
       <fieldset><legend class="label">Only where <span id="join-field" hidden><select id="join" aria-label="How the conditions combine"><option value="&amp;&amp;">all of these hold</option><option value="||">any of these holds</option></select></span> <button type="button" class="swap" id="when-switch">Edit as text</button></legend><div id="rows" class="field"></div>
@@ -250,7 +251,8 @@ const inWords = found => found.rows.map(([name, is, value]) => [name === 'target
 const levelInWords = text => {
   const all = parts(text);
   if (!all) return [text];
-  const by = LEVELS.toReversed().map(level => [level, all.filter(part => part.level === level).map(part => part.target)]).filter(([, targets]) => targets.length);
+  const by = LEVELS.toReversed().map(level => [level, all.filter(part => part.level === level).map(part => part.target)]).filter(([, targets]) => targets.length)
+    .sort(([, a], [, b]) => a.includes('') - b.includes(''));
   return by.flatMap(([level, targets], i) => [i ? ', ' : '', h('span.level', {}, level), ' for ',
     and(targets.filter(Boolean).concat(targets.includes('') ? [all.length > 1 ? 'all other modules' : 'all modules'] : []))]);
 };
@@ -398,7 +400,7 @@ const drawPast = () => {
     return h('.past', {},
       h('p', {}, h('b', {}, spec.service), ': ', covers(spec)),
       h('p.hint', {}, `${end}. ${said(spec)}`),
-      mayAsk && goals(spec).length === 1 && h('button', { id: 'again-' + name, ariaLabel: `Use ${name} again`, onclick: () => choose(spec) }, 'Use again'));
+      mayAsk && h('button', { id: 'again-' + name, ariaLabel: `Use ${name} again`, onclick: () => choose(spec) }, 'Use again'));
   }));
 };
 
@@ -433,10 +435,10 @@ const tick = () => {
 
 // ---- The form ----
 
-/** `levelText` and `whenText` replace the fields for the level and the conditions, once someone writes them as text. */
+/** `levelText` and `whenText` replace the fields for the level and the conditions, once someone writes them as text. The first has one text for logs and one for traces. */
 const empty = () => ({ service: '', policy: '', of: 'both', level: 'debug', targets: '', rows: [['', 'is', '']], join: '&&', levelText: null, whenText: null, duration: '', reason: '' });
 let form = empty();
-try { form = { ...form, ...JSON.parse(store.get('hitari-rule') ?? '{}') }; } catch { /* It starts empty. */ }
+try { form = { ...form, ...JSON.parse(store.get('hitari-levels') ?? '{}') }; } catch { /* It starts empty. */ }
 
 const policy = () => {
   const fit = policies.filter(policy => allows(policy, form.service));
@@ -444,15 +446,19 @@ const policy = () => {
 };
 const targets = () => form.targets.split(/[\s,]+/).filter(Boolean);
 const filled = () => form.rows.filter(([name]) => name.trim()).map(([name, is, value]) => [name.trim(), is, value.trim()]);
-const level = () => form.levelText ?? (targets().map(target => `${target}=${form.level}`).join(',') || form.level);
-/** The same for the fields of an override. */
-const levels = () => Object.fromEntries(['logs', 'traces'].filter(of => [of, 'both'].includes(form.of)).map(of => [of, level().trim()]));
+/** What the form asks for logs and traces. What it leaves out stays as usual. */
+const levels = () => {
+  const text = targets().map(target => `${target}=${form.level}`).join(',') || form.level;
+  const all = form.levelText ? Object.entries(form.levelText).map(([of, text]) => [of, text.trim()])
+    : ['logs', 'traces'].map(of => [of, [of, 'both'].includes(form.of) ? text : '']);
+  return Object.fromEntries(all.filter(([, text]) => text));
+};
 const when = () => form.whenText ?? filled().map(test).join(` ${form.join} `);
 const duration = () => form.duration || policy()?.spec.duration.default || '30m';
 
-const quote = text => /^[\w.:=/-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
+const quote = text => /^[\w.:=,/-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
 const command = () => {
-  const words = ['kubectl hitari set', quote(form.service || 'SERVICE'), ...me.cluster.map(quote), '-n', quote(space), ...Object.entries(levels()).flatMap(([of, level]) => ['--' + of, quote(level || 'LEVEL')])];
+  const words = ['kubectl hitari set', quote(form.service || 'SERVICE'), ...me.cluster.map(quote), '-n', quote(space), ...Object.entries(levels()).flatMap(([of, level]) => ['--' + of, quote(level)])];
   const chosen = policy();
   if (chosen && chosen.name !== 'default') words.push('--policy', quote(chosen.name));
   if (when().trim()) words.push('--when', quote(when().trim()));
@@ -461,22 +467,22 @@ const command = () => {
   return words.join(' ');
 };
 
-/** The fields for a level and a condition, or their text if they don't fit in the fields. */
-const intoFields = (level, when) => {
-  const all = parts(level), found = rows(when);
+/** The fields for levels and a condition, or their text if they don't fit in the fields. */
+const intoFields = ({ logs, traces }, when) => {
+  const all = !logs || !traces || logs === traces ? parts(logs || traces) : null, found = rows(when);
   const isSame = all?.every(part => part.level === all[0].level) && (all.length === 1 || all.every(part => part.target));
-  return { ...isSame ? { level: all[0].level, targets: all.map(part => part.target).join(' '), levelText: null } : { levelText: level },
+  return { ...isSame ? { level: all[0].level, targets: all.map(part => part.target).join(' '), of: !traces ? 'logs' : !logs ? 'traces' : 'both', levelText: null } : { levelText: { logs: logs ?? '', traces: traces ?? '' } },
     ...found ? { rows: [...found.rows, ['', 'is', '']].slice(0, MOST_ROWS), join: found.join, whenText: null } : { whenText: when } };
 };
 
 /** Fills the form in, from a service or from an earlier override. */
 const choose = spec => {
-  const asked = spec.logs ?? spec.traces;
-  form = { ...empty(), ...intoFields(asked ?? form.level, spec.when ?? ''), of: !asked || spec.logs === spec.traces ? 'both' : spec.logs ? 'logs' : 'traces', service: spec.service, reason: spec.reason ?? '', policy: spec.policyRef?.name ?? '', duration: spec.duration ?? '' };
+  const isEarlier = !!(spec.logs || spec.traces);
+  form = { ...empty(), ...isEarlier ? intoFields(spec, spec.when ?? '') : { level: form.level }, service: spec.service, reason: spec.reason ?? '', policy: spec.policyRef?.name ?? '', duration: spec.duration ?? '' };
   fill();
   $('refused').hidden = true;
   $('panel').scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-  $(asked ? 'go' : form.levelText === null ? 'targets' : 'level-text').focus({ preventScroll: true });
+  $(isEarlier ? 'go' : 'targets').focus({ preventScroll: true });
 };
 
 const drawRows = () => $('rows').replaceChildren(...form.rows.map((row, i) => {
@@ -507,7 +513,8 @@ $('durations').append(...PRESETS.map(text => h('button', { type: 'button', data:
 const fill = () => {
   for (const id of ['service', 'targets', 'reason']) $(id).value = form[id];
   $('duration').value = PRESETS.includes(form.duration) ? '' : form.duration;
-  for (const id of ['level-text', 'when-text']) $(id).value = form[id.replace('-t', 'T')] ?? '';
+  for (const of of ['logs', 'traces']) $(of + '-text').value = form.levelText?.[of] ?? '';
+  $('when-text').value = form.whenText ?? '';
   $('join').value = form.join;
   $('of').value = form.of;
   drawRows();
@@ -559,21 +566,24 @@ const sync = () => {
   $('level-hint').textContent = SAYS[form.level] + (most < LEVELS.length - 1 ? ` This policy stops at ${LEVELS[most]}.` : '');
   const except = rules?.except ?? [];
   const isText = form.levelText !== null, isExpression = form.whenText !== null;
-  const asked = parts(level()), expression = when().trim();
-  const refusedTarget = asked?.find(({ target }) => target && except.some(start => target.startsWith(start)))?.target;
-  const refusedLevel = asked?.find(({ level }) => LEVELS.indexOf(level) > most)?.level;
+  const goal = levels(), expression = when().trim();
+  const asks = Object.entries(goal).map(([of, text]) => ({ of, asked: parts(text) }));
+  const isRead = asks.length > 0 && asks.every(({ asked }) => asked), asked = isRead ? asks.flatMap(({ asked }) => asked) : [];
+  const refusedTarget = asked.find(({ target }) => target && except.some(start => target.startsWith(start)))?.target;
+  const refusedLevel = asked.find(({ level }) => LEVELS.indexOf(level) > most)?.level;
   $('level-fields').hidden = isText;
   $('level-text-field').hidden = !isText;
+  $('of-field').hidden = isText;
   $('rows').hidden = isExpression;
   $('when-text-field').hidden = !isExpression;
   $('join-field').hidden = isExpression || filled().length < 2;
-  const back = intoFields(level(), when());
-  for (const [id, isOn, isStuck] of [['level-switch', isText, asked && back.levelText != null], ['when-switch', isExpression, expression && back.whenText != null]]) {
+  const back = intoFields(goal, expression);
+  for (const [id, isOn, isStuck] of [['level-switch', isText, asks.length && back.levelText != null], ['when-switch', isExpression, expression && back.whenText != null]]) {
     $(id).textContent = isOn ? 'Use fields' : 'Edit as text';
     $(id).disabled = isOn && !!isStuck;
     $(id).title = isOn && isStuck ? 'The fields can’t show this' : '';
   }
-  $('level-text').setAttribute('aria-invalid', isText && !asked);
+  for (const of of ['logs', 'traces']) $(of + '-text').setAttribute('aria-invalid', isText && !!goal[of] && !parts(goal[of]));
   $('targets-hint').hidden = !except.length;
   $('targets-hint').textContent = `This policy doesn’t allow ${and(except)}.`;
   $('targets').setAttribute('aria-invalid', !!refusedTarget);
@@ -588,25 +598,28 @@ const sync = () => {
   const half = !isExpression && form.rows.find(([name, is, value]) => is !== 'is there' && !name.trim() !== !value.trim());
   const notNumber = !isExpression && filled().find(([, is, value]) => isNumeric(is) && !/^-?\d+(\.\d+)?$/.test(value));
   const running = policies.flatMap(policy => policy.services).find(({ name }) => name === form.service);
-  const usual = form.of === 'traces' ? running?.usualTraces : running?.usualLogs;
-  const cannot = running && Object.keys(levels()).find(of => !running[of === 'logs' ? 'usualLogs' : 'usualTraces']);
+  const usualFor = of => running?.[of === 'logs' ? 'usualLogs' : 'usualTraces'];
+  const cannot = running && asks.map(({ of }) => of).filter(of => !usualFor(of));
+  const isOne = goal.logs === goal.traces && usualFor('logs') === usualFor('traces');
+  const plan = () => (isOne ? [{ ...asks[0], name: 'logs and traces' }] : asks).map(({ of, asked, name = of }) => `${name} with ${effect(asked, usualFor(of))}`).join(', and ');
+  const isLower = asks.some(({ of, asked }) => asked?.some(({ target, level }) => LEVELS.indexOf(level) < LEVELS.indexOf(usualOf(usualFor(of), target))));
   const known = running ? `All ${count(running.instances, 'instance')}`.replace('All 1 ', 'The one ') : 'Every instance';
   $('say').textContent = !policies.length ? 'There is no policy here that permits this.'
     : !chosen ? `No policy here covers ${form.service}.`
     : isLong ? (Number.isNaN(lasts) || lasts <= 0 ? 'Say for how long, such as 90m or 1h 30m.' : `This policy allows at most ${rules.duration.max}.`)
     : refusedTarget ? `This policy doesn’t allow ${refusedTarget}.`
-    : !asked ? 'Write a level, such as debug or shop::prices=trace,sqlx=warn.'
+    : !isRead ? 'Write a level, such as debug or shop::prices=trace,sqlx=warn.'
     : refusedLevel ? `This policy stops at ${LEVELS[most]}.`
     : half ? 'A condition needs an attribute and a value.'
     : notNumber ? `${notNumber[0]} ${notNumber[1]} needs a number.`
     : !form.service ? 'Choose a service.'
-    : `${known} of ${form.service} will have ${goals(levels())[0]?.[0]} with ${effect(asked, usual)}${expression ? ', but only where ' + (rows(expression) ? inWords(rows(expression)) : expression) : ''}, `
-      + (`until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.${asked.some(part => usualOf(usual, part.target) && LEVELS.indexOf(part.level) < LEVELS.indexOf(usualOf(usual, part.target))) ? ' A lower level hides what is usually there.' : ''}${cannot ? ` It has no ${cannot} that Hītari can change.` : ''}`);
-  $('go').disabled = sending || !chosen || isLong || !!refusedTarget || !asked || !!refusedLevel || !!half || !!notNumber || (isExpression && !!wrong);
-  $('go').textContent = 'Set ' + (asked?.every(part => part.level === asked[0].level) ? `${form.service || 'the service'} to ${asked[0].level}` : `levels of ${form.service || 'the service'}`);
+    : `${known} of ${form.service} will have ${plan()}${expression ? ', but only where ' + (rows(expression) ? inWords(rows(expression)) : expression) : ''}, `
+      + (`until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.${isLower ? ' A lower level hides what is usually there.' : ''}${cannot?.length ? ` It has no ${and(cannot)} that Hītari can change.` : ''}`);
+  $('go').disabled = sending || !chosen || isLong || !!refusedTarget || !isRead || !!refusedLevel || !!half || !!notNumber || (isExpression && !!wrong);
+  $('go').textContent = 'Set ' + (isRead && asked.every(part => part.level === asked[0].level) ? `${form.service || 'the service'} to ${asked[0].level}` : `levels of ${form.service || 'the service'}`);
   if (isText || isExpression) ask();
   $('command').textContent = command();
-  store.set('hitari-rule', JSON.stringify(form));
+  store.set('hitari-levels', JSON.stringify(form));
 };
 
 let sending = false;
@@ -620,7 +633,7 @@ $('form').addEventListener('submit', async event => {
   try {
     await api.set(space, { policyRef: { name: policy().name }, requestedBy: me.user, reason: reason.trim(), service: service.trim(),
       ...levels(), ...when().trim() && { when: when().trim() }, duration: duration() });
-    tell(`Setting ${service} to ${level()}`);
+    tell(`Setting the levels of ${service}`);
     form.reason = '';
     $('reason').value = '';
   } catch (error) {
@@ -632,17 +645,20 @@ $('form').addEventListener('submit', async event => {
   await load();
 });
 for (const id of ['service', 'targets', 'reason']) $(id).addEventListener('input', event => { form[id] = event.target.value; sync(); });
-for (const [id, key] of [['level-text', 'levelText'], ['when-text', 'whenText']]) $(id).addEventListener('input', event => { form[key] = event.target.value; sync(); });
+for (const of of ['logs', 'traces']) $(of + '-text').addEventListener('input', event => { form.levelText[of] = event.target.value; sync(); });
+$('when-text').addEventListener('input', event => { form.whenText = event.target.value; sync(); });
 $('of').addEventListener('change', event => { form.of = event.target.value; sync(); });
 $('join').addEventListener('change', event => { form.join = event.target.value; sync(); });
+const KEYS = { levelText: ['level', 'targets', 'of', 'levelText'], whenText: ['rows', 'join', 'whenText'] };
+const pick = (key, all) => Object.fromEntries(Object.entries(all).filter(([name]) => KEYS[key].includes(name)));
 /** Between the fields and the text, without losing what is there. */
 const swap = (key, id, text) => {
-  form = { ...form, ...form[key] === null ? { [key]: text() } : key === 'levelText' && !parts(form[key]) ? { levelText: null } : intoFields(level(), when()) };
+  form = { ...form, ...form[key] === null ? { [key]: text() } : !Object.keys(levels()).length && key === 'levelText' ? { levelText: null } : pick(key, intoFields(levels(), when())) };
   if (key === 'levelText' && form.levelText === null || key === 'whenText' && form.whenText === null) [wrong, checked, $('wrong').hidden] = ['', '', true];
   fill();
   $(id).focus();
 };
-$('level-switch').addEventListener('click', () => swap('levelText', 'level-switch', level));
+$('level-switch').addEventListener('click', () => swap('levelText', 'level-switch', () => ({ logs: '', traces: '', ...levels() })));
 $('when-switch').addEventListener('click', () => swap('whenText', 'when-switch', when));
 $('policy').addEventListener('change', event => { form.policy = event.target.value; sync(); });
 $('find').addEventListener('input', draw);
