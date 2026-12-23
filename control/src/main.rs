@@ -52,8 +52,8 @@ async fn main() -> anyhow::Result<()> {
     let retention = humantime::parse_duration(&retention).context("RETENTION")?;
     let client = Client::try_default().await?;
     let control = Arc::new(Control {
-        overrides: watch(&client),
-        policies: watch(&client),
+        overrides: watch(&client, note_end),
+        policies: watch(&client, |_| ()),
         client,
         instances: Instances::default(),
         started: Instant::now(),
@@ -82,8 +82,18 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Keeps a copy of all resources of a kind.
-fn watch<K>(client: &Client) -> Store<K>
+/// Nothing else is left of an override that someone deletes to end it early.
+fn note_end(change: &TelemetryOverride) {
+    let status = change.status.clone().unwrap_or_default();
+    if !is_over(&status) {
+        let name = ObjectRef::from_obj(change);
+        let (by, reason) = (&change.spec.requested_by, &change.spec.reason);
+        tracing::info!("override" = %name, by, reason, "Ended early");
+    }
+}
+
+/// Keeps a copy of all resources of a kind, and calls `gone` with each that is deleted.
+fn watch<K>(client: &Client, gone: fn(&K)) -> Store<K>
 where
     K: Resource<DynamicType = (), Scope = NamespaceResourceScope>
         + Clone
@@ -98,8 +108,10 @@ where
     let mut events = Box::pin(events.default_backoff().reflect(writer));
     tokio::spawn(async move {
         while let Some(event) = events.next().await {
-            if let Err(error) = event {
-                tracing::warn!(kind = %K::kind(&()), %error, "Cannot watch");
+            match event {
+                Ok(watcher::Event::Delete(resource)) => gone(&resource),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(kind = %K::kind(&()), %error, "Cannot watch"),
             }
         }
     });
