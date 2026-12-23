@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::Shared;
-use crate::boost::{Asked, Boost, Report};
+use crate::overrides::{Asked, Override, Report};
 
 const ASK_EVERY: Duration = Duration::from_secs(5);
 const NAMESPACE_FILE: &str = "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
@@ -18,13 +18,13 @@ struct Question<'a> {
     namespace: &'a str,
     service: &'a str,
     instance: &'a str,
-    /// The boosts that are in force here.
-    boosts: Vec<Report>,
+    /// The overrides that are in force here.
+    overrides: Vec<Report>,
 }
 
 #[derive(Deserialize)]
 struct Answer {
-    boosts: Vec<Asked>,
+    overrides: Vec<Asked>,
 }
 
 pub fn namespace() -> String {
@@ -44,22 +44,22 @@ fn instance() -> String {
 /// Puts in force what was asked for and is not over. Returns whether that changed anything.
 fn apply(shared: &Shared, asked: &mut Vec<Asked>) -> bool {
     let now = now().as_secs();
-    asked.retain(|boost| boost.expires_at > now);
-    let before = shared.boosts.load_full();
-    if before.iter().map(|boost| &boost.asked).eq(&*asked) {
+    asked.retain(|change| change.expires_at > now);
+    let before = shared.overrides.load_full();
+    if before.iter().map(|change| &change.asked).eq(&*asked) {
         return false;
     }
-    let boosts = asked.iter().map(|asked| {
+    let overrides = asked.iter().map(|asked| {
         // One that goes on keeps its counts.
-        let same = before.iter().find(|boost| boost.asked == *asked);
+        let same = before.iter().find(|change| change.asked == *asked);
         same.cloned().unwrap_or_else(|| {
             let has_spans = shared.has_spans.load(Relaxed);
-            Arc::new(Boost::new(asked.clone(), &shared.never, has_spans))
+            Arc::new(Override::new(asked.clone(), &shared.never, has_spans))
         })
     });
-    shared.set(boosts.collect());
-    let boosts: Vec<_> = asked.iter().map(|boost| &boost.name).collect();
-    tracing::info!(?boosts, "Changed the level of this service's telemetry");
+    shared.set(overrides.collect());
+    let overrides: Vec<_> = asked.iter().map(|change| &change.name).collect();
+    tracing::info!(?overrides, "Changed the level of this service's telemetry");
     true
 }
 
@@ -85,18 +85,18 @@ pub fn follow(shared: &Weak<Shared>, url: &str) {
             namespace: &shared.namespace,
             service: &shared.service,
             instance: &instance,
-            boosts: shared.boosts.load().iter().map(|b| b.report()).collect(),
+            overrides: shared.overrides.load().iter().map(|b| b.report()).collect(),
         };
         let reply = agent.post(url).send_json(question);
         match reply.and_then(|mut reply| reply.body_mut().read_json::<Answer>()) {
             Ok(answer) => {
-                asked = answer.boosts;
+                asked = answer.overrides;
                 reached = true;
             }
             // What was asked for before stays, until its end.
             Err(error) => {
                 if std::mem::take(&mut reached) {
-                    tracing::warn!(%error, "Can't ask about boosts, trying again");
+                    tracing::warn!(%error, "Can't ask about overrides, trying again");
                 }
             }
         }
@@ -111,7 +111,7 @@ pub fn follow(shared: &Weak<Shared>, url: &str) {
             true => Duration::from_millis(100),
             false => ASK_EVERY,
         };
-        let ends = asked.iter().map(|boost| boost.expires_at);
+        let ends = asked.iter().map(|change| change.expires_at);
         let next_end = ends
             .min()
             .map(|at| Duration::from_secs(at).saturating_sub(now()));

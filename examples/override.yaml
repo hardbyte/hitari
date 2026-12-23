@@ -1,7 +1,7 @@
 # The same as: kubectl hitari up shop --target shop::prices --where customer.id=42 --for 20m \
 #     --reason "customer 42 sees wrong prices"
 apiVersion: hitari.dev/v1alpha1
-kind: LevelBoost
+kind: TelemetryOverride
 metadata:
   generateName: shop-
 spec:

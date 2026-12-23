@@ -37,9 +37,9 @@ impl Display for Level {
 #[kube(
     group = "hitari.dev",
     version = "v1alpha1",
-    kind = "LevelBoost",
+    kind = "TelemetryOverride",
     namespaced,
-    status = "LevelBoostStatus",
+    status = "TelemetryOverrideStatus",
     category = "hitari",
     printcolumn = r#"{"name":"Service","type":"string","jsonPath":".spec.service"}"#,
     printcolumn = r#"{"name":"Level","type":"string","jsonPath":".spec.level"}"#,
@@ -49,11 +49,11 @@ impl Display for Level {
     printcolumn = r#"{"name":"Message","type":"string","jsonPath":".status.message"}"#
 )]
 #[serde(rename_all = "camelCase")]
-#[x_kube(validation = ("self == oldSelf", "a boost can't be edited, make another one"))]
-pub struct LevelBoostSpec {
-    /// The LevelAllowance that permits it.
+#[x_kube(validation = ("self == oldSelf", "an override can't be edited, make another one"))]
+pub struct TelemetryOverrideSpec {
+    /// The TelemetryPolicy that permits it.
     #[serde(default)]
-    pub allowance_ref: Reference,
+    pub policy_ref: Reference,
     /// Who asks. The chart's admission policy checks it.
     #[schemars(length(min = 1, max = 253))]
     pub requested_by: String,
@@ -65,16 +65,17 @@ pub struct LevelBoostSpec {
     #[serde(default)]
     pub level: Level,
     /// Which modules to raise, such as `shop::checkout`. Each is the start of a target, as in
-    /// `RUST_LOG`. All when empty.
+    /// `RUST_LOG`. All when empty, but for the libraries that carry the telemetry itself, such
+    /// as `h2`. Those log more with each export, so they are only raised by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 50), inner(length(min = 1, max = 253)))]
     pub targets: Vec<String>,
     /// Only what has all of these attributes, such as `customer.id`. They can be fields of an
-    /// event, or of a span around it that started after the boost.
+    /// event, or of a span around it that started after the override.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(extend("maxProperties" = 8))]
     pub attributes: BTreeMap<String, String>,
-    /// Such as `90m`. The allowance has a default.
+    /// Such as `90m`. The policy has a default.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 40))]
     pub duration: Option<String>,
@@ -106,7 +107,7 @@ pub enum Phase {
 
 #[derive(Clone, Debug, Default, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LevelBoostStatus {
+pub struct TelemetryOverrideStatus {
     #[serde(default)]
     pub phase: Phase,
     #[serde(default)]
@@ -146,12 +147,12 @@ pub struct Decision {
     pub reason: String,
 }
 
-/// What boosts in this namespace may do. Deleting it, or making it stricter, also ends the boosts that it allowed.
+/// What overrides in this namespace may do. Deleting it, or making it stricter, also ends the overrides that it allowed.
 #[derive(Clone, Debug, CustomResource, KubeSchema, Serialize, Deserialize)]
 #[kube(
     group = "hitari.dev",
     version = "v1alpha1",
-    kind = "LevelAllowance",
+    kind = "TelemetryPolicy",
     namespaced,
     category = "hitari",
     printcolumn = r#"{"name":"Max level","type":"string","jsonPath":".spec.maxLevel"}"#,
@@ -159,27 +160,30 @@ pub struct Decision {
     printcolumn = r#"{"name":"Approval","type":"string","jsonPath":".spec.approval.mode"}"#
 )]
 #[serde(rename_all = "camelCase")]
-pub struct LevelAllowanceSpec {
-    /// The services that a boost may raise. All in this namespace when empty.
+pub struct TelemetryPolicySpec {
+    /// The services that an override may raise. All in this namespace when empty.
     #[serde(default)]
     pub services: Vec<String>,
-    /// The most detailed level. `trace` often holds more secrets than `debug`, so it has to be
-    /// asked for.
-    #[serde(default)]
+    /// The most detailed level.
+    #[serde(default = "trace")]
     pub max_level: Level,
-    /// Modules that a boost leaves alone, such as one that logs credentials. Each is the start
+    /// Modules that an override leaves alone, such as one that logs credentials. Each is the start
     /// of a target.
     #[serde(default)]
     #[schemars(length(max = 200), inner(length(min = 1, max = 253)))]
     pub except: Vec<String>,
     #[serde(default)]
     pub duration: DurationRange,
-    /// The boosts that one person can have in force at the same time. More wait.
+    /// The overrides that one person can have in force at the same time. More wait.
     #[serde(default = "five")]
     #[schemars(range(min = 1))]
     pub max_active_each: u32,
     #[serde(default)]
     pub approval: Approval,
+}
+
+fn trace() -> Level {
+    Level::Trace
 }
 
 fn five() -> u32 {

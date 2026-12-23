@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 HITARI=${HITARI:-target/release/kubectl-hitari}
-ns=levels-test-$RANDOM
+ns=overrides-test-$RANDOM
 case $(kubectl config current-context) in
 kind-*) ;;
 *) echo "not a kind cluster" >&2 && exit 1 ;;
@@ -16,7 +16,7 @@ hitari() { "$HITARI" -n "$ns" "$@"; }
 step() { printf '\n== %s\n' "$*"; }
 fail() {
     echo "FAILED: $*" >&2
-    k get levelboosts -o wide >&2
+    k get telemetryoverrides -o wide >&2
     kubectl -n hitari-system logs deploy/hitari-control --tail=8 | cut -c1-400 >&2
     exit 1
 }
@@ -42,16 +42,16 @@ refused() {
     [[ $got == *"$text"* ]] || fail "'$got' does not say '$text'"
     echo "ok: $(tail -1 <<<"$got" | cut -c1-220)"
 }
-boost() { # boost <name> <user> <spec as JSON>
+override() { # override <name> <user> <spec as JSON>
     k create --as="$2" -f - <<EOF
-{"apiVersion": "hitari.dev/v1alpha1", "kind": "LevelBoost", "metadata": {"name": "$1"},
+{"apiVersion": "hitari.dev/v1alpha1", "kind": "TelemetryOverride", "metadata": {"name": "$1"},
  "spec": $(jq -c --arg by "$2" '{requestedBy: $by, reason: "a test", service: "shop"} + .' <<<"$3")}
 EOF
 }
-phase() { k get levelboost "$1" -o jsonpath='{.status.phase}: {.status.message}'; }
-status() { k get levelboost "$1" -o json | jq -r ".status.$2"; }
-decide() { # decide <boost> <user> <approved>
-    k patch levelboost "$1" --as="$2" --subresource=status --type=merge \
+phase() { k get telemetryoverride "$1" -o jsonpath='{.status.phase}: {.status.message}'; }
+status() { k get telemetryoverride "$1" -o json | jq -r ".status.$2"; }
+decide() { # decide <override> <user> <approved>
+    k patch telemetryoverride "$1" --as="$2" --subresource=status --type=merge \
         -p "{\"status\": {\"decision\": {\"approved\": $3, \"by\": \"$2\"}}}"
 }
 order() { # order <customer> <number>
@@ -73,7 +73,7 @@ kubectl -n hitari-system rollout restart deploy/hitari-control >/dev/null
 kubectl -n hitari-system rollout status deploy/hitari-control --timeout=60s | tail -1
 kubectl create namespace "$ns" >/dev/null
 trap 'kubectl delete namespace "$ns" --wait=false >/dev/null' EXIT
-k apply -f tests/cluster.yaml -f examples/allowances.yaml >/dev/null
+k apply -f tests/cluster.yaml -f examples/policies.yaml >/dev/null
 k run shop-client --image=hitari:test --image-pull-policy=IfNotPresent --command -- sleep infinity >/dev/null
 k rollout status deploy/shop --timeout=60s | tail -1
 k wait pod --all --for=condition=Ready --timeout=60s >/dev/null
@@ -97,7 +97,7 @@ eventually 1 30 written shop "$debug and .span[\"customer.id\"] == \"42\""
 eventually 1 0 written shop '.fields.card != null'
 hitari list
 eventually 1 '*shop::prices customer.id=42*ana*raised on 2 of 2*a test*' hitari list
-name=$(k get levelboosts -o jsonpath='{.items[0].metadata.name}')
+name=$(k get telemetryoverrides -o jsonpath='{.items[0].metadata.name}')
 eventually 8 30 status "$name" added
 eventually 45 'Ended: its time is over' phase "$name"
 order 42 5
@@ -106,57 +106,65 @@ eventually 1 30 written shop "$debug"
     fail "the shop was restarted"
 eventually 1 'Nothing is raised.' hitari list
 
-step "It says when a boost has no effect"
+step "It says when an override has no effect"
 refused 'only shop, stock' hitari up shpo --as ana --reason typo --wait 12s
-boost odd ana '{"targets": ["h2"]}'
-eventually 15 'Active: raised on 2 of 2 instances, but this service never raises h2' phase odd
+override odd ana '{"targets": ["shop::nothing"]}'
+eventually 15 'Active: raised on 2 of 2 instances' phase odd
 hitari end odd --as ana
 
 step "Limits hold"
-refused 'no more detail than debug' hitari up shop --as ana --reason x --level trace
+refused 'no more detail than debug' hitari up shop --as ana --reason x --level trace --policy reviewed
 refused 'at most 8h' hitari up shop --as ana --reason x --for 9h
 refused 'more than 7 days' hitari up shop --as ana --reason x --for 100000y
-refused 'does not allow to raise shop::cards' hitari up shop --as ana --reason x -t shop::cards
-refused 'no LevelAllowance other here' hitari up shop --reason x --allowance other
-order 42 2
-eventually 1 0 written shop '.fields.card != null'
+refused 'does not allow to raise shop::cards' hitari up shop --as ana --reason x -t shop::cards --policy reviewed
+refused 'no TelemetryPolicy other here' hitari up shop --reason x --policy other
 
 step "Only the right people ask, approve and end"
-trace='"allowanceRef": {"name": "trace"}, "level": "trace"'
-refused 'dan may not use' boost x dan '{}'
-refused 'requestedBy must be ana' boost x ana '{"requestedBy": "ben"}'
-refused 'kubectl hitari approve' hitari up shop --as ana --reason x --allowance trace --level trace --wait 4s
-k delete levelboosts --all >/dev/null
-boost asked ana "{$trace}"
+reviewed='"policyRef": {"name": "reviewed"}'
+refused 'dan may not use' override x dan '{}'
+refused 'requestedBy must be ana' override x ana '{"requestedBy": "ben"}'
+refused 'kubectl hitari approve' hitari up shop --as ana --reason x --policy reviewed --wait 4s
+k delete telemetryoverrides --all >/dev/null
+override asked ana "{$reviewed}"
 eventually 10 'PendingApproval: *' phase asked
-refused "can't be edited" k patch levelboost asked --type=merge -p '{"spec": {"level": "info"}}'
-refused 'someone else' k patch levelboost asked --subresource=status --type=merge \
+refused "can't be edited" k patch telemetryoverride asked --type=merge -p '{"spec": {"level": "info"}}'
+refused 'someone else' k patch telemetryoverride asked --subresource=status --type=merge \
     --as=ana --as-group=system:masters \
     -p '{"status": {"decision": {"approved": true, "by": "ana"}}}'
 refused 'dan may not approve' decide asked dan true
-refused 'only the control service' k patch levelboost asked --as=ben --subresource=status \
+refused 'only the control service' k patch telemetryoverride asked --as=ben --subresource=status \
     --type=merge -p '{"status": {"phase": "Active"}}'
-refused 'decision.by must be ben' k patch levelboost asked --as=ben --subresource=status \
+refused 'decision.by must be ben' k patch telemetryoverride asked --as=ben --subresource=status \
     --type=merge -p '{"status": {"decision": {"approved": true, "by": "ana"}}}'
 hitari approve asked --as ben
 eventually 15 'Active: raised on 2 of 2*' phase asked
+before=$(written shop '.level == "DEBUG"')
 order 41 1
-eventually 5 '[1-9]*' written shop '.level == "TRACE"'
+sleep 1
+[ "$(written shop '.level == "DEBUG"')" -gt "$before" ] || fail "nothing was raised"
+eventually 1 0 written shop '.fields.card != null'
 refused 'only ana or an approver' hitari end asked --as agent
 hitari end asked --as ben
-boost unwanted ana "{$trace}"
+override unwanted ana "{$reviewed}"
 eventually 10 'PendingApproval: *' phase unwanted
 hitari deny unwanted --as ben --reason "use debug"
 eventually 10 'Denied: denied by ben: use debug' phase unwanted
 
+step "Any level and module, without asking anyone"
+hitari up shop --as ana --reason "a test" --level trace | grep 'raised on 2 of 2'
+order 42 1
+eventually 5 '[1-9]*' written shop '.level == "TRACE"'
+eventually 1 '[1-9]*' written shop '.fields.card != null'
+k delete telemetryoverrides --all >/dev/null
+
 step "One person can't take the places of others"
-for i in 1 2 3 4 5 6; do boost "agent-$i" agent '{"service": "stock"}' >/dev/null; done
-eventually 10 'Pending: agent has 5 boosts in force*' phase agent-6
-boost hers ana '{"service": "stock"}'
+for i in 1 2 3 4 5 6; do override "agent-$i" agent '{"service": "stock"}' >/dev/null; done
+eventually 10 'Pending: agent has 5 overrides in force*' phase agent-6
+override hers ana '{"service": "stock"}'
 eventually 15 'Active: raised on 1 of 1*' phase hers
 hitari end agent-1 --as agent
 eventually 15 'Active: raised on 1 of 1*' phase agent-6
-k delete levelboosts --all >/dev/null
+k delete telemetryoverrides --all >/dev/null
 
 step "An instance that starts later takes it up, from its first record on"
 hitari up shop --as ana --reason "a test" --for 5m >/dev/null
@@ -164,7 +172,7 @@ k rollout restart deploy/shop >/dev/null
 k rollout status deploy/shop --timeout=60s | tail -1
 eventually 25 2 written shop '.fields.message == "Starts"'
 eventually 20 '*raised on 2 of 2 instances*' hitari list
-k delete levelboosts --all >/dev/null
+k delete telemetryoverrides --all >/dev/null
 
 step "The control service is away"
 hitari up shop --as ana --reason "a test" --for 40s >/dev/null
@@ -173,7 +181,7 @@ kubectl -n hitari-system wait --for=delete pod -l app.kubernetes.io/name=hitari-
 before=$(written shop "$debug")
 order 42 1
 eventually 5 $((before + 3)) written shop "$debug"
-name=$(k get levelboosts -o jsonpath='{.items[0].metadata.name}')
+name=$(k get telemetryoverrides -o jsonpath='{.items[0].metadata.name}')
 while [ "$(date +%s)" -le "$(date -d "$(status "$name" expiresAt)" +%s)" ]; do sleep 0.5; done
 sleep 1
 order 42 1
@@ -184,13 +192,13 @@ eventually 40 'Ended: *' phase "$name"
 
 step "The control service can do nothing else"
 account=system:serviceaccount:hitari-system:hitari-control
-for what in 'get secrets' 'list pods' 'patch deployments' 'create levelboosts.hitari.dev'; do
+for what in 'get secrets' 'list pods' 'patch deployments' 'create telemetryoverrides.hitari.dev'; do
     # shellcheck disable=SC2086
     eventually 1 'no*' kubectl auth can-i $what --as=$account -A
 done
 
-step "A namespace with boosts can be deleted"
-boost last ana '{}'
+step "A namespace with overrides can be deleted"
+override last ana '{}'
 trap - EXIT
 kubectl delete namespace "$ns" --timeout=60s
 printf '\nAll passed\n'

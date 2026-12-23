@@ -1,4 +1,4 @@
-//! `kubectl hitari` makes, shows and ends boosts. It does nothing that `kubectl` can't do
+//! `kubectl hitari` makes, shows and ends overrides. It does nothing that `kubectl` can't do
 //! with the same resources, but it waits for the service to confirm.
 
 use std::collections::BTreeMap;
@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
 use clap::{Parser, Subcommand};
-use hitari_control::boosts::is_over;
-use hitari_control::crd::{Level, LevelBoost, LevelBoostSpec, LevelBoostStatus, Phase, Reference};
+use hitari_control::crd::{
+    Level, Phase, Reference, TelemetryOverride, TelemetryOverrideSpec, TelemetryOverrideStatus,
+};
+use hitari_control::overrides::is_over;
 use k8s_openapi::api::authentication::v1::SelfSubjectReview;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
@@ -35,7 +37,7 @@ struct Cli {
 enum Command {
     /// Raise the level of a service, and wait until its instances confirm it.
     Up(Up),
-    /// Show the boosts.
+    /// Show the overrides.
     List {
         /// In all namespaces.
         #[arg(short = 'A', long)]
@@ -44,11 +46,11 @@ enum Command {
         #[arg(long)]
         ended: bool,
     },
-    /// End a boost early.
+    /// End an override early.
     End { name: String },
-    /// Approve the boost of someone else.
+    /// Approve the override of someone else.
     Approve { name: String },
-    /// Deny the boost of someone else.
+    /// Deny the override of someone else.
     Deny {
         name: String,
         #[arg(long, default_value = "")]
@@ -65,18 +67,19 @@ struct Up {
     /// trace, debug, info or warn.
     #[arg(short, long, default_value = "debug", value_parser = level)]
     level: Level,
-    /// Only this module, such as shop::prices. Can be repeated.
+    /// Only this module, such as shop::prices. Can be repeated. Without it, all but the
+    /// libraries that carry the telemetry itself, such as h2.
     #[arg(short, long)]
     target: Vec<String>,
     /// Only what has this attribute, such as customer.id=42. When repeated, it must have all.
     #[arg(short, long = "where", value_name = "NAME=VALUE", value_parser = attribute)]
     attribute: Vec<(String, String)>,
-    /// How long, such as 20m. The allowance has a default.
+    /// How long, such as 20m. The policy has a default.
     #[arg(long = "for", value_name = "DURATION")]
     duration: Option<String>,
-    /// The LevelAllowance to use.
+    /// The TelemetryPolicy to use.
     #[arg(long, default_value = "default")]
-    allowance: String,
+    policy: String,
     /// How long to wait until every instance confirms it.
     #[arg(long, default_value = "30s", value_parser = humantime::parse_duration)]
     wait: Duration,
@@ -128,27 +131,27 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     config.auth_info.impersonate = cli.impersonate;
     let namespace = cli.namespace.unwrap_or(config.default_namespace.clone());
     let client = Client::try_from(config)?;
-    let boosts: Api<LevelBoost> = Api::namespaced(client.clone(), &namespace);
+    let overrides: Api<TelemetryOverride> = Api::namespaced(client.clone(), &namespace);
     match cli.command {
-        Command::Up(up) => raise(&client, &boosts, up).await,
+        Command::Up(up) => raise(&client, &overrides, up).await,
         Command::List {
             all_namespaces,
             ended,
         } => {
-            let boosts = if all_namespaces {
+            let overrides = if all_namespaces {
                 Api::all(client)
             } else {
-                boosts
+                overrides
             };
-            list(&boosts, all_namespaces, ended).await
+            list(&overrides, all_namespaces, ended).await
         }
         Command::End { name } => {
-            boosts.delete(&name, &DeleteParams::default()).await?;
+            overrides.delete(&name, &DeleteParams::default()).await?;
             println!("{name} ends. Its instances go back within 5 seconds.");
             Ok(())
         }
-        Command::Approve { name } => decide(&client, &boosts, &name, true, "").await,
-        Command::Deny { name, reason } => decide(&client, &boosts, &name, false, &reason).await,
+        Command::Approve { name } => decide(&client, &overrides, &name, true, "").await,
+        Command::Deny { name, reason } => decide(&client, &overrides, &name, false, &reason).await,
     }
 }
 
@@ -169,14 +172,14 @@ fn prefix(service: &str) -> String {
     };
     let name: String = service.chars().map(plain).take(50).collect();
     match name.trim_matches('-') {
-        "" => "boost-".into(),
+        "" => "override-".into(),
         name => format!("{name}-"),
     }
 }
 
-async fn raise(client: &Client, boosts: &Api<LevelBoost>, up: Up) -> anyhow::Result<()> {
-    let spec = LevelBoostSpec {
-        allowance_ref: Reference { name: up.allowance },
+async fn raise(client: &Client, overrides: &Api<TelemetryOverride>, up: Up) -> anyhow::Result<()> {
+    let spec = TelemetryOverrideSpec {
+        policy_ref: Reference { name: up.policy },
         requested_by: user(client).await?,
         reason: up.reason,
         service: up.service.clone(),
@@ -185,18 +188,18 @@ async fn raise(client: &Client, boosts: &Api<LevelBoost>, up: Up) -> anyhow::Res
         attributes: up.attribute.into_iter().collect::<BTreeMap<_, _>>(),
         duration: up.duration,
     };
-    let mut boost = LevelBoost::new("", spec);
-    boost.metadata.name = None;
-    boost.metadata.generate_name = Some(prefix(&up.service));
-    let boost = boosts.create(&PostParams::default(), &boost).await?;
-    let name = boost.name_any();
+    let mut change = TelemetryOverride::new("", spec);
+    change.metadata.name = None;
+    change.metadata.generate_name = Some(prefix(&up.service));
+    let change = overrides.create(&PostParams::default(), &change).await?;
+    let name = change.name_any();
     println!("Made {name}. End it early with: kubectl hitari end {name}");
 
     let start = Instant::now();
     let mut told = String::new();
     loop {
-        let boost = boosts.get(&name).await?;
-        let status = boost.status.unwrap_or_default();
+        let change = overrides.get(&name).await?;
+        let status = change.status.unwrap_or_default();
         if !status.message.is_empty() && status.message != told {
             println!("{}: {}", phase(&status), status.message);
             told.clone_from(&status.message);
@@ -213,7 +216,7 @@ async fn raise(client: &Client, boosts: &Api<LevelBoost>, up: Up) -> anyhow::Res
             return Err(match status.phase {
                 Phase::PendingApproval => anyhow!(
                     "Not approved yet. Someone else can: kubectl hitari approve {name} -n {}",
-                    boost.metadata.namespace.unwrap_or_default()
+                    change.metadata.namespace.unwrap_or_default()
                 ),
                 Phase::Active => anyhow!("Not every instance confirmed it yet. It stays in force."),
                 _ => anyhow!("It is not in force yet, and goes on waiting."),
@@ -223,7 +226,7 @@ async fn raise(client: &Client, boosts: &Api<LevelBoost>, up: Up) -> anyhow::Res
     }
 }
 
-fn phase(status: &LevelBoostStatus) -> &'static str {
+fn phase(status: &TelemetryOverrideStatus) -> &'static str {
     match status.phase {
         Phase::Pending => "Waiting",
         Phase::PendingApproval => "Waiting for approval",
@@ -233,7 +236,7 @@ fn phase(status: &LevelBoostStatus) -> &'static str {
     }
 }
 
-fn ends_in(status: &LevelBoostStatus) -> String {
+fn ends_in(status: &TelemetryOverrideStatus) -> String {
     let left = status
         .expires_at
         .as_ref()
@@ -241,22 +244,26 @@ fn ends_in(status: &LevelBoostStatus) -> String {
     humantime::format_duration(Duration::from_secs(left.max(0) as u64)).to_string()
 }
 
-async fn list(boosts: &Api<LevelBoost>, namespaces: bool, ended: bool) -> anyhow::Result<()> {
+async fn list(
+    overrides: &Api<TelemetryOverride>,
+    namespaces: bool,
+    ended: bool,
+) -> anyhow::Result<()> {
     let mut rows = vec![
         [
             "NAME", "SERVICE", "LEVEL", "WHAT", "BY", "ENDS IN", "STATUS", "REASON",
         ]
         .map(str::to_owned),
     ];
-    for boost in boosts.list(&ListParams::default()).await? {
-        let status = boost.status.clone().unwrap_or_default();
+    for change in overrides.list(&ListParams::default()).await? {
+        let status = change.status.clone().unwrap_or_default();
         if is_over(&status) && !ended {
             continue;
         }
-        let name = boost.name_any();
-        let attributes = boost.spec.attributes.iter();
+        let name = change.name_any();
+        let attributes = change.spec.attributes.iter();
         let attributes = attributes.map(|(name, value)| format!("{name}={value}"));
-        let what: Vec<_> = boost
+        let what: Vec<_> = change
             .spec
             .targets
             .iter()
@@ -264,24 +271,24 @@ async fn list(boosts: &Api<LevelBoost>, namespaces: bool, ended: bool) -> anyhow
             .chain(attributes)
             .collect();
         rows.push([
-            match boost.namespace().filter(|_| namespaces) {
+            match change.namespace().filter(|_| namespaces) {
                 Some(namespace) => format!("{namespace}/{name}"),
                 None => name,
             },
-            boost.spec.service.clone(),
-            boost.spec.level.to_string(),
+            change.spec.service.clone(),
+            change.spec.level.to_string(),
             if what.is_empty() {
                 "all".into()
             } else {
                 what.join(" ")
             },
-            boost.spec.requested_by.clone(),
+            change.spec.requested_by.clone(),
             match status.phase {
                 Phase::Active => ends_in(&status),
                 _ => "-".into(),
             },
             format!("{}: {}", phase(&status), status.message),
-            boost.spec.reason.replace(|c: char| c.is_control(), " "),
+            change.spec.reason.replace(|c: char| c.is_control(), " "),
         ]);
     }
     if rows.len() == 1 {
@@ -302,7 +309,7 @@ async fn list(boosts: &Api<LevelBoost>, namespaces: bool, ended: bool) -> anyhow
 
 async fn decide(
     client: &Client,
-    boosts: &Api<LevelBoost>,
+    overrides: &Api<TelemetryOverride>,
     name: &str,
     approved: bool,
     reason: &str,
@@ -311,7 +318,7 @@ async fn decide(
     let decision = serde_json::json!({"approved": approved, "by": by, "reason": reason});
     let patch = Patch::Merge(serde_json::json!({"status": {"decision": decision}}));
     let params = PatchParams::default();
-    boosts.patch_status(name, &params, &patch).await?;
+    overrides.patch_status(name, &params, &patch).await?;
     println!(
         "{name} is {}.",
         if approved { "approved" } else { "denied" }

@@ -1,4 +1,4 @@
-//! The control service. It checks boosts, tells services about those in force, and writes down
+//! The control service. It checks overrides, tells services about those in force, and writes down
 //! what became of them. All that lasts is in the Kubernetes API, so it can be replaced at any
 //! time.
 
@@ -13,9 +13,9 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
-use hitari_control::boosts::{self, Situation, is_in_force, is_over};
-use hitari_control::crd::{LevelAllowance, LevelBoost, LevelBoostStatus};
-use hitari_control::levels::{Answer, Instances, Question, Raise};
+use hitari_control::crd::{TelemetryOverride, TelemetryOverrideStatus, TelemetryPolicy};
+use hitari_control::instances::{Answer, Instances, Question, Raise};
+use hitari_control::overrides::{self, Situation, is_in_force, is_over};
 use k8s_openapi::NamespaceResourceScope;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{DeleteParams, PostParams, Preconditions};
@@ -31,11 +31,11 @@ const FIRST_ROUND: Duration = Duration::from_secs(10);
 
 struct Control {
     client: Client,
-    boosts: Store<LevelBoost>,
-    allowances: Store<LevelAllowance>,
+    overrides: Store<TelemetryOverride>,
+    policies: Store<TelemetryPolicy>,
     instances: Instances,
     started: Instant,
-    /// How long boosts stay after their end.
+    /// How long overrides stay after their end.
     retention: Duration,
 }
 
@@ -50,19 +50,19 @@ async fn main() -> anyhow::Result<()> {
     let retention = humantime::parse_duration(&retention).context("RETENTION")?;
     let client = Client::try_default().await?;
     let control = Arc::new(Control {
-        boosts: watch(&client),
-        allowances: watch(&client),
+        overrides: watch(&client),
+        policies: watch(&client),
         client,
         instances: Instances::default(),
         started: Instant::now(),
         retention,
     });
     // An unread resource must not look like a deleted one.
-    control.boosts.wait_until_ready().await?;
-    control.allowances.wait_until_ready().await?;
+    control.overrides.wait_until_ready().await?;
+    control.policies.wait_until_ready().await?;
 
     let app = Router::new()
-        .route("/levels", post(levels))
+        .route("/overrides", post(answer))
         .route("/ready", get(async || "ready"))
         .layer(DefaultBodyLimit::max(64 << 10))
         .with_state(control.clone());
@@ -104,30 +104,30 @@ where
     store
 }
 
-async fn levels(
+async fn answer(
     State(control): State<Arc<Control>>,
     Json(question): Json<Question>,
 ) -> Result<Json<Answer>, (StatusCode, &'static str)> {
     let now = Timestamp::now();
     let mut raises = Vec::new();
-    for boost in control.boosts.state() {
-        let is_about = boost.spec.service == question.service
-            && boost.namespace().as_ref() == Some(&question.namespace);
-        let Some(status) = &boost.status else {
+    for change in control.overrides.state() {
+        let is_about = change.spec.service == question.service
+            && change.namespace().as_ref() == Some(&question.namespace);
+        let Some(status) = &change.status else {
             continue;
         };
-        // Without its allowance it is about to end.
+        // Without its policy it is about to end.
         if is_about
             && is_in_force(status, now)
-            && let Some(allowance) = control.allowance(&boost)
+            && let Some(policy) = control.policy(&change)
             && let Some(expires_at) = &status.expires_at
         {
             raises.push(Raise {
-                name: boost.name_any(),
-                level: boost.spec.level,
-                targets: boost.spec.targets.clone(),
-                except: allowance.spec.except.clone(),
-                attributes: boost.spec.attributes.clone(),
+                name: change.name_any(),
+                level: change.spec.level,
+                targets: change.spec.targets.clone(),
+                except: policy.spec.except.clone(),
+                attributes: change.spec.attributes.clone(),
                 expires_at: expires_at.0.as_second(),
             });
         }
@@ -135,99 +135,105 @@ async fn levels(
     raises.sort_by(|a, b| a.name.cmp(&b.name));
     let heard = control.instances.heard(question);
     heard.map_err(|error| (StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(Answer { boosts: raises }))
+    Ok(Json(Answer { overrides: raises }))
 }
 
 impl Control {
-    fn allowance(&self, boost: &LevelBoost) -> Option<Arc<LevelAllowance>> {
-        let name = &boost.spec.allowance_ref.name;
-        let key = ObjectRef::new(name).within(&boost.namespace()?);
-        self.allowances.get(&key)
+    fn policy(&self, change: &TelemetryOverride) -> Option<Arc<TelemetryPolicy>> {
+        let name = &change.spec.policy_ref.name;
+        let key = ObjectRef::new(name).within(&change.namespace()?);
+        self.policies.get(&key)
     }
 
     async fn tick(&self) {
         self.instances.forget_the_quiet();
         let now = Timestamp::now();
-        let mut boosts = self.boosts.state();
+        let mut overrides = self.overrides.state();
         // Who asked first goes first.
-        boosts.sort_by_key(|boost| (boost.creation_timestamp(), boost.name_any()));
-        let holder = |boost: &LevelBoost| {
-            let spec = &boost.spec;
-            let allowance = spec.allowance_ref.name.clone();
-            (boost.namespace(), allowance, spec.requested_by.clone())
+        overrides.sort_by_key(|change| (change.creation_timestamp(), change.name_any()));
+        let holder = |change: &TelemetryOverride| {
+            let spec = &change.spec;
+            let policy = spec.policy_ref.name.clone();
+            (change.namespace(), policy, spec.requested_by.clone())
         };
         let mut active: HashMap<_, u32> = HashMap::new();
-        for boost in &boosts {
-            if boost.status.as_ref().is_some_and(|s| is_in_force(s, now)) {
-                *active.entry(holder(boost)).or_default() += 1;
+        for change in &overrides {
+            if change.status.as_ref().is_some_and(|s| is_in_force(s, now)) {
+                *active.entry(holder(change)).or_default() += 1;
             }
         }
         let mut writes = Vec::new();
-        for boost in boosts {
-            let old = boost.status.clone().unwrap_or_default();
+        for change in overrides {
+            let old = change.status.clone().unwrap_or_default();
             if is_over(&old) {
                 let ended = old.ended_at.as_ref().map_or(now, |at| at.0);
                 if now.duration_since(ended).unsigned_abs() > self.retention {
-                    writes.push((boost, None));
+                    writes.push((change, None));
                 }
                 continue;
             }
-            let namespace = boost.namespace().unwrap_or_default();
+            let namespace = change.namespace().unwrap_or_default();
             let seen = || {
-                let service = &boost.spec.service;
-                self.instances.seen(&namespace, service, &boost.name_any())
+                let service = &change.spec.service;
+                self.instances.seen(&namespace, service, &change.name_any())
             };
-            let allowance = self.allowance(&boost);
-            let count = active.entry(holder(&boost)).or_default();
+            let policy = self.policy(&change);
+            let count = active.entry(holder(&change)).or_default();
             let situation = Situation {
-                allowance: allowance.as_ref().map(|allowance| &allowance.spec),
+                policy: policy.as_ref().map(|policy| &policy.spec),
                 active: *count,
                 seen: (self.started.elapsed() > FIRST_ROUND).then(seen),
                 now,
             };
-            let next = boosts::next(&boost.spec, &old, &situation);
+            let next = overrides::next(&change.spec, &old, &situation);
             if is_in_force(&next, now) && !is_in_force(&old, now) {
                 *count += 1;
             }
-            if next != old || boost.status.is_none() {
+            if next != old || change.status.is_none() {
                 if next.phase != old.phase {
-                    let name = ObjectRef::from_obj(&*boost);
-                    let (by, phase) = (&boost.spec.requested_by, next.phase);
-                    tracing::info!(boost = %name, by, ?phase, why = next.message);
+                    let name = ObjectRef::from_obj(&*change);
+                    let (by, phase) = (&change.spec.requested_by, next.phase);
+                    tracing::info!("override" = %name, by, ?phase, why = next.message);
                 }
-                writes.push((boost, Some(next)));
+                writes.push((change, Some(next)));
             }
         }
         futures::stream::iter(writes)
-            .for_each_concurrent(10, |(boost, next)| async move {
-                let written = tokio::time::timeout(WRITE_TIMEOUT, self.write(&boost, next));
+            .for_each_concurrent(10, |(change, next)| async move {
+                let written = tokio::time::timeout(WRITE_TIMEOUT, self.write(&change, next));
                 let error = match written.await {
                     Ok(Ok(())) => return,
                     Ok(Err(error)) => error.to_string(),
                     Err(_) => "no answer".into(),
                 };
-                let name = ObjectRef::from_obj(&*boost);
-                tracing::warn!(boost = %name, error, "Can't write, trying again");
+                let name = ObjectRef::from_obj(&*change);
+                tracing::warn!("override" = %name, error, "Can't write, trying again");
             })
             .await;
     }
 
-    /// Writes the status, or deletes the boost if there is none.
-    async fn write(&self, boost: &LevelBoost, next: Option<LevelBoostStatus>) -> kube::Result<()> {
-        let namespace = boost.namespace().unwrap_or_default();
-        let api: Api<LevelBoost> = Api::namespaced(self.client.clone(), &namespace);
-        let name = boost.name_any();
+    /// Writes the status, or deletes the override if there is none.
+    async fn write(
+        &self,
+        change: &TelemetryOverride,
+        next: Option<TelemetryOverrideStatus>,
+    ) -> kube::Result<()> {
+        let namespace = change.namespace().unwrap_or_default();
+        let api: Api<TelemetryOverride> = Api::namespaced(self.client.clone(), &namespace);
+        let name = change.name_any();
         let written = match next {
             Some(next) => {
-                let mut boost = boost.clone();
-                boost.status = Some(next);
+                let mut change = change.clone();
+                change.status = Some(next);
                 // It carries its resource version, so it can't undo what someone else wrote.
                 let params = PostParams::default();
-                api.replace_status(&name, &params, &boost).await.map(|_| ())
+                api.replace_status(&name, &params, &change)
+                    .await
+                    .map(|_| ())
             }
             None => {
                 let params = DeleteParams::default().preconditions(Preconditions {
-                    uid: boost.uid(),
+                    uid: change.uid(),
                     resource_version: None,
                 });
                 api.delete(&name, &params).await.map(|_| ())

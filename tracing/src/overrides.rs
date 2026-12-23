@@ -15,7 +15,7 @@ const MOST_ATTRIBUTES: usize = 8;
 /// Outputs past this many are counted together.
 const MOST_OUTPUTS: usize = 8;
 
-/// A boost as the control service tells it.
+/// An override as the control service tells it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Asked {
@@ -33,7 +33,7 @@ pub struct Asked {
     pub expires_at: u64,
 }
 
-/// What a boost did here since it started.
+/// What an override did here since it started.
 #[derive(Debug, Serialize)]
 pub struct Report {
     name: String,
@@ -45,30 +45,43 @@ pub struct Report {
     problem: Option<String>,
 }
 
-/// Which of a boost's attributes were found, as bits.
+/// Which of an override's attributes were found, as bits.
 pub type Met = u8;
 
-pub struct Boost {
+pub struct Override {
     pub asked: Asked,
     pub level: LevelFilter,
-    /// What to leave alone, by the boost and by the service itself.
+    /// What to leave alone, by the override and by the service itself.
     never: Vec<String>,
     problem: Option<String>,
     outputs: [Counts; MOST_OUTPUTS],
 }
 
-/// What one output, such as the console, got from a boost.
+/// What one output, such as the console, got from an override.
 #[derive(Default)]
 struct Counts {
     added: AtomicU64,
     skipped: AtomicU64,
 }
 
+/// Libraries that carry the telemetry and the questions to the control service. Each export
+/// makes them log more, which would be exported too. So they are only raised by name.
+const CARRIERS: [&str; 8] = [
+    "h2",
+    "hyper",
+    "opentelemetry",
+    "reqwest",
+    "rustls",
+    "tonic",
+    "tower::",
+    "ureq",
+];
+
 fn starts_with_any(target: &str, starts: &[String]) -> bool {
     starts.iter().any(|start| target.starts_with(start))
 }
 
-impl Boost {
+impl Override {
     pub fn new(asked: Asked, never: &[String], has_spans: bool) -> Self {
         let level = asked.level.parse();
         let refused = asked.targets.iter().find(|t| starts_with_any(t, never));
@@ -120,7 +133,10 @@ impl Boost {
     pub fn covers(&self, metadata: &Metadata<'_>) -> bool {
         let targets = &self.asked.targets;
         *metadata.level() <= self.level
-            && (targets.is_empty() || starts_with_any(metadata.target(), targets))
+            && match targets.is_empty() {
+                true => !CARRIERS.iter().any(|c| metadata.target().starts_with(c)),
+                false => starts_with_any(metadata.target(), targets),
+            }
             && !starts_with_any(metadata.target(), &self.never)
     }
 
@@ -147,16 +163,16 @@ impl Boost {
     }
 }
 
-/// Looks for the attributes of a boost in the fields of an event or span.
+/// Looks for the attributes of an override in the fields of an event or span.
 pub struct Search<'a> {
-    pub boost: &'a Boost,
+    pub change: &'a Override,
     pub met: Met,
 }
 
 impl Search<'_> {
     fn found(&mut self, field: &Field, is_value: impl Fn(&str) -> bool) {
         let met = |name: &str, value: &str| field.name() == name && is_value(value);
-        self.met |= self.boost.met(met);
+        self.met |= self.change.met(met);
     }
 
     fn text(&mut self, field: &Field, found: impl Display) {

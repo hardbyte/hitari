@@ -1,8 +1,8 @@
 //! Raises the level of a running service's logs and spans for a while, without a restart.
 //!
 //! A service keeps its usual level. The [`Dial`] asks Hītari's control service every few
-//! seconds whether a `LevelBoost` wants more from it, and goes back by itself when the boost
-//! ends. That works without the control service too, since each boost comes with its end.
+//! seconds whether a `TelemetryOverride` wants more from it, and goes back by itself when the override
+//! ends. That works without the control service too, since each override comes with its end.
 //!
 //! ```no_run
 //! # use hitari_tracing::Dial;
@@ -19,20 +19,23 @@
 //! dial.follow("http://hitari-control.hitari-system");
 //! ```
 //!
-//! What a boost adds costs nothing while there is none: `tracing` skips those callsites as
+//! What an override adds costs nothing while there is none: `tracing` skips those callsites as
 //! it does for any disabled level. While there is one, each filter lets through at most
 //! [`EXTRA_PER_SECOND`] events and spans more than usual.
 //!
-//! # Boosts for some attributes
+//! An override that names no modules raises all of them, except the libraries that carry the
+//! telemetry itself, such as `h2`. Those log more with each export. Naming one raises it.
 //!
-//! A boost can ask only for what has some attributes, such as `customer.id=42`. These are
-//! fields of an event, or of a span around it that started after the boost. [`Dial::spans`]
+//! # Overrides for some attributes
+//!
+//! An override can ask only for what has some attributes, such as `customer.id=42`. These are
+//! fields of an event, or of a span around it that started after the override. [`Dial::spans`]
 //! keeps track of those spans. A raised span is only judged by the spans around it, because
 //! `tracing` asks about a span before it has values.
 
-mod boost;
 mod filter;
 mod follow;
+mod overrides;
 mod spans;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -47,26 +50,12 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::registry::LookupSpan;
 
-use boost::Boost;
 pub use filter::DialFilter;
+use overrides::Override;
 
 /// How many events and spans a filter lets through each second beyond the usual, unless
 /// [`Dial::with_extra_per_second`] says otherwise.
 pub const EXTRA_PER_SECOND: u32 = 1000;
-
-/// What is never raised, along with what [`Dial::with_never`] adds. Libraries for HTTP and TLS
-/// log headers, which can hold credentials. They also log about each export of telemetry,
-/// which would cause the next one.
-pub const NEVER: [&str; 8] = [
-    "h2",
-    "hyper",
-    "opentelemetry",
-    "reqwest",
-    "rustls",
-    "tonic",
-    "tower",
-    "ureq",
-];
 
 struct Shared {
     service: String,
@@ -74,7 +63,7 @@ struct Shared {
     usual: Targets,
     never: Vec<String>,
     extra_per_second: u32,
-    boosts: ArcSwap<Vec<Arc<Boost>>>,
+    overrides: ArcSwap<Vec<Arc<Override>>>,
     usual_log_level: OnceLock<log::LevelFilter>,
     started: Instant,
     /// How many filters there are.
@@ -87,8 +76,8 @@ struct Shared {
 }
 
 impl Shared {
-    fn set(&self, boosts: Vec<Arc<Boost>>) {
-        self.boosts.store(Arc::new(boosts));
+    fn set(&self, overrides: Vec<Arc<Override>>) {
+        self.overrides.store(Arc::new(overrides));
         // `tracing` remembers for each callsite whether anything wants it.
         tracing::callsite::rebuild_interest_cache();
         // The `log` crate has a highest level of its own, which `tracing-subscriber` sets only
@@ -102,7 +91,7 @@ impl Shared {
 pub struct Dial(Arc<Shared>);
 
 impl Dial {
-    /// `service` is what a boost calls it, best the same as its `service.name`. `usual` is what
+    /// `service` is what an override calls it, best the same as its `service.name`. `usual` is what
     /// is let through at all times.
     ///
     /// The service's Kubernetes namespace comes from `POD_NAMESPACE`, or else from the service
@@ -112,9 +101,9 @@ impl Dial {
             service: service.into(),
             namespace: follow::namespace(),
             usual,
-            never: NEVER.map(str::to_owned).into(),
+            never: Vec::new(),
             extra_per_second: EXTRA_PER_SECOND,
-            boosts: ArcSwap::default(),
+            overrides: ArcSwap::default(),
             usual_log_level: OnceLock::new(),
             started: Instant::now(),
             outputs: AtomicUsize::new(0),
@@ -132,13 +121,13 @@ impl Dial {
         self
     }
 
-    /// The Kubernetes namespace whose boosts are about this service.
+    /// The Kubernetes namespace whose overrides are about this service.
     pub fn with_namespace(self, namespace: impl Into<String>) -> Self {
         self.with(|shared| shared.namespace = namespace.into())
     }
 
-    /// Modules that no boost can raise, such as one that logs credentials at trace level. Each
-    /// is the start of a target, as in `RUST_LOG`.
+    /// Modules that no override can raise, such as one that logs credentials at trace level. Each
+    /// is the start of a target, as in `RUST_LOG`. There are none unless this says so.
     pub fn with_never<T: Into<String>>(self, targets: impl IntoIterator<Item = T>) -> Self {
         self.with(|shared| shared.never.extend(targets.into_iter().map(Into::into)))
     }
@@ -159,8 +148,8 @@ impl Dial {
         DialFilter::new(self.0.clone(), usual)
     }
 
-    /// Keeps track of the spans that have attributes which a boost asks for. It writes
-    /// nothing. Without it, such a boost only finds events that have the attributes themselves.
+    /// Keeps track of the spans that have attributes which an override asks for. It writes
+    /// nothing. Without it, such an override only finds events that have the attributes themselves.
     pub fn spans<S>(&self) -> impl Layer<S> + use<S>
     where
         S: Subscriber + for<'a> LookupSpan<'a>,
@@ -172,11 +161,11 @@ impl Dial {
     /// Asks the control service at `url` what to raise, from a thread of its own, for as long
     /// as a filter or layer exists. Only `http` is supported.
     pub fn follow(&self, url: &str) {
-        let url = format!("{}/levels", url.trim_end_matches('/'));
+        let url = format!("{}/overrides", url.trim_end_matches('/'));
         let shared = Arc::downgrade(&self.0);
         let thread = std::thread::Builder::new().name("hitari-dial".into());
         if let Err(error) = thread.spawn(move || follow::follow(&shared, &url)) {
-            tracing::warn!(%error, "Boosts can't raise the level of this service");
+            tracing::warn!(%error, "Overrides can't raise the level of this service");
         }
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "hitari-control"
-description = "Checks boosts, tells services about them, and shows what they did"
+description = "Checks overrides, tells services about them, and shows what they did"
 version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"

@@ -8,9 +8,9 @@ resources:
   limits:
     memory: 128Mi
 
-# How long boosts stay after their end.
+# How long overrides stay after their end.
 retention: 3d
 
-# Checks who asks for a boost, who approves it and who ends it. Without it, anyone who may
-# create a LevelBoost can use every LevelAllowance in its namespace.
+# Checks who asks for an override, who approves it and who ends it. Without it, anyone who may
+# create a TelemetryOverride can use every TelemetryPolicy in its namespace.
 admission: true

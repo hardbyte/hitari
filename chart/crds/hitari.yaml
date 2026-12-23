@@ -3,7 +3,7 @@
   "apiVersion": "apiextensions.k8s.io/v1",
   "kind": "CustomResourceDefinition",
   "metadata": {
-    "name": "levelallowances.hitari.dev"
+    "name": "telemetrypolicies.hitari.dev"
   },
   "spec": {
     "group": "hitari.dev",
@@ -11,9 +11,9 @@
       "categories": [
         "hitari"
       ],
-      "kind": "LevelAllowance",
-      "plural": "levelallowances",
-      "singular": "levelallowance"
+      "kind": "TelemetryPolicy",
+      "plural": "telemetrypolicies",
+      "singular": "telemetrypolicy"
     },
     "scope": "Namespaced",
     "versions": [
@@ -38,10 +38,10 @@
         "name": "v1alpha1",
         "schema": {
           "openAPIV3Schema": {
-            "description": "Auto-generated derived type for LevelAllowanceSpec via `CustomResource`",
+            "description": "Auto-generated derived type for TelemetryPolicySpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "What boosts in this namespace may do. Deleting it, or making it stricter, also ends the boosts that it allowed.",
+                "description": "What overrides in this namespace may do. Deleting it, or making it stricter, also ends the overrides that it allowed.",
                 "properties": {
                   "approval": {
                     "default": {
@@ -85,7 +85,7 @@
                   },
                   "except": {
                     "default": [],
-                    "description": "Modules that a boost leaves alone, such as one that logs credentials. Each is the start\nof a target.",
+                    "description": "Modules that an override leaves alone, such as one that logs credentials. Each is the start\nof a target.",
                     "items": {
                       "maxLength": 253,
                       "minLength": 1,
@@ -96,13 +96,13 @@
                   },
                   "maxActiveEach": {
                     "default": 5,
-                    "description": "The boosts that one person can have in force at the same time. More wait.",
+                    "description": "The overrides that one person can have in force at the same time. More wait.",
                     "minimum": 1.0,
                     "type": "integer"
                   },
                   "maxLevel": {
-                    "default": "debug",
-                    "description": "The most detailed level. `trace` often holds more secrets than `debug`, so it has to be\nasked for.",
+                    "default": "trace",
+                    "description": "The most detailed level.",
                     "enum": [
                       "trace",
                       "debug",
@@ -113,7 +113,7 @@
                   },
                   "services": {
                     "default": [],
-                    "description": "The services that a boost may raise. All in this namespace when empty.",
+                    "description": "The services that an override may raise. All in this namespace when empty.",
                     "items": {
                       "type": "string"
                     },
@@ -126,7 +126,7 @@
             "required": [
               "spec"
             ],
-            "title": "LevelAllowance",
+            "title": "TelemetryPolicy",
             "type": "object"
           }
         },
@@ -141,7 +141,7 @@
   "apiVersion": "apiextensions.k8s.io/v1",
   "kind": "CustomResourceDefinition",
   "metadata": {
-    "name": "levelboosts.hitari.dev"
+    "name": "telemetryoverrides.hitari.dev"
   },
   "spec": {
     "group": "hitari.dev",
@@ -149,9 +149,9 @@
       "categories": [
         "hitari"
       ],
-      "kind": "LevelBoost",
-      "plural": "levelboosts",
-      "singular": "levelboost"
+      "kind": "TelemetryOverride",
+      "plural": "telemetryoverrides",
+      "singular": "telemetryoverride"
     },
     "scope": "Namespaced",
     "versions": [
@@ -191,36 +191,21 @@
         "name": "v1alpha1",
         "schema": {
           "openAPIV3Schema": {
-            "description": "Auto-generated derived type for LevelBoostSpec via `CustomResource`",
+            "description": "Auto-generated derived type for TelemetryOverrideSpec via `CustomResource`",
             "properties": {
               "spec": {
                 "description": "More detail from one service in this namespace, for a while. It only ever adds. It can't be edited. Deleting it ends it early.",
                 "properties": {
-                  "allowanceRef": {
-                    "default": {
-                      "name": "default"
-                    },
-                    "description": "The LevelAllowance that permits it.",
-                    "properties": {
-                      "name": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "name"
-                    ],
-                    "type": "object"
-                  },
                   "attributes": {
                     "additionalProperties": {
                       "type": "string"
                     },
-                    "description": "Only what has all of these attributes, such as `customer.id`. They can be fields of an\nevent, or of a span around it that started after the boost.",
+                    "description": "Only what has all of these attributes, such as `customer.id`. They can be fields of an\nevent, or of a span around it that started after the override.",
                     "maxProperties": 8,
                     "type": "object"
                   },
                   "duration": {
-                    "description": "Such as `90m`. The allowance has a default.",
+                    "description": "Such as `90m`. The policy has a default.",
                     "maxLength": 40,
                     "nullable": true,
                     "type": "string"
@@ -235,6 +220,21 @@
                       "warn"
                     ],
                     "type": "string"
+                  },
+                  "policyRef": {
+                    "default": {
+                      "name": "default"
+                    },
+                    "description": "The TelemetryPolicy that permits it.",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
                   },
                   "reason": {
                     "maxLength": 1000,
@@ -254,7 +254,7 @@
                     "type": "string"
                   },
                   "targets": {
-                    "description": "Which modules to raise, such as `shop::checkout`. Each is the start of a target, as in\n`RUST_LOG`. All when empty.",
+                    "description": "Which modules to raise, such as `shop::checkout`. Each is the start of a target, as in\n`RUST_LOG`. All when empty, but for the libraries that carry the telemetry itself, such\nas `h2`. Those log more with each export, so they are only raised by name.",
                     "items": {
                       "maxLength": 253,
                       "minLength": 1,
@@ -272,7 +272,7 @@
                 "type": "object",
                 "x-kubernetes-validations": [
                   {
-                    "message": "a boost can't be edited, make another one",
+                    "message": "an override can't be edited, make another one",
                     "rule": "self == oldSelf"
                   }
                 ]
@@ -365,7 +365,7 @@
             "required": [
               "spec"
             ],
-            "title": "LevelBoost",
+            "title": "TelemetryOverride",
             "type": "object"
           }
         },

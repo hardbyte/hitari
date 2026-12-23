@@ -1,5 +1,5 @@
 //! What services ask and hear. Nobody proves who they are here, so an answer says neither who
-//! asked for a boost nor why, and what services say is only counted and shown.
+//! asked for an override nor why, and what services say is only counted and shown.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -20,9 +20,9 @@ pub struct Question {
     pub namespace: String,
     pub service: String,
     pub instance: String,
-    /// The boosts that are in force in this instance.
+    /// The overrides that are in force in this instance.
     #[serde(default)]
-    pub boosts: Vec<Report>,
+    pub overrides: Vec<Report>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -37,7 +37,7 @@ pub struct Report {
 
 #[derive(Debug, Serialize)]
 pub struct Answer {
-    pub boosts: Vec<Raise>,
+    pub overrides: Vec<Raise>,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,7 +52,7 @@ pub struct Raise {
     pub expires_at: i64,
 }
 
-/// What the instances of a service say about one boost.
+/// What the instances of a service say about one override.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
     pub instances: u32,
@@ -77,7 +77,7 @@ impl Instances {
             namespace,
             service,
             instance,
-            mut boosts,
+            mut overrides,
         } = question;
         let key = [namespace, service, instance];
         if key
@@ -86,7 +86,7 @@ impl Instances {
         {
             return Err("a name is empty or too long");
         }
-        for report in &mut boosts {
+        for report in &mut overrides {
             report.problem = report.problem.take().map(|problem| {
                 let shown = problem.chars().filter(|c| !c.is_control());
                 shown.take(LONGEST_PROBLEM).collect()
@@ -96,7 +96,7 @@ impl Instances {
         if all.len() >= MOST_INSTANCES && !all.contains_key(&key) {
             return Err("too many instances");
         }
-        all.insert(key, (Instant::now(), boosts));
+        all.insert(key, (Instant::now(), overrides));
         Ok(())
     }
 
@@ -105,7 +105,7 @@ impl Instances {
         all.retain(|_, (at, _)| at.elapsed() < HEARD_OF_FOR);
     }
 
-    pub fn seen(&self, namespace: &str, service: &str, boost: &str) -> Seen {
+    pub fn seen(&self, namespace: &str, service: &str, change: &str) -> Seen {
         let mut seen = Seen::default();
         let all = self.0.lock().unwrap();
         for ([_, name, _], (_, reports)) in all.iter().filter(|([n, ..], _)| n == namespace) {
@@ -118,7 +118,7 @@ impl Instances {
                 continue;
             }
             seen.instances += 1;
-            if let Some(report) = reports.iter().find(|report| report.name == boost) {
+            if let Some(report) = reports.iter().find(|report| report.name == change) {
                 seen.raised += 1;
                 seen.added = seen.added.saturating_add(report.added);
                 seen.skipped = seen.skipped.saturating_add(report.skipped);
@@ -141,12 +141,12 @@ mod tests {
     #[test]
     fn instances_add_up() {
         let instances = Instances::default();
-        let hear = |namespace: &str, service: &str, instance: &str, boosts: &str| {
+        let hear = |namespace: &str, service: &str, instance: &str, overrides: &str| {
             instances.heard(Question {
                 namespace: namespace.into(),
                 service: service.into(),
                 instance: instance.into(),
-                boosts: serde_json::from_str(boosts).unwrap(),
+                overrides: serde_json::from_str(overrides).unwrap(),
             })
         };
         hear("a", "shop", "1", "[]").unwrap();

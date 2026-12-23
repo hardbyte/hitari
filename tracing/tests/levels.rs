@@ -1,4 +1,4 @@
-//! What a boost does to a service, and what it can't do.
+//! What an override does to a service, and what it can't do.
 
 mod common;
 
@@ -10,9 +10,9 @@ use hitari_tracing::Dial;
 use serde_json::json;
 
 #[test]
-fn a_boost_raises_the_level_and_ends_on_time_without_the_control_service() {
+fn an_override_raises_the_level_and_ends_on_time_without_the_control_service() {
     let control = Control::start();
-    control.boost(json!({}), 7);
+    control.change(json!({}), 7);
     let start = Instant::now();
     let service = Service::start(&control);
     assert!(service.dial.wait(Duration::from_secs(2)));
@@ -34,17 +34,17 @@ fn a_boost_raises_the_level_and_ends_on_time_without_the_control_service() {
 }
 
 #[test]
-fn a_boost_names_modules_and_never_raises_protected_ones() {
+fn an_override_names_modules_and_never_raises_protected_ones() {
     let control = Control::start();
-    let dial = Dial::new("shop", usual()).with_never(["shop::cards"]);
+    let dial = Dial::new("shop", usual()).with_never(["shop::cards", "aws"]);
     let service = Service::with(dial, &control);
-    control.boost(
-        json!({"targets": ["shop", "h2"], "except": ["shop::prices"], "level": "trace"}),
+    control.change(
+        json!({"targets": ["shop", "h2", "aws"], "except": ["shop::prices"], "level": "trace"}),
         60,
     );
-    let boost = control.until(is_in_force);
-    assert_eq!(boost["problem"], "this service never raises h2");
-    assert_eq!(service.writes(), ["info", "debug", "trace"]);
+    let change = control.until(is_in_force);
+    assert_eq!(change["problem"], "this service never raises aws");
+    assert_eq!(service.writes(), ["info", "debug", "trace", "transport"]);
     tracing::debug!(target: "shop::cards", "card");
     assert_eq!(service.output.take(), Vec::<String>::new());
 
@@ -75,10 +75,10 @@ fn request(customer: u64) {
 }
 
 #[test]
-fn a_boost_for_one_customer_is_chosen_in_the_service() {
+fn an_override_for_one_customer_is_chosen_in_the_service() {
     let control = Control::start();
     let service = Service::start(&control);
-    control.boost(json!({"attributes": {"customer.id": "42"}}), 60);
+    control.change(json!({"attributes": {"customer.id": "42"}}), 60);
     assert_eq!(control.until(is_in_force).get("problem"), None);
 
     service.output.take();
@@ -98,8 +98,8 @@ fn a_boost_for_one_customer_is_chosen_in_the_service() {
     });
     tracing::debug!(target: "shop", "after");
     assert_eq!(service.output.take(), ["own", "late"]);
-    let boost = control.until(|boost| boost["added"] == 4);
-    assert_eq!(boost["skipped"], 0);
+    let change = control.until(|change| change["added"] == 4);
+    assert_eq!(change["skipped"], 0);
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn all_attributes_must_be_there_on_the_event_or_around_it() {
     let control = Control::start();
     let service = Service::start(&control);
     let attributes = json!({"customer.id": "42", "step": "pay"});
-    control.boost(json!({ "attributes": attributes }), 60);
+    control.change(json!({ "attributes": attributes }), 60);
     control.until(is_in_force);
     service.output.take();
     // A span that is usually too detailed is followed too.
@@ -123,11 +123,11 @@ fn all_attributes_must_be_there_on_the_event_or_around_it() {
 
 /// Other customers' events must not use up the limit.
 #[test]
-fn a_limit_holds_for_what_a_boost_wants_and_never_for_the_usual() {
+fn a_limit_holds_for_what_an_override_wants_and_never_for_the_usual() {
     let control = Control::start();
     let dial = Dial::new("shop", usual()).with_extra_per_second(10);
     let service = Service::with(dial, &control);
-    control.boost(json!({"attributes": {"customer.id": "42"}}), 60);
+    control.change(json!({"attributes": {"customer.id": "42"}}), 60);
     control.until(is_in_force);
     service.output.take();
     for i in 0..5_000 {
@@ -147,7 +147,7 @@ fn a_limit_holds_for_what_a_boost_wants_and_never_for_the_usual() {
     let wanted = service.output.take().len();
     let seconds = start.elapsed().as_secs() as usize + 2;
     assert!((5..=10 * seconds).contains(&wanted), "{wanted}");
-    let boost = control.until(|boost| boost["skipped"] != 0);
-    assert_eq!(boost["added"], 5 + wanted);
-    assert_eq!(boost["skipped"], 500 - wanted);
+    let change = control.until(|change| change["skipped"] != 0);
+    assert_eq!(change["added"], 5 + wanted);
+    assert_eq!(change["skipped"], 500 - wanted);
 }

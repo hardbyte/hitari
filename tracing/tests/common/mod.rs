@@ -52,7 +52,7 @@ impl Control {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 *asked.lock().unwrap() = serde_json::from_slice(&body).unwrap();
-                let body = json!({ "boosts": *says.lock().unwrap() }).to_string();
+                let body = json!({ "overrides": *says.lock().unwrap() }).to_string();
                 let reply = format!(
                     "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -63,24 +63,24 @@ impl Control {
         control
     }
 
-    pub fn boost(&self, changes: Value, seconds: u64) {
+    pub fn change(&self, changes: Value, seconds: u64) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let mut boost =
+        let mut change =
             json!({"name": "loud", "level": "debug", "expiresAt": now.as_secs() + seconds});
         for (key, value) in changes.as_object().unwrap() {
-            boost[key] = value.clone();
+            change[key] = value.clone();
         }
-        *self.says.lock().unwrap() = json!([boost]);
+        *self.says.lock().unwrap() = json!([change]);
     }
 
-    /// What the service says about the boost, once that is so.
+    /// What the service says about the override, once that is so.
     pub fn until(&self, holds: impl Fn(&Value) -> bool) -> Value {
         let start = Instant::now();
         loop {
             let asked = self.asked.lock().unwrap().clone();
-            let boost = asked["boosts"].as_array().and_then(|all| all.first());
-            if let Some(boost) = boost.filter(|boost| holds(boost)) {
-                return boost.clone();
+            let change = asked["overrides"].as_array().and_then(|all| all.first());
+            if let Some(change) = change.filter(|change| holds(change)) {
+                return change.clone();
             }
             assert!(start.elapsed() < Duration::from_secs(12), "{asked}");
             std::thread::sleep(Duration::from_millis(20));
@@ -195,6 +195,6 @@ where
     }
 }
 
-pub fn is_in_force(boost: &Value) -> bool {
-    boost["name"] == "loud"
+pub fn is_in_force(change: &Value) -> bool {
+    change["name"] == "loud"
 }

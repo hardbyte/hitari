@@ -1,4 +1,4 @@
-//! What is let through: the usual, and what boosts add.
+//! What is let through: the usual, and what overrides add.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -11,7 +11,7 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::{Context, Filter};
 
 use crate::Shared;
-use crate::boost::{Boost, Search};
+use crate::overrides::{Override, Search};
 use crate::spans::around;
 
 /// See [`Dial::filter`](crate::Dial::filter).
@@ -37,16 +37,16 @@ impl DialFilter {
         self.usual.would_enable(metadata.target(), metadata.level())
     }
 
-    /// Lets something through for the first boost that wants it, unless that is over the limit.
-    fn add(&self, metadata: &Metadata<'_>, wants: impl Fn(&Boost) -> bool) -> bool {
-        let boosts = self.shared.boosts.load();
-        let boost = boosts.iter().find(|b| b.covers(metadata) && wants(b));
-        boost.is_some_and(|boost| {
+    /// Lets something through for the first override that wants it, unless that is over the limit.
+    fn add(&self, metadata: &Metadata<'_>, wants: impl Fn(&Override) -> bool) -> bool {
+        let overrides = self.shared.overrides.load();
+        let change = overrides.iter().find(|b| b.covers(metadata) && wants(b));
+        change.is_some_and(|change| {
             let has_room = self.has_room();
             // Outputs for logs are asked about spans too, so spans say nothing about what
             // was written.
             if !(has_room && metadata.is_span()) {
-                boost.count(self.output, has_room);
+                change.count(self.output, has_room);
             }
             has_room
         })
@@ -68,10 +68,10 @@ impl DialFilter {
 
 impl<S> Filter<S> for DialFilter {
     fn callsite_enabled(&self, metadata: &'static Metadata<'static>) -> Interest {
-        let boosts = self.shared.boosts.load();
+        let overrides = self.shared.overrides.load();
         if self.is_usual(metadata) {
             Interest::always()
-        } else if boosts.iter().any(|boost| boost.covers(metadata)) {
+        } else if overrides.iter().any(|change| change.covers(metadata)) {
             Interest::sometimes()
         } else {
             Interest::never()
@@ -83,13 +83,13 @@ impl<S> Filter<S> for DialFilter {
             return true;
         }
         if metadata.is_span() {
-            return self.add(metadata, |boost| boost.is_met(around(boost)));
+            return self.add(metadata, |change| change.is_met(around(change)));
         }
         // Its values are not known yet, and this is also called to only ask, so
         // `event_enabled` decides.
-        let boosts = self.shared.boosts.load();
-        boosts.iter().any(|boost| {
-            boost.covers(metadata) && boost.is_met(around(boost) | boost.possible(metadata))
+        let overrides = self.shared.overrides.load();
+        overrides.iter().any(|change| {
+            change.covers(metadata) && change.is_met(around(change) | change.possible(metadata))
         })
     }
 
@@ -98,22 +98,22 @@ impl<S> Filter<S> for DialFilter {
         let normalized = event.normalized_metadata();
         let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
         self.is_usual(metadata)
-            || self.add(metadata, |boost| {
-                let met = around(boost);
-                let mut search = Search { boost, met };
-                if !boost.is_met(met) {
+            || self.add(metadata, |change| {
+                let met = around(change);
+                let mut search = Search { change, met };
+                if !change.is_met(met) {
                     event.record(&mut search);
                 }
-                boost.is_met(search.met)
+                change.is_met(search.met)
             })
     }
 
     fn max_level_hint(&self) -> Option<LevelFilter> {
-        let boosts = self.shared.boosts.load();
+        let overrides = self.shared.overrides.load();
         let usual = self.usual.iter().map(|(_, level)| level);
         usual
             .chain(self.usual.default_level())
-            .chain(boosts.iter().map(|boost| boost.level))
+            .chain(overrides.iter().map(|change| change.level))
             .max()
     }
 }

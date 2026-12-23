@@ -43,30 +43,34 @@ its conditions on spans.
 No images are published yet. Build one from the `Dockerfile`, and set `image`. The command line
 tool is `cargo install --path control --bin kubectl-hitari`.
 
-A `LevelAllowance` says what may be raised in its namespace. Without one, nothing can be:
+A `TelemetryPolicy` says what may be raised in its namespace. Without one, nothing can be:
 
-    kubectl apply -f examples/allowances.yaml -n shop
+    kubectl apply -f examples/policies.yaml -n shop
 
 | Field | Says | Default |
 | --- | --- | --- |
 | `services` | which services | all in the namespace |
-| `maxLevel` | the most detailed level | `debug` |
-| `except` | modules to leave alone, such as one that logs credentials | none |
+| `maxLevel` | the most detailed level | `trace` |
+| `except` | modules to leave alone | none |
 | `duration.default`, `duration.max` | how long, at most 7 days | `30m`, `8h` |
-| `maxActiveEach` | how many boosts one person can have at a time. More wait. | 5 |
+| `maxActiveEach` | how many overrides one person can have at a time. More wait. | 5 |
 | `approval.mode` | `Required` if someone else must approve | `Automatic` |
 
-Who may do what follows from verbs on the `LevelAllowance`: `use` to raise services, and `approve`
-to decide on requests. `examples/allowances.yaml` has a role for each.
+So `spec: {}` lets whoever may use it raise anything to any level.
+
+Who may do what follows from verbs on the `TelemetryPolicy`: `use` to raise services, and `approve`
+to decide on requests. `examples/policies.yaml` has a role for each.
 
 ## Turn a service up
 
-`kubectl hitari up` makes a `LevelBoost`, like the one in `examples/boost.yaml`. An alert, a script
+`kubectl hitari up` makes a `TelemetryOverride`, like the one in `examples/override.yaml`. An alert, a script
 or an agent can make it too, and `status` says what became of it. `kubectl hitari list` shows what
 is raised, by whom and for how long.
 
-- **A boost can't be edited.** End it and make another one.
+- **An override can't be edited.** End it and make another one.
 - **Only whoever made it, or an approver, can end it early.**
+- **Without a module, it raises all of them,** except the libraries that carry the telemetry
+  itself, such as `h2` and `tonic`. Those log more with each export. `--target h2` raises them.
 - **An attribute is a field of an event, or of a span around it.** With several, an event and the
   spans around it must have all of them between them.
 - **It covers requests that start after it.** The attributes of older spans are not known.
@@ -79,43 +83,43 @@ is raised, by whom and for how long.
 - **It has a limit.** Each output of an instance gets at most 1,000 extra events and spans a
   second. The status says how many were skipped. `Dial::with_extra_per_second` changes it.
 - **Secrets.** Detailed levels can log passwords, tokens and personal data, and Hītari can't
-  recognise them. `maxLevel` and `except` keep the worst away, and so does `Dial::with_never` in
-  the service's own code, which no resource can override. Libraries for HTTP and TLS are never
-  raised, because they log headers.
-- **The control service has few rights.** It reads the two resources, writes the status of boosts
+  recognise them. So redact in the pipeline, as for all other logs. Standard output doesn't pass
+  through that. A policy can also limit the level or leave out modules, and `Dial::with_never`
+  protects a module in the service's own code. None of this is on by default.
+- **The control service has few rights.** It reads the two resources, writes the status of overrides
   and deletes old ones.
 
 | What fails | What happens |
 | --- | --- |
-| The control service | What is raised stays so until its end. New boosts wait. An instance that starts meanwhile has its usual level, until the service is back. |
+| The control service | What is raised stays so until its end. New overrides wait. An instance that starts meanwhile has its usual level, until the service is back. |
 | The Kubernetes API | The same, but instances that start still hear what was in force. |
 | An instance | It takes up what is in force when it starts, from its first record on if it calls `Dial::wait`. |
 
 ## How it works
 
-    kubectl hitari → LevelBoost → control service ⇄ hitari-tracing in each instance
+    kubectl hitari → TelemetryOverride → control service ⇄ hitari-tracing in each instance
 
-Each instance asks `POST /levels` every 5 seconds, and says what it has in force:
+Each instance asks `POST /overrides` every 5 seconds, and says what it has in force:
 
     {"namespace": "shop", "service": "shop", "instance": "shop-7d9f-x2x4k",
-     "boosts": [{"name": "shop-dkn57", "added": 120, "skipped": 0}]}
+     "overrides": [{"name": "shop-dkn57", "added": 120, "skipped": 0}]}
 
 The answer has all that is in force for the service:
 
-    {"boosts": [{"name": "shop-dkn57", "level": "debug", "targets": ["shop::prices"], "except": [],
+    {"overrides": [{"name": "shop-dkn57", "level": "debug", "targets": ["shop::prices"], "except": [],
      "attributes": {"customer.id": "42"}, "expiresAt": 1798000000}]}
 
 A library for another language only has to do the same. The request needs no token. So anything
 that can reach the control service can read which levels are raised and for which attributes, and
 can claim to be an instance. Limit that with a NetworkPolicy if it matters.
 
-`control/src/boosts.rs` decides about boosts, `control/src/main.rs` runs that, and
+`control/src/overrides.rs` decides about overrides, `control/src/main.rs` runs that, and
 `tracing/src/` is the library.
 
 ## Limits
 
 - Only Rust, and only Kubernetes.
-- When a service head samples its traces, a boost doesn't sample more of them. Logs are not
+- When a service head samples its traces, an override doesn't sample more of them. Logs are not
   affected.
 - A Collector that drops detailed logs still does.
 - Each service must know the attribute itself. A customer that only the front end knows can't be

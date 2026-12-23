@@ -1,23 +1,18 @@
-# What anyone with the role below may do in this namespace, without asking.
+# Whoever has the first role below may raise any service of this namespace to any level.
 apiVersion: hitari.dev/v1alpha1
-kind: LevelAllowance
+kind: TelemetryPolicy
 metadata:
   name: default
+spec: {}
+---
+# A stricter one, for where that is too much.
+apiVersion: hitari.dev/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: reviewed
 spec:
   maxLevel: debug
   # Modules whose detail nobody should see.
-  except: ["shop::cards"]
-  duration:
-    default: 30m
-    max: 8h
----
-# Trace level shows more, so someone else has to approve it.
-apiVersion: hitari.dev/v1alpha1
-kind: LevelAllowance
-metadata:
-  name: trace
-spec:
-  maxLevel: trace
   except: ["shop::cards"]
   duration:
     default: 15m
@@ -32,10 +27,10 @@ metadata:
   name: hitari-requester
 rules:
   - apiGroups: [hitari.dev]
-    resources: [levelboosts]
+    resources: [telemetryoverrides]
     verbs: [get, list, watch, create, delete]
   - apiGroups: [hitari.dev]
-    resources: [levelallowances]
+    resources: [telemetrypolicies]
     verbs: [get, list, watch, use]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -44,11 +39,11 @@ metadata:
   name: hitari-approver
 rules:
   - apiGroups: [hitari.dev]
-    resources: [levelboosts]
+    resources: [telemetryoverrides]
     verbs: [get, list, watch, delete]
   - apiGroups: [hitari.dev]
-    resources: [levelboosts/status]
+    resources: [telemetryoverrides/status]
     verbs: [get, patch]
   - apiGroups: [hitari.dev]
-    resources: [levelallowances]
+    resources: [telemetrypolicies]
     verbs: [approve]

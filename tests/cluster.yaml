@@ -19,7 +19,7 @@ spec:
           image: hitari:test
           command: [shop]
           env:
-            - name: LEVELS_URL
+            - name: HITARI_URL
               value: http://hitari-control.hitari-system
             - name: STOCK_URL
               value: http://stock:3001
@@ -47,7 +47,7 @@ spec:
       image: hitari:test
       command: [stock]
       env:
-        - name: LEVELS_URL
+        - name: HITARI_URL
           value: http://hitari-control.hitari-system
 ---
 apiVersion: v1
@@ -96,7 +96,7 @@ metadata:
   name: writer
 rules:
   - apiGroups: [hitari.dev]
-    resources: [levelboosts, levelboosts/status]
+    resources: [telemetryoverrides, telemetryoverrides/status]
     verbs: [get, create, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

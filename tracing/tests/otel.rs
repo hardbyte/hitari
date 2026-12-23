@@ -20,7 +20,7 @@ const SECONDS: u64 = 3;
 #[test]
 fn one_customer_of_a_busy_service_comes_through_whole() {
     let control = Control::start();
-    control.boost(json!({"attributes": {"customer.id": "42"}}), 60);
+    control.change(json!({"attributes": {"customer.id": "42"}}), 60);
     let dial = Dial::new("shop", usual());
     let (spans, records) = (
         InMemorySpanExporter::default(),
@@ -74,6 +74,6 @@ fn one_customer_of_a_busy_service_comes_through_whole() {
             .any(|s| s.name == "request" && s.span_context.span_id() == id)
     };
     assert!(queries.iter().all(|query| request(query.parent_span_id)));
-    let boost = control.until(|boost| boost["added"] == wanted * 10);
-    assert_eq!(boost["skipped"], 0);
+    let change = control.until(|change| change["added"] == wanted * 10);
+    assert_eq!(change["skipped"], 0);
 }

@@ -1,4 +1,4 @@
-//! Keeps track of the spans that have attributes which boosts ask for.
+//! Keeps track of the spans that have attributes which overrides ask for.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -12,30 +12,38 @@ use tracing_subscriber::layer::{Context, Filter};
 use tracing_subscriber::registry::LookupSpan;
 
 use crate::Shared;
-use crate::boost::{Boost, Met, Search};
+use crate::overrides::{Met, Override, Search};
 
-/// What of each boost was found on a span and those around it, by the boost's name.
+/// What of each override was found on a span and those around it, by the override's name.
 #[derive(Clone, Default)]
-struct Marks(Vec<(Arc<Boost>, Met)>);
+struct Marks(Vec<(Arc<Override>, Met)>);
 
 impl Marks {
-    fn of(&self, boost: &Boost) -> Met {
+    fn of(&self, change: &Override) -> Met {
         let mark = self
             .0
             .iter()
-            .find(|(b, _)| b.asked.name == boost.asked.name);
+            .find(|(b, _)| b.asked.name == change.asked.name);
         mark.map_or(0, |(_, met)| *met)
     }
 
     /// Adds what `visit` finds.
     fn search(&mut self, shared: &Shared, visit: impl Fn(&mut Search<'_>)) {
-        for boost in shared.boosts.load().iter().filter(|b| b.has_attributes()) {
-            let before = self.of(boost);
-            let mut search = Search { boost, met: before };
+        for change in shared
+            .overrides
+            .load()
+            .iter()
+            .filter(|b| b.has_attributes())
+        {
+            let before = self.of(change);
+            let mut search = Search {
+                change,
+                met: before,
+            };
             visit(&mut search);
             if search.met != before {
-                self.0.retain(|(b, _)| b.asked.name != boost.asked.name);
-                self.0.push((boost.clone(), search.met));
+                self.0.retain(|(b, _)| b.asked.name != change.asked.name);
+                self.0.push((change.clone(), search.met));
             }
         }
     }
@@ -46,9 +54,9 @@ thread_local! {
     static ENTERED: RefCell<Vec<(Id, Marks)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The boost's attributes on the spans that this thread is in.
-pub fn around(boost: &Boost) -> Met {
-    ENTERED.with_borrow(|entered| entered.last().map_or(0, |(_, marks)| marks.of(boost)))
+/// The override's attributes on the spans that this thread is in.
+pub fn around(change: &Override) -> Met {
+    ENTERED.with_borrow(|entered| entered.last().map_or(0, |(_, marks)| marks.of(change)))
 }
 
 pub fn layer<S>(shared: Arc<Shared>) -> impl Layer<S>
@@ -120,7 +128,7 @@ struct Wanted(Arc<Shared>);
 
 impl Wanted {
     fn is_idle(&self) -> bool {
-        !self.0.boosts.load().iter().any(|b| b.has_attributes())
+        !self.0.overrides.load().iter().any(|b| b.has_attributes())
     }
 }
 
@@ -138,7 +146,7 @@ impl<S> Filter<S> for Wanted {
             && (ENTERED.with_borrow(|entered| !entered.is_empty())
                 || self
                     .0
-                    .boosts
+                    .overrides
                     .load()
                     .iter()
                     .any(|b| b.possible(metadata) != 0))

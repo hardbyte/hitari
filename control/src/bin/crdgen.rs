@@ -1,11 +1,11 @@
 //! Prints the custom resource definitions, for the chart.
 
-use hitari_control::crd::{LevelAllowance, LevelBoost};
+use hitari_control::crd::{TelemetryOverride, TelemetryPolicy};
 use kube::CustomResourceExt;
 use serde_json::Value;
 
 fn main() {
-    for definition in [LevelAllowance::crd(), LevelBoost::crd()] {
+    for definition in [TelemetryPolicy::crd(), TelemetryOverride::crd()] {
         let mut definition = serde_json::to_value(definition).unwrap();
         remove_formats(&mut definition);
         // JSON is also YAML.

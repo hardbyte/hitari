@@ -1,5 +1,5 @@
 //! What the two demo services share. They write to standard output, and export traces and logs
-//! when `OTLP_ENDPOINT` is set. All of it gets more detailed when a boost asks for it.
+//! when `OTLP_ENDPOINT` is set. All of it gets more detailed when an override asks for it.
 
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ pub fn setting(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
 }
 
-/// Sets up logs and traces. `LEVELS_URL` is where to ask about boosts.
+/// Sets up logs and traces. `HITARI_URL` is where to ask about overrides.
 pub fn telemetry(service: &'static str) -> anyhow::Result<()> {
     let dial = Dial::new(service, setting("RUST_LOG", "info").parse()?);
     let console = fmt::layer().json().with_filter(dial.filter());
@@ -61,10 +61,10 @@ pub fn telemetry(service: &'static str) -> anyhow::Result<()> {
         .with(export_traces)
         .with(export_logs)
         .init();
-    let levels = setting("LEVELS_URL", "");
+    let levels = setting("HITARI_URL", "");
     if !levels.is_empty() {
         dial.follow(&levels);
-        // Then a boost also shows how the service starts.
+        // Then an override also shows how the service starts.
         dial.wait(Duration::from_secs(1));
     }
     if let Some(traces) = traces {
