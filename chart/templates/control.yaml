@@ -56,7 +56,7 @@ spec:
           tolerationSeconds: 30
       containers:
         - name: control
-          image: {{ .Values.image }}
+          image: {{ .Values.image | default (printf "ghcr.io/hardbyte/hitari:%s" .Chart.AppVersion) }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: [hitari-control]
           env:

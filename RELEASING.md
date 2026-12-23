@@ -8,6 +8,9 @@ One version covers everything that is published:
 | crates.io | `hitari-tracing`, which needs `hitari-core` | `tracing/` |
 | crates.io | `hitari-control`, with the tool `kubectl-hitari` | `control/` |
 | PyPI | `hitari`, which has `hitari-core` built in | `python/` |
+| ghcr.io | the image `hardbyte/hitari`, with the control service only | `control/Dockerfile` |
+| ghcr.io | the Helm chart `hardbyte/charts/hitari`, which uses that image | `chart/` |
+| GitHub releases | `kubectl-hitari` for Linux and macOS | `control/` |
 
 What is published stays: a version can be yanked, but not replaced or used again.
 
@@ -18,7 +21,7 @@ What is published stays: a version can be yanked, but not replaced or used again
 2. Merge that to `main`. Run the tests, and the "Release" workflow by hand, which builds and checks
    everything but publishes nothing.
 3. Tag that commit, and push the tag: `git tag v0.3.0 && git push origin v0.3.0`. The same workflow
-   then publishes. It can be run again: what is already out is skipped.
+   then publishes, the GitHub release last. It can be run again: what is already out is skipped.
 
 ## Before the first release
 
@@ -36,4 +39,9 @@ No tokens are kept in this repository. Both registries trust the workflow `relea
 
 5. In the settings of each of the three crates, add a trusted publisher with the same values and the
    environment `crates-io`. Revoke the token.
-6. Push the tag. The workflow skips the crates, as they are out, and publishes to PyPI.
+6. Push the tag. The workflow skips the crates, as they are out, and publishes the rest.
+7. GitHub keeps a new package private. So make the image and the chart public, each in its settings
+   under [Packages](https://github.com/hardbyte?tab=packages). Then check it without a login:
+
+       helm show chart oci://ghcr.io/hardbyte/charts/hitari
+       docker logout ghcr.io && docker pull ghcr.io/hardbyte/hitari:0.3.0

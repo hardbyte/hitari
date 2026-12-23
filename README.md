@@ -47,25 +47,32 @@ For Python, see [`python/README.md`](python/README.md).
 
 ## Set up the cluster
 
-It needs Kubernetes 1.30 or later. No images are published yet, so build one from a clone of this
-repository, and push it to a registry that your cluster can read:
+It needs Kubernetes 1.30 or later, and Helm 3.8 or later:
 
-    docker build -t registry.example.com/hitari:0.3.0 .
-    docker push registry.example.com/hitari:0.3.0
-    helm install hitari chart -n hitari-system --create-namespace \
-        --set image=registry.example.com/hitari:0.3.0
+    helm install hitari oci://ghcr.io/hardbyte/charts/hitari -n hitari-system --create-namespace
 
-To upgrade it later, run `kubectl apply --server-side --force-conflicts -f chart/crds` first, as Helm
-doesn't update resource definitions.
+The image is `ghcr.io/hardbyte/hitari`, for x86_64 and ARM. If your cluster can't read from there,
+copy it to a registry that it can read, and add `--set image=` with its new name.
 
-Install the command line tool, which needs Rust 1.95 or later:
+To upgrade it later, update the resource definitions first, as Helm doesn't do that:
 
-    cargo install hitari-control --bin kubectl-hitari
+    helm show crds oci://ghcr.io/hardbyte/charts/hitari | kubectl apply --server-side --force-conflicts -f -
+    helm upgrade hitari oci://ghcr.io/hardbyte/charts/hitari -n hitari-system
+
+Install the command line tool, here for a Mac with Apple silicon:
+
+    curl -fsSL https://github.com/hardbyte/hitari/releases/latest/download/kubectl-hitari-aarch64-apple-darwin.tar.gz |
+        sudo tar xz -C /usr/local/bin kubectl-hitari
+
+For an Intel Mac, the name has `x86_64-apple-darwin` instead. For Linux, it is
+`x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. The
+[release](https://github.com/hardbyte/hitari/releases/latest) also has their checksums. With Rust
+1.95 or later, `cargo install hitari-control --bin kubectl-hitari` builds it instead.
 
 A `TelemetryPolicy` says what may be raised in its namespace. Without one, nothing can be. For
 services in the namespace `shop`:
 
-    kubectl apply -f examples/policies.yaml -n shop
+    kubectl apply -n shop -f https://raw.githubusercontent.com/hardbyte/hitari/main/examples/policies.yaml
 
 | Field | Says | Default |
 | --- | --- | --- |
