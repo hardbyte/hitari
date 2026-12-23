@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests live levels on the cluster of the current kubectl context, which must be a kind
-# cluster with the image hitari:test. HITARI is the command line tool.
+# cluster with the images hitari:test and hitari-python:test. HITARI is the command line tool.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -111,8 +111,31 @@ eventually 1 30 written shop "$debug"
     fail "the shop was restarted"
 eventually 1 'Nothing is raised.' hitari list
 
+step "A Python service, with a span that is usually not made"
+quotes() { # quotes <customer>
+    k exec quotes -- python -c "from urllib.request import Request, urlopen
+urlopen(Request('http://localhost:3000/quotes/$1', headers={'x-customer-id': '$1'})).read()"
+}
+quoted() { k logs quotes | grep -c "$1" || true; }
+quotes 42
+eventually 5 1 quoted 'INFO quotes Answered'
+hitari up quotes --as ana -t quotes.database --where customer.id=42 --for 30s --reason "a test" |
+    tee /tmp/up.$$
+grep -q 'raised on 1 of 1 instances' /tmp/up.$$ || fail "not confirmed"
+quotes 41
+quotes 42
+eventually 5 1 quoted 'DEBUG quotes.database Looked up quote 42'
+eventually 1 1 quoted '"name": "SELECT quotes"'
+eventually 1 0 quoted 'Looked up quote 41'
+name=$(k get telemetryoverrides -o json | jq -r '.items[] | select(.spec.service == "quotes").metadata.name')
+eventually 8 1 status "$name" added
+eventually 35 'Ended: its time is over' phase "$name"
+quotes 42
+eventually 5 4 quoted 'INFO quotes Answered'
+eventually 1 1 quoted 'DEBUG'
+
 step "It says when an override has no effect"
-refused 'only shop, stock' hitari up shpo --as ana --reason typo --wait 12s
+refused 'only quotes, shop, stock' hitari up shpo --as ana --reason typo --wait 12s
 override odd ana '{"targets": ["shop::nothing"]}'
 eventually 15 'Active: raised on 2 of 2 instances' phase odd
 hitari end odd --as ana

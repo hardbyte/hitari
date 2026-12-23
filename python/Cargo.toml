@@ -1,0 +1,21 @@
+[package]
+name = "hitari-python"
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Apart from the others, whose release profile ends the process on a panic. That is not for a
+# library to do.
+[workspace]
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+hitari-core = { path = "../core" }
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+
+[profile.release]
+strip = "debuginfo"

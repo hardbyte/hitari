@@ -1,0 +1,29 @@
+[build-system]
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+[project]
+name = "hitari"
+description = "Raises the level of a running service's logs and spans for a while, without a restart"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dynamic = ["version"]
+
+[dependency-groups]
+dev = ["loguru>=0.7", "opentelemetry-sdk>=1.30", "pytest>=8", "ruff"]
+
+[tool.maturin]
+module-name = "hitari._core"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+# It adds handlers of its own to the root logger.
+addopts = "-p no:logging"
+testpaths = ["tests"]

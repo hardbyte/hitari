@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use hitari_core::{Met, Override};
 use tracing::level_filters::LevelFilter;
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::Interest;
@@ -12,7 +13,7 @@ use tracing_subscriber::layer::{Context, Filter};
 use tracing_subscriber::registry::LookupSpan;
 
 use crate::Shared;
-use crate::overrides::{Met, Override, Search};
+use crate::search::{Search, possible};
 
 /// What of each override was found on a span and those around it, by the override's name.
 #[derive(Clone, Default)]
@@ -29,7 +30,7 @@ impl Marks {
 
     /// Those of all spans that this thread is in.
     fn around(shared: &Shared) -> Self {
-        let overrides = shared.overrides.load();
+        let overrides = shared.state.overrides();
         let marks = overrides
             .iter()
             .map(|change| (change.clone(), around(change)));
@@ -39,8 +40,8 @@ impl Marks {
     /// Adds what `visit` finds.
     fn search(&mut self, shared: &Shared, visit: impl Fn(&mut Search<'_>)) {
         for change in shared
-            .overrides
-            .load()
+            .state
+            .overrides()
             .iter()
             .filter(|b| b.has_attributes())
         {
@@ -141,7 +142,7 @@ struct Wanted(Arc<Shared>);
 
 impl Wanted {
     fn is_idle(&self) -> bool {
-        !self.0.overrides.load().iter().any(|b| b.has_attributes())
+        !self.0.state.overrides().iter().any(|b| b.has_attributes())
     }
 }
 
@@ -159,10 +160,10 @@ impl<S> Filter<S> for Wanted {
             && (ENTERED.with_borrow(|entered| !entered.is_empty())
                 || self
                     .0
-                    .overrides
-                    .load()
+                    .state
+                    .overrides()
                     .iter()
-                    .any(|b| b.possible(metadata) != 0))
+                    .any(|b| possible(b, metadata) != 0))
     }
 
     fn max_level_hint(&self) -> Option<LevelFilter> {

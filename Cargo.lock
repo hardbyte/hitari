@@ -961,6 +961,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hitari-core"
+version = "0.2.0"
+dependencies = [
+ "arc-swap",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "hitari-demo"
 version = "0.1.0"
 dependencies = [
@@ -1028,18 +1038,16 @@ dependencies = [
 name = "hitari-tracing"
 version = "0.2.0"
 dependencies = [
- "arc-swap",
+ "hitari-core",
  "log",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry_sdk",
- "serde",
  "serde_json",
  "tracing",
  "tracing-log",
  "tracing-opentelemetry",
  "tracing-subscriber",
- "ureq",
 ]
 
 [[package]]
