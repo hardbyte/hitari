@@ -25,8 +25,67 @@ jobs:
           for file in core/Cargo.toml tracing/Cargo.toml control/Cargo.toml python/Cargo.toml; do
             grep -qx "version = \"${GITHUB_REF_NAME#v}\"" "$file" || { echo "::error::$file has another version"; exit 1; }
           done
+          for field in version appVersion; do
+            grep -qx "$field: ${GITHUB_REF_NAME#v}" chart/Chart.yaml || { echo "::error::chart/Chart.yaml has another $field"; exit 1; }
+          done
       - run: cargo test --locked -p hitari-core -p hitari-tracing -p hitari-control
       - run: cargo publish --dry-run --locked -p hitari-core -p hitari-tracing -p hitari-control
+
+  binaries:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, arch: arm64 }
+          - { runner: macos-latest, target: aarch64-apple-darwin }
+          - { runner: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - if: matrix.arch
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked -p hitari-control --target ${{ matrix.target }}
+      - name: The tool starts
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: target/${{ matrix.target }}/release/kubectl-hitari --help
+      - run: |
+          mkdir dist
+          tar czf dist/kubectl-hitari-${{ matrix.target }}.tar.gz \
+            -C "$PWD" LICENSE -C target/${{ matrix.target }}/release kubectl-hitari
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tool-${{ matrix.target }}
+          path: dist
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: matrix.arch
+        with:
+          name: image-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/hitari-control
+          if-no-files-found: error
+
+  image-and-chart:
+    needs: binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - &image-binaries
+        name: Fetch the control service for each architecture
+        uses: actions/download-artifact@v8
+        with:
+          pattern: image-*
+          path: dist
+      - &image-folders
+        run: for arch in amd64 arm64; do mv "dist/image-$arch" "dist/$arch"; done
+      - run: |
+          docker buildx create --use
+          docker buildx build -f control/Dockerfile --platform linux/amd64,linux/arm64 dist
+      - run: helm lint --strict chart
 
   wheels:
     strategy:
@@ -95,7 +154,7 @@ jobs:
           uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/venv"
           export VIRTUAL_ENV="$RUNNER_TEMP/venv"
           uv pip install ${{ matrix.from }}
-          uv pip install loguru opentelemetry-sdk pytest
+          uv pip install --group python/pyproject.toml:dev
           # Away from the sources, which would be imported instead.
           cp -r python/tests "$RUNNER_TEMP/tests" && cd "$RUNNER_TEMP"
           venv/bin/python -m pytest -p no:logging tests
@@ -151,3 +210,58 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true
+
+  # These come last, so that nothing points to a version that isn't out.
+  publish-image-and-chart:
+    if: github.event_name == 'push'
+    needs: [image-and-chart, publish-crates, publish-pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - *image-binaries
+      - *image-folders
+      - name: Push what is not out yet
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          if ! docker buildx imagetools inspect "ghcr.io/hardbyte/hitari:$version"; then
+            docker buildx create --use
+            docker buildx build -f control/Dockerfile --platform linux/amd64,linux/arm64 \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$version" \
+              --label org.opencontainers.image.licenses=Apache-2.0 \
+              --tag "ghcr.io/hardbyte/hitari:$version" --push dist
+          fi
+          if ! helm show chart oci://ghcr.io/hardbyte/charts/hitari --version "$version"; then
+            helm package chart
+            helm push "hitari-$version.tgz" oci://ghcr.io/hardbyte/charts
+          fi
+
+  publish-release:
+    if: github.event_name == 'push'
+    needs: [binaries, publish-image-and-chart]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tool-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          gh release view "$GITHUB_REF_NAME" && exit
+          cd dist && sha256sum -- * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes -- *
