@@ -47,6 +47,9 @@ spec:
       image: hitari:test
       command: [stock]
       env:
+        # An order that fails halfway writes less, and the test counts what is written.
+        - name: FAIL_PERCENT
+          value: "0"
         - name: HITARI_URL
           value: http://hitari-control.hitari-system
 ---

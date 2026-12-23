@@ -50,6 +50,7 @@ EOF
 }
 phase() { k get telemetryoverride "$1" -o jsonpath='{.status.phase}: {.status.message}'; }
 status() { k get telemetryoverride "$1" -o json | jq -r ".status.$2"; }
+ended_early() { kubectl -n hitari-system logs deploy/hitari-control | grep "Ended early.*$1"; }
 decide() { # decide <override> <user> <approved>
     k patch telemetryoverride "$1" --as="$2" --subresource=status --type=merge \
         -p "{\"status\": {\"decision\": {\"approved\": $3, \"by\": \"$2\"}}}"
@@ -168,6 +169,7 @@ sleep 1
 eventually 1 0 written shop '.fields.card != null'
 refused 'only ana or an approver' hitari end asked --as agent
 hitari end asked --as ben
+eventually 5 '*asked*by="ana"*' ended_early asked
 override unwanted ana "{$reviewed}"
 eventually 10 'PendingApproval: *' phase unwanted
 hitari deny unwanted --as ben --reason "use debug"
