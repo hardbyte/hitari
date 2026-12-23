@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "datasource",
+  "name": "Hītari",
+  "id": "hardbyte-hitari-datasource",
+  "metrics": true,
+  "annotations": true,
+  "info": {
+    "description": "What is raised, by whom and when. Marks it on dashboards.",
+    "author": { "name": "Hītari" },
+    "logos": { "small": "logo.svg", "large": "logo.svg" },
+    "version": "0.1.0",
+    "updated": "2026-12-23"
+  },
+  "dependencies": { "grafanaDependency": ">=13.4.0", "plugins": [] }
+}

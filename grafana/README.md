@@ -1,0 +1,93 @@
+# Hītari in Grafana
+
+This is a Grafana app plugin. You raise a service's logs and traces from where you look at them,
+and the extra detail arrives in the same place. It is an early prototype, tried with Grafana 13.4.
+
+| In Grafana | What it adds |
+| --- | --- |
+| A log line's details | links beside the service and the module |
+| A span's details | the same, and links beside its attributes, such as `customer.id` |
+| Explore's Add menu and a panel's menu | a link, if the queries name one service |
+| The command palette | Raise detail of a service |
+| Alerting | a contact point that raises detail when an alert fires |
+| Dashboards | a data source that marks when something was raised, and lists the services for a variable |
+| Its own page | what is raised, by whom and for how long, with buttons to end, approve and deny |
+
+The links open a form in place that is filled in already. The form then shows how many instances
+confirmed.
+
+## Who may do what
+
+The plugin has no rules of its own. Its backend creates the same `TelemetryOverride` resources as
+`kubectl hitari`, and Kubernetes decides:
+
+- **Each person has their own name in Kubernetes.** Grafana impersonates a service account named
+  after their login, in the namespace `hitari-grafana-people`. These accounts exist only as names.
+  So the limits, approvals and audit log of Hītari work for each person.
+- **Each role in Grafana is a group in Kubernetes:** `hitari:grafana:viewer`, `hitari:grafana:editor`
+  and `hitari:grafana:admin`. `namespace.yaml` lets viewers look, editors raise and admins approve.
+- **Grafana can't become anyone else.** `rbac.yaml` lets it impersonate only these names and groups.
+  Whoever controls Grafana can still act as any of its people, but only in Hītari.
+- **Everyone has to sign in.** An anonymous visitor sees and raises nothing.
+
+The role is the one in the current organisation of Grafana. So don't enable the plugin in an
+organisation whose admins should not raise anything.
+
+## Install
+
+Grafana has to run in the same cluster as Hītari, with a service account.
+
+1. Build the plugin with `docker build -t hitari-grafana .`, and copy `/plugin` from that image to
+   `hardbyte-hitari-app` in Grafana's plugins. `demo/telemetry.patch.yaml` does that with an init
+   container.
+2. It is not signed, so set `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` to
+   `hardbyte-hitari-app,hardbyte-hitari-datasource`.
+3. Put the name of Grafana's service account in `rbac.yaml`, and apply it.
+4. Apply `namespace.yaml` in each namespace with services to raise, with `examples/policies.yaml`.
+5. Enable the app, and add the data source, as `demo/apps.yaml` and `demo/datasources.yaml` do.
+
+## Raise detail when an alert fires
+
+Make a service account in Grafana with the role Editor, and a token for it. Add a webhook contact
+point with the URL `<Grafana>/api/plugins/hardbyte-hitari-app/resources/alerts` and that token as
+the Bearer credentials. Send only the alerts there that should raise something. They need these:
+
+| Label or annotation | Says | Without it |
+| --- | --- | --- |
+| label `service_name` or `service` | which service | nothing is raised |
+| label `k8s_namespace_name` or `namespace` | where it runs | the one namespace that has it |
+| annotation `hitari_level` | the level | `debug` |
+| annotation `hitari_targets` | which modules, separated by commas | all |
+| annotation `hitari_for` | how long | the default of the policy |
+
+An alert raises detail once each time that it starts, however long it fires. If someone ends that
+early, the next reminder of the same alert raises it again.
+
+An alert can also only link to the filled-in form, for example as its runbook URL:
+
+    <Grafana>/a/hardbyte-hitari-app?service=shop&target=shop::prices&where=customer.id=42
+
+## Mark it on a dashboard
+
+Add an annotation query with the Hītari data source. Its service is a name, a regular expression or
+a variable. What was ended early leaves no mark, because Hītari deletes it at once.
+
+## Limits
+
+- The links on log lines and spans use extension points that Grafana exports but does not document.
+  They may change.
+- Log lines have no links for attributes, because Loki changes `customer.id` to `customer_id`.
+- When several policies allow a service, it uses the one named `default`, or else the first.
+
+## Try it
+
+    examples/bookapp/run.sh up
+    grafana/demo/run.sh
+    examples/bookapp/run.sh show
+
+Sign in as `admin` with the password `admin`.
+
+## Development
+
+    npm ci && npm run check && npm test && npm run build
+    go test ./backend

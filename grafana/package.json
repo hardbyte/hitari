@@ -1,0 +1,26 @@
+{
+  "name": "hitari-grafana",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "rollup -c",
+    "check": "tsc --noEmit",
+    "test": "node --test src/links.test.ts"
+  },
+  "devDependencies": {
+    "@grafana/data": "^13.4.1",
+    "@grafana/runtime": "^13.4.1",
+    "@grafana/ui": "^13.4.1",
+    "@rollup/plugin-node-resolve": "^16.1.0",
+    "@rollup/plugin-typescript": "^12.4.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "rollup": "^5.2.1",
+    "tslib": "^2.9.1",
+    "typescript": "^6.0.3"
+  }
+}

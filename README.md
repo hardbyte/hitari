@@ -97,6 +97,8 @@ same as a command, and has the buttons to end, approve and deny.
 
 `kubectl hitari ui --demo` shows it with made-up services, without a cluster.
 
+`grafana/` has an early Grafana plugin that does the same from a log line, a span, a panel or an alert.
+
 ## Try it on your machine
 
     demo/local.sh

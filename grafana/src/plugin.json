@@ -1,0 +1,50 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "app",
+  "name": "Hītari",
+  "id": "hardbyte-hitari-app",
+  "backend": true,
+  "executable": "gpx_hitari",
+  "info": {
+    "description": "Turn the logs and traces of a running service up for a while.",
+    "author": { "name": "Hītari" },
+    "keywords": ["logs", "traces", "kubernetes"],
+    "logos": { "small": "logo.svg", "large": "logo.svg" },
+    "version": "0.1.0",
+    "updated": "2026-12-23"
+  },
+  "includes": [
+    { "type": "page", "name": "Hītari", "path": "/a/hardbyte-hitari-app", "role": "Viewer", "addToNav": true, "defaultNav": true },
+    { "type": "datasource", "name": "Hītari", "path": "datasource/plugin.json" }
+  ],
+  "dependencies": { "grafanaDependency": ">=13.4.0", "plugins": [] },
+  "extensions": {
+    "addedLinks": [
+      {
+        "targets": ["grafana/commandpalette/action"],
+        "title": "Raise detail of a service",
+        "description": "Turn the logs and traces of a service up for a while"
+      },
+      {
+        "targets": ["grafana/explore/toolbar/action", "grafana/dashboard/panel/menu"],
+        "title": "Raise detail",
+        "description": "Turn the logs and traces of this service up for a while"
+      },
+      {
+        "targets": ["grafana/logsview/resource-attributes", "grafana/traceview/resource-attributes"],
+        "title": "Raise detail of this service",
+        "description": "Turn the logs and traces of this service up for a while"
+      },
+      {
+        "targets": ["grafana/logsview/resource-attributes", "grafana/traceview/resource-attributes"],
+        "title": "Raise detail of this module",
+        "description": "Turn the logs and traces of this module up for a while"
+      },
+      {
+        "targets": ["grafana/traceview/resource-attributes"],
+        "title": "Raise detail where this is so",
+        "description": "Turn the logs and traces with this attribute up for a while"
+      }
+    ]
+  }
+}

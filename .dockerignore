@@ -1,3 +1,4 @@
 **/target
 **/.venv
 .git
+**/node_modules

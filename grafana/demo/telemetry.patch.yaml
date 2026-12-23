@@ -1,0 +1,38 @@
+# Adds the plugin to the Grafana of the book app.
+spec:
+  template:
+    spec:
+      serviceAccountName: grafana
+      initContainers:
+        - name: hitari-plugin
+          image: hitari-grafana:dev
+          imagePullPolicy: IfNotPresent
+          command: [cp, -r, /plugin, /plugins/hardbyte-hitari-app]
+          volumeMounts:
+            - name: plugins
+              mountPath: /plugins
+      containers:
+        - name: telemetry
+          env:
+            - name: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
+              value: hardbyte-hitari-app,hardbyte-hitari-datasource
+            # Hītari has to know who asks, so everyone signs in.
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "false"
+            - name: GF_AUTH_DISABLE_LOGIN_FORM
+              value: "false"
+          volumeMounts:
+            - name: plugins
+              mountPath: /data/grafana/plugins
+            - name: hitari-grafana
+              mountPath: /otel-lgtm/grafana/conf/provisioning/plugins/hitari.yaml
+              subPath: apps.yaml
+            - name: hitari-grafana
+              mountPath: /otel-lgtm/grafana/conf/provisioning/datasources/hitari.yaml
+              subPath: datasources.yaml
+      volumes:
+        - name: plugins
+          emptyDir: {}
+        - name: hitari-grafana
+          configMap:
+            name: hitari-grafana

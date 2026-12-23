@@ -1,0 +1,62 @@
+# What Grafana may do. It must run in the cluster as the service account below, so change its name
+# and namespace, in both places, to those of yours.
+#
+# Each person of Grafana is a service account of this namespace, which exists only as a name. So
+# they each have their own overrides and limits, and the audit log of Kubernetes names them. Create
+# no real service accounts here: Grafana could act as them.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hitari-grafana-people
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hitari-grafana
+  namespace: hitari-grafana-people
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [impersonate]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hitari-grafana
+  namespace: hitari-grafana-people
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hitari-grafana
+subjects:
+  - kind: ServiceAccount
+    name: grafana
+    namespace: grafana
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hitari-grafana
+rules:
+  # A group for each role in Grafana.
+  - apiGroups: [""]
+    resources: [groups]
+    resourceNames: ["hitari:grafana:viewer", "hitari:grafana:editor", "hitari:grafana:admin"]
+    verbs: [impersonate]
+  # To find the namespaces that use Hītari.
+  - apiGroups: [hitari.dev]
+    resources: [telemetrypolicies]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hitari-grafana
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hitari-grafana
+subjects:
+  - kind: ServiceAccount
+    name: grafana
+    namespace: grafana

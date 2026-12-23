@@ -1,0 +1,52 @@
+# What each role of Grafana may do with the services of one namespace. The other two roles are in
+# examples/policies.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hitari-viewer
+rules:
+  - apiGroups: [hitari.dev]
+    resources: [telemetryoverrides]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hitari-grafana-viewers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hitari-viewer
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: hitari:grafana:viewer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hitari-grafana-requesters
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hitari-requester
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: hitari:grafana:editor
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: hitari:grafana:admin
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hitari-grafana-approvers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hitari-approver
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: hitari:grafana:admin

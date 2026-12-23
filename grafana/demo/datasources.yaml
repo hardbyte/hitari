@@ -1,0 +1,5 @@
+apiVersion: 1
+datasources:
+  - name: Hītari
+    uid: hitari
+    type: hardbyte-hitari-datasource
