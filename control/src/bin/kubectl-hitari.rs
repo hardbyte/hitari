@@ -1,6 +1,9 @@
 //! `kubectl hitari` makes, shows and ends overrides. It does nothing that `kubectl` can't do
 //! with the same resources, but it waits for the service to confirm.
 
+#[path = "../ui/mod.rs"]
+mod ui;
+
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -56,6 +59,8 @@ enum Command {
         #[arg(long, default_value = "")]
         reason: String,
     },
+    /// Do all of this on a page in the browser, with your own rights in the cluster.
+    Ui(ui::Options),
 }
 
 #[derive(clap::Args)]
@@ -117,8 +122,18 @@ fn explain(error: &anyhow::Error) -> String {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
+    if let Command::Ui(options) = &cli.command
+        && ui::is_demo(options)
+    {
+        return ui::demo(options).await;
+    }
+    let mut context = "this cluster".to_owned();
     let mut config = match Kubeconfig::read() {
         Ok(file) => {
+            let current = file.current_context.clone();
+            if let Some(name) = cli.context.clone().or(current) {
+                context = name;
+            }
             let options = KubeConfigOptions {
                 context: cli.context,
                 ..KubeConfigOptions::default()
@@ -152,6 +167,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Approve { name } => decide(&client, &overrides, &name, true, "").await,
         Command::Deny { name, reason } => decide(&client, &overrides, &name, false, &reason).await,
+        Command::Ui(options) => ui::serve(client, context, namespace, &options).await,
     }
 }
 

@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hītari</title>
+<meta name="claude:search" content="A control panel for the detail of running services. It lists services and what is raised on each, with a countdown and how many instances confirmed it, and has a form to turn up the log and trace level of a service, a module or one customer for a limited time. Light grey, black and orange, like an instrument panel.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style nonce="{nonce}">
+:root{color-scheme:light dark;
+--bg:light-dark(#e6e7ea,#141517);--panel:light-dark(#fff,#1f2124);--ink:light-dark(#111214,#f0f0f2);
+--soft:light-dark(#56595f,#a5a8ae);--line:light-dark(#cfd1d6,#383b40);--hot:light-dark(#d94000,#ff6a26);
+--on:light-dark(#fff,#141517);--warn:light-dark(#fff0c7,#3b2f0d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Geist,Inter,ui-sans-serif,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,main{max-width:1280px;margin:auto;padding-inline:clamp(16px,3vw,40px)}
+header{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;padding-block:20px}
+h1{font-size:30px;line-height:1.05;font-weight:600;letter-spacing:-.03em;margin:0}
+h2{font-size:20px;font-weight:600;letter-spacing:-.01em;margin:0}
+h3{font-size:18px;font-weight:600;margin:0;overflow-wrap:anywhere}
+p{margin:0}
+.who{margin-inline-start:auto;color:var(--soft);font-size:14px;overflow-wrap:anywhere}
+.space{display:flex;align-items:center;gap:8px;color:var(--soft);font-size:14px}
+main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px 32px;align-items:start;padding-bottom:56px}
+section{display:grid;gap:12px}
+.head{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;min-height:44px}
+#panel{background:var(--panel);border-radius:14px;padding:clamp(16px,2vw,26px);position:sticky;top:16px;gap:18px}
+input,select,button{font:inherit;color:inherit;border-radius:8px;min-height:44px}
+input,select{width:100%;background:var(--bg);border:1px solid var(--line);padding:0 12px}
+input[aria-invalid=true]{border-color:var(--hot)}
+button{border:1px solid var(--line);background:none;padding:0 16px;cursor:pointer;font-weight:500}
+button:hover{border-color:var(--ink)}
+button:disabled{opacity:.5;cursor:default}
+button.go{background:var(--hot);border-color:var(--hot);color:var(--on);font-weight:600;font-size:17px;min-height:52px;overflow-wrap:anywhere}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+label,.label{font-weight:600;font-size:15px}
+.hint{color:var(--soft);font-size:14px}
+.field{display:grid;gap:6px}
+#form{gap:16px}
+fieldset{border:0;margin:0;padding:0;display:grid;gap:8px}
+legend{padding:0;margin-bottom:6px}
+
+/* The more detail, the closer the marks. */
+.scale{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.scale label{display:grid;gap:4px;text-align:center;font-weight:500;cursor:pointer;border-radius:8px;padding-bottom:4px}
+.scale input{position:absolute;opacity:0;width:1px;height:1px;min-height:0}
+.scale label:has(:focus-visible){outline:3px solid var(--hot);outline-offset:2px}
+.scale label:has(:disabled){opacity:.4;cursor:default}
+.scale i{height:46px;--gap:33.33%;background:linear-gradient(90deg,var(--c) 2px,transparent 2px) 0 100%/var(--gap) 100%;--c:var(--line);border-bottom:2px solid var(--c)}
+.scale label:nth-child(2) i{--gap:16.66%}.scale label:nth-child(3) i{--gap:8.33%}.scale label:nth-child(4) i{--gap:4.166%}
+.scale .lit i{--c:var(--hot)}
+.scale label:has(:checked){font-weight:700}
+
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips button[aria-pressed=true]{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.chips input{flex:1 1 6em}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:8px;align-items:center}
+.say{font-size:17px;line-height:1.45;overflow-wrap:anywhere;border-top:1px solid var(--line);padding-top:16px}
+.cmd summary{cursor:pointer;color:var(--soft);font-size:14px;min-height:32px}
+pre{margin:0;overflow-x:auto;background:var(--bg);border-radius:8px;padding:12px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace}
+.cmd button{margin-top:8px}
+
+.service{background:var(--panel);border-radius:14px;padding:12px 12px 12px 20px;display:grid;gap:10px}
+.top{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;min-height:44px}
+.top>button{margin-inline-start:auto}
+.change{border-top:1px solid var(--line);padding:14px 8px 6px 0;display:grid;gap:8px}
+.what{display:flex;gap:12px;align-items:baseline;justify-content:space-between}
+.what p{overflow-wrap:anywhere}
+.left{font-size:24px;font-weight:600;letter-spacing:-.02em;white-space:nowrap;flex:none}
+.bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--hot)}
+.facts{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:center;font-size:14px;color:var(--soft)}
+.facts .chips{margin-inline-start:auto}
+.facts b{color:var(--ink);font-weight:600}
+.dots{display:inline-flex;gap:4px;margin-inline-end:8px}
+.dots i{width:10px;height:10px;border-radius:50%;border:2px solid var(--hot)}
+.dots .yes{background:var(--hot)}
+.warn{background:var(--warn);border-radius:8px;padding:8px 12px;font-size:15px;overflow-wrap:anywhere}
+.level{font-weight:700;color:var(--hot)}
+.empty{background:var(--panel);border-radius:14px;padding:24px;display:grid;gap:10px}
+.past{border-top:1px solid var(--line);padding-block:10px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 16px;align-items:center}
+.past button{grid-row:1/3;grid-column:2}
+#past{margin-top:16px;gap:0}
+#told{position:fixed;inset:auto 16px 16px;margin:auto;width:fit-content;max-width:min(640px,calc(100% - 32px));background:var(--ink);color:var(--panel);padding:12px 18px;border-radius:10px;overflow-wrap:anywhere;z-index:2}
+dialog{border:0;border-radius:14px;background:var(--panel);color:inherit;padding:24px;width:min(460px,calc(100% - 32px))}
+dialog::backdrop{background:#0008}
+dialog form{display:grid;gap:14px}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr)}#panel{position:static;scroll-margin-top:12px}}
+@media(max-width:460px){.who{margin:0;width:100%}.facts .chips{margin:4px 0 0}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Hītari</h1>
+  <label class="space" for="namespace">Namespace <select id="namespace"></select></label>
+  <p class="who" id="who"></p>
+</header>
+<main>
+  <p class="warn" id="trouble" role="alert" hidden></p>
+  <section aria-labelledby="services-title" id="left">
+    <div class="head"><h2 id="services-title">Services</h2><input id="find" type="search" placeholder="Find a service" aria-label="Find a service" hidden></div>
+    <div id="services" class="field"></div>
+    <section id="past" hidden><div class="head"><h2>Earlier</h2></div><div id="past-list"></div></section>
+  </section>
+  <section id="panel" aria-labelledby="panel-title">
+    <h2 id="panel-title">Turn a service up</h2>
+    <form id="form" class="field" autocomplete="off">
+      <div class="field"><label for="service">Service</label><input id="service" list="service-names" required maxlength="253" placeholder="shop"></div>
+      <datalist id="service-names"></datalist>
+      <div class="field" id="policy-field" hidden><label for="policy">Policy</label><select id="policy"></select></div>
+      <fieldset><legend class="label">Level</legend><div class="scale" id="levels"></div><p class="hint" id="level-hint"></p></fieldset>
+      <div class="field"><label for="targets">Modules</label><input id="targets" list="known-targets" placeholder="All, or such as shop::prices" aria-describedby="targets-hint"><p class="hint" id="targets-hint" hidden></p></div>
+      <datalist id="known-targets"></datalist><datalist id="known-names"></datalist>
+      <fieldset><legend class="label">Only where</legend><div id="attributes" class="field"></div></fieldset>
+      <fieldset><legend class="label">For</legend><div class="chips" id="durations"></div></fieldset>
+      <div class="field"><label for="reason">Why</label><input id="reason" required maxlength="1000" placeholder="Customer 42 sees wrong prices"></div>
+      <p class="say" id="say"></p>
+      <p class="warn" id="refused" role="alert" hidden></p>
+      <button class="go" id="go">Turn it up</button>
+      <details class="cmd"><summary>The same as a command</summary><pre id="command"></pre><button type="button" id="copy">Copy</button></details>
+    </form>
+  </section>
+</main>
+<dialog id="deny"><form method="dialog"><h2>Deny this request</h2><p id="deny-what"></p><div class="field"><label for="deny-reason">Why, for whoever asked</label><input id="deny-reason"></div><div class="chips"><button value="deny">Deny it</button><button value="" formnovalidate>Cancel</button></div></form></dialog>
+<p id="told" role="status" hidden></p>
+<script nonce="{nonce}">/*demo*/</script>
+<script nonce="{nonce}">
+{
+const $ = id => document.getElementById(id);
+/** Makes an element. All text goes in as text, as services and people choose it. */
+const h = (tag, props = {}, ...children) => {
+  const [name, ...classes] = tag.split('.');
+  const el = document.createElement(name || 'div');
+  if (classes.length) el.className = classes.join(' ');
+  for (const [key, value] of Object.entries(props)) {
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (key === 'data') Object.assign(el.dataset, value);
+    else if (key.startsWith('aria')) el.setAttribute(key.replace(/([A-Z])/, c => '-' + c.toLowerCase()), value);
+    else el[key] = value;
+  }
+  el.append(...children.flat().filter(child => child != null && child !== false));
+  return el;
+};
+const store = {
+  get(key) { try { return sessionStorage.getItem(key); } catch { return null; } },
+  set(key, value) { try { sessionStorage.setItem(key, value); } catch { /* It then isn't remembered. */ } },
+};
+
+// ---- The cluster ----
+
+const cluster = () => {
+  // The address carries the token once. It must not stay in the history.
+  if (location.hash.length > 1) {
+    store.set('hitari-token', location.hash.slice(1));
+    history.replaceState(null, '', location.pathname);
+  }
+  const call = async (method, path, body) => {
+    const headers = { 'x-hitari-token': store.get('hitari-token') ?? '' };
+    if (body) headers['content-type'] = 'application/json';
+    const answer = await fetch('/api' + path, { method, headers, body: body && JSON.stringify(body) })
+      .catch(() => { throw new Error('kubectl hitari ui has stopped. Start it again, and open the address it prints.'); });
+    if (!answer.ok) throw new Error(await answer.text());
+    return answer.json();
+  };
+  const at = (space, ...rest) => '/' + [space, ...rest].map(encodeURIComponent).join('/');
+  return {
+    me: () => call('GET', '/me'),
+    state: space => call('GET', at(space)),
+    up: (space, spec) => call('POST', at(space, 'overrides'), spec),
+    end: (space, name) => call('DELETE', at(space, 'overrides', name)),
+    decide: (space, name, approved, reason) => call('POST', at(space, 'overrides', name, 'decision'), { approved, reason }),
+  };
+};
+const api = self.hitariDemo ?? cluster();
+
+// ---- Words and times ----
+
+const LEVELS = ['warn', 'info', 'debug', 'trace'];
+const SAYS = { warn: 'Warnings and errors.', info: 'What most services write at all times.', debug: 'What helps to find a problem.', trace: 'Every step. This can be a lot.' };
+const UNITS = { s: 1, sec: 1, m: 60, min: 60, h: 3600, hr: 3600, d: 86400, day: 86400, days: 86400, w: 604800 };
+/** Seconds in a text such as `1h 30m`, or NaN. */
+const seconds = text => {
+  const parts = [...text.matchAll(/\s*(\d+)\s*([a-z]+)/gy)];
+  if (!parts.length || parts.map(part => part[0]).join('') !== text.trim()) return NaN;
+  return parts.reduce((sum, [, count, unit]) => sum + count * (UNITS[unit] ?? NaN), 0);
+};
+const left = s => s >= 86400 ? `${Math.floor(s / 86400)}d ${Math.floor(s % 86400 / 3600)}h`
+  : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`
+  : s >= 60 ? `${Math.floor(s / 60)}m ${String(Math.floor(s % 60)).padStart(2, '0')}s` : `${Math.max(0, Math.floor(s))}s`;
+const clock = ms => {
+  const date = new Date(ms), today = date.toDateString() === new Date().toDateString();
+  return date.toLocaleString([], today ? { timeStyle: 'short' } : { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+};
+const and = words => words.length < 2 ? words.join('') : words.slice(0, -1).join(', ') + ' and ' + words.at(-1);
+const pairs = spec => Object.entries(spec.attributes ?? {}).map(([name, value]) => `${name}=${value}`);
+const covers = spec => [spec.targets?.length ? and(spec.targets) : 'all modules', pairs(spec).length ? 'where ' + and(pairs(spec)) : ''].filter(Boolean).join(', ');
+const count = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+// ---- What is there ----
+
+let me, space, mayAsk = true, policies = [], overrides = [], drawn = '';
+const phase = change => change.status.phase;
+const isOver = change => ['Ended', 'Denied'].includes(phase(change));
+const allows = (policy, service) => !policy.spec.services?.length || policy.spec.services.includes(service);
+
+let telling;
+const tell = text => {
+  $('told').textContent = text;
+  $('told').hidden = false;
+  clearTimeout(telling);
+  telling = setTimeout(() => { $('told').hidden = true; }, 6000);
+};
+const trouble = error => {
+  $('trouble').hidden = !error;
+  $('trouble').textContent = error?.message ?? '';
+};
+
+/** The services that ask, and those that something was asked for. */
+const services = () => {
+  const all = new Map();
+  for (const { name, instances } of policies.flatMap(policy => policy.services)) all.set(name, { name, instances, changes: [] });
+  for (const change of overrides.filter(change => !isOver(change))) {
+    const name = change.spec.service;
+    if (!all.has(name)) all.set(name, { name, instances: 0, changes: [] });
+    all.get(name).changes.push(change);
+  }
+  return [...all.values()].sort((a, b) => !!b.changes.length - !!a.changes.length || a.name.localeCompare(b.name));
+};
+
+let latest = 0;
+const load = async () => {
+  const asked = ++latest;
+  try {
+    const next = await api.state(space);
+    // A slow answer about another namespace, or from before a change, comes too late.
+    if (asked !== latest) return;
+    mayAsk = !!next.policies;
+    policies = next.policies ?? [];
+    overrides = next.overrides;
+    trouble();
+  } catch (error) {
+    if (asked === latest) trouble(error);
+    return;
+  }
+  draw();
+};
+const act = async (work, done) => {
+  try {
+    await work();
+    tell(done);
+  } catch (error) {
+    tell(error.message);
+  }
+  await load();
+};
+
+// ---- The list ----
+
+const dots = ({ instances = 0, raised = 0 }) => instances > 0 && instances <= 12
+  && h('span.dots', { ariaHidden: true }, Array.from({ length: instances }, (_, i) => h(i < raised ? 'i.yes' : 'i')));
+
+const drawChange = change => {
+  const { name, spec, status } = change;
+  const id = 'change-' + name;
+  const what = h('p', {}, h('span.level', {}, spec.level), ' for ', covers(spec));
+  const why = h('p.hint', {}, `${spec.reason} (${spec.requestedBy})`);
+  if (status.phase === 'PendingApproval') {
+    const mine = spec.requestedBy === me.user;
+    return h('.change', {}, what, why, h('.facts', {},
+      h('span', {}, mine ? 'Someone else must approve it' : 'Waits for approval'),
+      h('.chips', {},
+        !mine && h('button', { id: id + '-approve', onclick: () => act(() => api.decide(space, name, true, ''), `${spec.service} goes to ${spec.level}`) }, 'Approve'),
+        !mine && h('button', { id: id + '-deny', onclick: () => askDeny(change) }, 'Deny'),
+        mine && h('button', { id: id + '-end', onclick: () => act(() => api.end(space, name), 'Your request is withdrawn') }, 'Withdraw'))));
+  }
+  const active = status.phase === 'Active';
+  const ends = Date.parse(status.expiresAt), start = Date.parse(change.created);
+  const { instances = 0, raised = 0, added = 0 } = status;
+  const confirmed = instances ? `${raised} of ${instances} instances confirmed` : 'Waiting for the instances';
+  const isPlain = /^(raised on \d+ of \d+ instances|tells the service)?$/.test(status.message);
+  return h('.change', {},
+    h('.what', {}, what, active && h('span.left', { data: { ends } })),
+    active && h('.bar', { ariaHidden: true }, h('i', { data: { start, end: ends } })),
+    why,
+    !isPlain && h('p.warn', {}, status.message[0].toUpperCase() + status.message.slice(1)),
+    h('.facts', {},
+      active && h('span', {}, dots(status), confirmed),
+      active && h('span', {}, h('b', {}, added.toLocaleString()), added === 1 ? ' extra record' : ' extra records'),
+      h('.chips', {}, h('button', { id: id + '-end', ariaLabel: `End ${name} now`, onclick: () => act(() => api.end(space, name), `${spec.service} goes back within 5 seconds`) }, 'End now'))));
+};
+
+const drawService = service => h('article.service', {},
+  h('.top', {}, h('h3', {}, service.name),
+    h('span.hint', {}, service.instances ? count(service.instances, 'instance') : mayAsk ? 'No running instance asks' : ''),
+    mayAsk && h('button', { id: 'up-' + service.name, onclick: () => choose({ service: service.name }) }, 'Turn up')),
+  service.changes.map(drawChange));
+
+const nothing = () => {
+  if (!mayAsk) {
+    return h('.empty', {}, h('h3', {}, `Nothing is raised in ${space}`),
+      h('p', {}, 'Requests to approve appear here. You may not read the policies of this namespace, so you can’t turn a service up yourself.'));
+  }
+  if (!policies.length) {
+    return h('.empty', {}, h('h3', {}, `Nothing can be turned up in ${space} yet`),
+      h('p', {}, 'A TelemetryPolicy says what may be raised in a namespace, and there is none here. This one allows everything:'),
+      h('pre', {}, `kubectl apply -n ${space} -f - <<END\napiVersion: hitari.dev/v1alpha1\nkind: TelemetryPolicy\nmetadata: {name: default}\nspec: {}\nEND`));
+  }
+  return h('.empty', {}, h('h3', {}, 'No service has asked yet'),
+    h('p', {}, `Services appear here once they run in ${space} with the Hītari library.`));
+};
+
+const drawPast = () => {
+  const past = overrides.filter(isOver).sort((a, b) => Date.parse(b.status.endedAt) - Date.parse(a.status.endedAt)).slice(0, 10);
+  $('past').hidden = !past.length;
+  $('past-list').replaceChildren(...past.map(change => {
+    const { spec, status, name } = change;
+    const end = status.phase === 'Denied' ? `Denied ${clock(Date.parse(status.endedAt))}: ${status.message}`
+      : `Ended ${clock(Date.parse(status.endedAt))}, ${count(status.added ?? 0, 'extra record')}`;
+    return h('.past', {},
+      h('p', {}, h('b', {}, spec.service), ` at ${spec.level} for ${covers(spec)}`),
+      h('p.hint', {}, `${end}. ${spec.reason} (${spec.requestedBy})`),
+      mayAsk && h('button', { id: 'again-' + name, ariaLabel: `Use ${name} again`, onclick: () => choose(spec) }, 'Use again'));
+  }));
+};
+
+const draw = () => {
+  const now = JSON.stringify([mayAsk, policies, overrides, $('find').value]);
+  if (now !== drawn) {
+    drawn = now;
+    $('panel').hidden = !mayAsk;
+    const focused = document.activeElement?.id;
+    const all = services(), wanted = $('find').value.toLowerCase();
+    $('find').hidden = all.length < 8;
+    const shown = all.filter(service => service.name.toLowerCase().includes(wanted));
+    $('services').replaceChildren(...!all.length ? [nothing()] : shown.length ? shown.map(drawService) : [h('p.hint', {}, 'No service has that name.')]);
+    drawPast();
+    const options = values => [...new Set(values)].map(value => h('option', { value }));
+    $('service-names').replaceChildren(...options(all.map(service => service.name)));
+    $('known-targets').replaceChildren(...options(overrides.flatMap(change => change.spec.targets ?? [])));
+    $('known-names').replaceChildren(...options(overrides.flatMap(change => Object.keys(change.spec.attributes ?? {}))));
+    if (focused && document.activeElement?.id !== focused) $(focused)?.focus();
+    sync();
+  }
+  tick();
+};
+const tick = () => {
+  const now = Date.now();
+  for (const el of document.querySelectorAll('[data-ends]')) el.textContent = left((el.dataset.ends - now) / 1000);
+  for (const el of document.querySelectorAll('[data-end]')) {
+    const { start, end } = el.dataset;
+    el.style.width = Math.max(0, Math.min(100, (end - now) / (end - start) * 100)) + '%';
+  }
+};
+
+const askDeny = change => {
+  const dialog = $('deny');
+  $('deny-what').textContent = `${change.spec.requestedBy} wants ${change.spec.service} at ${change.spec.level}: ${change.spec.reason}`;
+  $('deny-reason').value = '';
+  dialog.returnValue = '';
+  dialog.onclose = () => {
+    if (dialog.returnValue === 'deny') act(() => api.decide(space, change.name, false, $('deny-reason').value), 'The request is denied');
+  };
+  dialog.showModal();
+};
+
+// ---- The form ----
+
+const empty = () => ({ service: '', policy: '', level: 'debug', targets: '', attributes: [['', '']], duration: '', reason: '' });
+let form = empty();
+try { form = { ...form, ...JSON.parse(store.get('hitari-form') ?? '{}') }; } catch { /* It starts empty. */ }
+
+const policy = () => {
+  const fit = policies.filter(policy => allows(policy, form.service));
+  return fit.find(({ name }) => name === form.policy) ?? fit.find(({ name }) => name === 'default') ?? fit[0];
+};
+const targets = () => form.targets.split(/[\s,]+/).filter(Boolean);
+const attributes = () => Object.fromEntries(form.attributes.filter(([name]) => name.trim()).map(([name, value]) => [name.trim(), value.trim()]));
+const duration = () => form.duration || policy()?.spec.duration.default || '30m';
+
+const quote = text => /^[\w.:=/-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
+const command = () => {
+  const words = ['kubectl hitari up', quote(form.service || 'SERVICE'), '-n', quote(space), '--level', form.level];
+  const chosen = policy();
+  if (chosen && chosen.name !== 'default') words.push('--policy', quote(chosen.name));
+  for (const target of targets()) words.push('--target', quote(target));
+  for (const [name, value] of Object.entries(attributes())) words.push('--where', quote(`${name}=${value}`));
+  words.push('--for', quote(duration()), '--reason', quote(form.reason || 'WHY'));
+  return words.join(' ');
+};
+
+/** Fills the form in, from a service or from an earlier override. */
+const choose = spec => {
+  form = { ...empty(), service: spec.service, reason: spec.reason ?? '', level: spec.level ?? form.level, policy: spec.policyRef?.name ?? '',
+    targets: (spec.targets ?? []).join(' '), duration: spec.duration ?? '', attributes: [...Object.entries(spec.attributes ?? {}), ['', '']] };
+  fill();
+  $('refused').hidden = true;
+  $('panel').scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  $(spec.reason ? 'go' : 'targets').focus({ preventScroll: true });
+};
+
+const drawAttributes = () => $('attributes').replaceChildren(...form.attributes.slice(0, 8).map((pair, i) => {
+  const input = (side, label, more) => h('input', { id: `attribute-${i}-${side}`, value: pair[side], ariaLabel: label, ...more, oninput: event => {
+    pair[side] = event.target.value;
+    if (i === form.attributes.length - 1 && pair[0] && pair[1]) {
+      form.attributes.push(['', '']);
+      const { id, selectionStart } = event.target;
+      drawAttributes();
+      $(id).focus();
+      $(id).setSelectionRange(selectionStart, selectionStart);
+    }
+    sync();
+  } });
+  const name = input(0, 'Attribute', { placeholder: 'customer.id' });
+  name.setAttribute('list', 'known-names');
+  return h('.pair', {}, name, 'is', input(1, 'Value', { placeholder: '42' }));
+}));
+
+$('levels').append(...LEVELS.map(level => h('label', {}, h('i'), h('input', { type: 'radio', name: 'level', id: 'level-' + level, value: level, onchange: () => { form.level = level; sync(); } }), level)));
+const PRESETS = ['15m', '30m', '1h', '4h', '8h'];
+$('durations').append(...PRESETS.map(text => h('button', { type: 'button', data: { text }, onclick: () => { form.duration = text; $('duration').value = ''; sync(); } }, text)),
+  h('input', { id: 'duration', placeholder: 'Or 90m', ariaLabel: 'Another duration', maxLength: 40, oninput: event => { form.duration = event.target.value.trim(); sync(); } }));
+
+const fill = () => {
+  for (const id of ['service', 'targets', 'reason']) $(id).value = form[id];
+  $('duration').value = PRESETS.includes(form.duration) ? '' : form.duration;
+  drawAttributes();
+  sync();
+};
+
+/** Shows what the form means now, and what the policy permits of it. */
+const sync = () => {
+  const chosen = policy(), rules = chosen?.spec;
+  const fit = policies.filter(policy => allows(policy, form.service));
+  $('policy-field').hidden = fit.length < 2;
+  $('policy').replaceChildren(...fit.map(({ name }) => h('option', { value: name, selected: name === chosen?.name }, name)));
+  const most = LEVELS.indexOf(rules?.maxLevel ?? 'trace');
+  if (LEVELS.indexOf(form.level) > most) form.level = LEVELS[most];
+  for (const [i, level] of LEVELS.entries()) {
+    const input = $('level-' + level);
+    input.disabled = i > most;
+    input.checked = level === form.level;
+    input.parentElement.classList.toggle('lit', i <= LEVELS.indexOf(form.level));
+  }
+  $('level-hint').textContent = SAYS[form.level] + (most < 3 ? ` This policy stops at ${LEVELS[most]}.` : '');
+  const except = rules?.except ?? [];
+  const refusedTarget = targets().find(target => except.some(start => target.startsWith(start)));
+  $('targets-hint').hidden = !except.length;
+  $('targets-hint').textContent = `Never raised here: ${and(except)}.`;
+  $('targets').setAttribute('aria-invalid', !!refusedTarget);
+  const max = seconds(rules?.duration.max ?? '8h'), lasts = seconds(duration());
+  const isLong = Number.isNaN(lasts) || lasts <= 0 || lasts > max;
+  for (const button of $('durations').querySelectorAll('button')) {
+    button.disabled = seconds(button.dataset.text) > max;
+    button.setAttribute('aria-pressed', button.dataset.text === duration());
+  }
+  $('duration').setAttribute('aria-invalid', isLong);
+
+  const half = form.attributes.find(([name, value]) => !name.trim() !== !value.trim());
+  const spec = { targets: targets(), attributes: attributes() };
+  const running = policies.flatMap(policy => policy.services).find(({ name }) => name === form.service);
+  const known = running ? `All ${count(running.instances, 'instance')}`.replace('All 1 ', 'The one ') : 'Every instance';
+  $('say').textContent = !policies.length ? 'There is no policy here that permits this.'
+    : !chosen ? `No policy here allows to raise ${form.service}.`
+    : isLong ? (Number.isNaN(lasts) || lasts <= 0 ? 'Say for how long, such as 90m or 1h 30m.' : `This policy allows at most ${rules.duration.max}.`)
+    : refusedTarget ? `This policy never raises ${refusedTarget}.`
+    : half ? 'An attribute needs a name and a value.'
+    : !form.service ? 'Choose a service.'
+    : `${known} of ${form.service} will write ${spec.targets.length ? and(spec.targets) : 'everything'} at ${form.level}${pairs(spec).length ? ', but only where ' + and(pairs(spec)) : ''}, `
+      + (rules.approval.mode === 'Required' ? `for ${duration()} once someone else approves it.` : `until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.`);
+  $('go').disabled = sending || !chosen || isLong || !!refusedTarget || !!half;
+  $('go').textContent = (rules?.approval.mode === 'Required' ? 'Ask to turn up ' : 'Turn up ') + (form.service || 'a service');
+  $('command').textContent = command();
+  store.set('hitari-form', JSON.stringify(form));
+};
+
+let sending = false;
+$('form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (sending) return;
+  sending = true;
+  $('refused').hidden = true;
+  sync();
+  const { service, level, reason } = form;
+  const isAsked = policy().spec.approval.mode === 'Required';
+  try {
+    await api.up(space, { policyRef: { name: policy().name }, requestedBy: me.user, reason: reason.trim(), service: service.trim(), level,
+      targets: targets(), attributes: attributes(), duration: duration() });
+    tell(isAsked ? 'Asked. Someone else must approve it.' : `Telling ${service} to go to ${level}`);
+    form.reason = '';
+    $('reason').value = '';
+  } catch (error) {
+    $('refused').hidden = false;
+    $('refused').textContent = error.message;
+  }
+  sending = false;
+  sync();
+  await load();
+});
+for (const id of ['service', 'targets', 'reason']) $(id).addEventListener('input', event => { form[id] = event.target.value; sync(); });
+$('policy').addEventListener('change', event => { form.policy = event.target.value; sync(); });
+$('find').addEventListener('input', draw);
+$('copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(command()); tell('Copied'); } catch { tell('The browser did not allow copying'); }
+});
+$('namespace').addEventListener('change', event => {
+  space = event.target.value;
+  store.set('hitari-namespace', space);
+  form = empty();
+  [policies, overrides, drawn] = [[], [], ''];
+  fill();
+  load();
+});
+
+// ---- Start ----
+
+const start = async () => {
+  try {
+    me = await api.me();
+  } catch (error) {
+    trouble(error);
+    $('left').hidden = $('panel').hidden = true;
+    return;
+  }
+  const remembered = store.get('hitari-namespace');
+  space = me.namespaces.includes(remembered) ? remembered : me.namespace;
+  $('namespace').replaceChildren(...me.namespaces.map(name => h('option', { value: name, selected: name === space }, name)));
+  $('who').textContent = me.note ?? `${me.user} on ${me.context}`;
+  fill();
+  await load();
+  setInterval(tick, 1000);
+  setInterval(() => { if (!document.hidden) load(); }, 2000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+};
+start();
+}
+</script>
+</body>
+</html>

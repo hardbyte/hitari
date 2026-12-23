@@ -7,8 +7,8 @@ cd "$(dirname "$0")/.."
 HITARI=${HITARI:-target/release/kubectl-hitari}
 ns=overrides-test-$RANDOM
 case $(kubectl config current-context) in
-kind-*) ;;
-*) echo "not a kind cluster" >&2 && exit 1 ;;
+kind-* | orbstack) ;;
+*) echo "not a local cluster" >&2 && exit 1 ;;
 esac
 
 k() { kubectl -n "$ns" "$@"; }
@@ -73,7 +73,7 @@ helm upgrade --install hitari chart -n hitari-system --create-namespace --wait \
 kubectl -n hitari-system rollout restart deploy/hitari-control >/dev/null
 kubectl -n hitari-system rollout status deploy/hitari-control --timeout=60s | tail -1
 kubectl create namespace "$ns" >/dev/null
-trap 'kubectl delete namespace "$ns" --wait=false >/dev/null' EXIT
+trap 'kill "${ui:-}" 2>/dev/null || true; kubectl delete namespace "$ns" --wait=false >/dev/null' EXIT
 k apply -f tests/cluster.yaml -f examples/policies.yaml >/dev/null
 k run shop-client --image=hitari:test --image-pull-policy=IfNotPresent --command -- sleep infinity >/dev/null
 k rollout status deploy/shop --timeout=60s | tail -1
@@ -82,6 +82,10 @@ pods=$(k get pods -l app=shop -o jsonpath='{.items[*].metadata.name}')
 sleep 5 # Each instance has asked.
 order 41 5
 eventually 1 0 written shop "$debug"
+
+step "A policy lists the services that can be raised"
+services() { k get telemetrypolicy default -o json | jq -r '.status.services[] | "\(.name) \(.instances)"' | paste -sd,; }
+eventually 20 'shop 2,stock 1' services
 
 step "One customer is raised on every instance, without a restart"
 start=$SECONDS
@@ -112,6 +116,32 @@ refused 'only shop, stock' hitari up shpo --as ana --reason typo --wait 12s
 override odd ana '{"targets": ["shop::nothing"]}'
 eventually 15 'Active: raised on 2 of 2 instances' phase odd
 hitari end odd --as ana
+
+step "The page does the same, with the rights of whoever started it"
+page() { # page <method> <path> [body]
+    curl -sS --noproxy '*' -X "$1" "http://127.0.0.1:8377/api/$2" -H "x-hitari-token: $token" \
+        -H 'content-type: application/json' ${3:+-d "$3"}
+}
+serve() { # serve <user>
+    # Not the function, or only its shell would be stopped.
+    "$HITARI" -n "$ns" ui --as "$1" >/tmp/ui.$$ &
+    ui=$!
+    eventually 10 '*It acts as*' cat /tmp/ui.$$
+    token=$(sed -n 's/^Open .*#//p' /tmp/ui.$$)
+}
+asks() { jq -nc --arg by "$1" '{requestedBy: $by, reason: "a test", service: "shop", duration: "40s"}'; }
+serve ana
+eventually 1 '*"name":"shop"*' page GET "$ns"
+# Nobody else can take her place.
+made=$(page POST "$ns/overrides" "$(asks ben)" | jq -r .name)
+eventually 15 '*shop*ana*raised on 2 of 2*' hitari list
+token=wrong eventually 1 'open the address*' page GET "$ns"
+page DELETE "$ns/overrides/$made" >/dev/null
+refused 'not found' k get telemetryoverride "$made"
+kill "$ui"
+serve dan
+eventually 1 '*dan may not use*' page POST "$ns/overrides" "$(asks dan)"
+kill "$ui"
 
 step "Limits hold"
 refused 'no more detail than debug' hitari up shop --as ana --reason x --level trace --policy reviewed
@@ -194,7 +224,8 @@ eventually 40 'Ended: *' phase "$name"
 
 step "The control service can do nothing else"
 account=system:serviceaccount:hitari-system:hitari-control
-for what in 'get secrets' 'list pods' 'patch deployments' 'create telemetryoverrides.hitari.dev'; do
+for what in 'get secrets' 'list pods' 'patch deployments' 'create telemetryoverrides.hitari.dev' \
+    'update telemetrypolicies.hitari.dev'; do
     # shellcheck disable=SC2086
     eventually 1 'no*' kubectl auth can-i $what --as=$account -A
 done
