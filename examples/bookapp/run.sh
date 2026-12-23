@@ -28,14 +28,16 @@ images() {
 }
 
 build() {
-    # The example is public and Hītari is not, so it is only joined here.
     if [ ! -d "$source" ]; then
         git clone -q "$example" "$source"
     fi
     git -C "$source" checkout -q --force --detach "$revision"
+    # So that nothing stays from another version of this script.
+    git -C "$source" clean -qfd
     git -C "$source" apply "$PWD/$here/bookapp.patch"
-    rm -rf "$source/hitari-tracing"
-    cp -R tracing "$source/hitari-tracing"
+    # The app is built with the library of this checkout.
+    mkdir "$source/hitari"
+    cp -R core tracing "$source/hitari"
     cp "$here/dashboard.json" "$source/telemetry-config/dashboards/hitari.json"
     [ -z "${SKIP_BUILD:-}" ] || return 0
     images build -t hitari:dev .

@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index f38e070..10c2ad8 100644
+index f38e070..f31e33b 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -212,6 +212,15 @@ version = "1.0.105"
@@ -78,32 +78,40 @@ index f38e070..10c2ad8 100644
  [[package]]
  name = "dotenvy"
  version = "0.15.7"
-@@ -1244,6 +1292,24 @@ version = "0.4.3"
+@@ -1244,6 +1292,32 @@ version = "0.4.3"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
  
 +[[package]]
-+name = "hitari-tracing"
-+version = "0.2.0"
++name = "hitari-core"
++version = "0.3.0"
 +dependencies = [
 + "arc-swap",
++ "serde",
++ "serde_json",
++ "ureq",
++]
++
++[[package]]
++name = "hitari-tracing"
++version = "0.3.0"
++dependencies = [
++ "hitari-core",
 + "log",
 + "opentelemetry",
 + "opentelemetry-appender-tracing",
 + "opentelemetry_sdk",
-+ "serde",
 + "serde_json",
 + "tracing",
 + "tracing-log",
 + "tracing-opentelemetry",
 + "tracing-subscriber",
-+ "ureq",
 +]
 +
  [[package]]
  name = "hkdf"
  version = "0.13.0"
-@@ -1805,6 +1871,12 @@ version = "0.8.3"
+@@ -1805,6 +1879,12 @@ version = "0.8.3"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
  
@@ -116,7 +124,7 @@ index f38e070..10c2ad8 100644
  [[package]]
  name = "lock_api"
  version = "0.4.14"
-@@ -4379,11 +4451,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -4379,11 +4459,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
  dependencies = [
   "base64 0.23.1",
@@ -132,14 +140,14 @@ index f38e070..10c2ad8 100644
   "utf8-zero",
   "webpki-root-certs",
 diff --git a/bookapp/Cargo.toml b/bookapp/Cargo.toml
-index ad78400..b4d7542 100644
+index ad78400..123c6b1 100644
 --- a/bookapp/Cargo.toml
 +++ b/bookapp/Cargo.toml
 @@ -6,6 +6,7 @@ edition = "2021"
  [dependencies]
  bookapp-dal = { path = "../bookapp-dal" }
  client = { path = "../client" }
-+hitari-tracing = { path = "../hitari-tracing" }
++hitari-tracing = { path = "../hitari/tracing" }
  
  anyhow = "1.0.104"
  axum = { workspace = true, features = ["macros", "matched-path", "tracing" ] }
