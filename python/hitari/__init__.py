@@ -95,6 +95,7 @@ class Dial:
     ) -> None:
         self._state = State(service, namespace, list(never), list(BY_NAME), extra_per_second)
         self._raised: list[_Raised] = []
+        self._usual_spans: int | None = None
         self._lock = threading.Lock()
         self._url: str | None = None
         self._follower: Follower | None = None
@@ -139,6 +140,28 @@ class Dial:
         exports nothing."""
         return _attributes.span_processor()
 
+    def tracing(self, provider: TracerProvider | None = None) -> None:
+        """Lets overrides hold back the spans of all tracers of `provider`, or else of the
+        global one. Call it after `trace.set_tracer_provider`.
+
+        These spans count as `INFO`, so `traces` below that hold them back, by the tracer's name.
+        A condition looks at the spans around, as the SDK doesn't say what the span itself has.
+
+        It needs version 1.40 of `opentelemetry-sdk`. With another one that can't do it, this
+        logs a warning, and the spans are made as usual.
+        """
+        from opentelemetry import trace
+
+        from hitari._tracing import USUAL, hold_back
+
+        if hold_back(self._state, provider or trace.get_tracer_provider()):
+            self._set_usual_spans(USUAL)
+        else:
+            _log.warning(
+                "Overrides can't hold back spans: this needs a TracerProvider of "
+                "opentelemetry-sdk, version 1.40 or later"
+            )
+
     def tracer_provider(
         self, provider: TracerProvider | None = None, *, level: int | str = "DEBUG"
     ) -> TracerProvider:
@@ -146,7 +169,7 @@ class Dial:
 
         Its tracers make a span only while the `traces` of an override are at `level` or more
         for the tracer's name. It wraps `provider`, or else the global one. Spans of other
-        tracers are always made, and no override changes that.
+        tracers are made as usual, and `tracing` lets overrides hold those back.
         """
         from opentelemetry import trace
 
@@ -155,7 +178,7 @@ class Dial:
         provider = provider or trace.get_tracer_provider()
         number = _number(level)
         # One level less detailed than its spans.
-        self._state.set_usual("traces", [("", number + 10)])
+        self._set_usual_spans(number + 10)
         return RaisedTracerProvider(self._state, provider, number)
 
     def follow(self, url: str) -> None:
@@ -182,6 +205,11 @@ class Dial:
     def stop(self) -> None:
         """Stops asking, and goes back to the usual level when what is in force ends."""
         self._stopped.set()
+
+    def _set_usual_spans(self, number: int) -> None:
+        if self._usual_spans is None or number < self._usual_spans:
+            self._usual_spans = number
+            self._state.set_usual("traces", [("", number)])
 
     def _add(self, raised: _Raised) -> None:
         with self._lock:

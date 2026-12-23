@@ -49,9 +49,25 @@ the innermost span is looked at:
 
     provider.add_span_processor(dial.spans())
 
-OpenTelemetry's spans have no level, so all of them are made at all times, and no override changes
-that. For those that are too detailed, use a tracer from `dial.tracer_provider()`. Its spans are only
-made while the `--traces` of an override are at `debug` for the tracer's name. This also works for a library's instrumentation:
+OpenTelemetry's spans have no level, so Hītari gives them one, and goes by the name of their tracer.
+
+**`dial.tracing(provider)` lets an override hold back the spans that are usually made.** They count as
+`info`, so `warn`, `error` and `off` all hold them back:
+
+    dial.tracing(provider)
+
+    kubectl hitari set shop --traces opentelemetry.instrumentation.redis=off --for 10m
+
+- **Name OpenTelemetry's instrumentation in full,** as here. `--traces off` alone leaves it as it is,
+  like all libraries that carry telemetry.
+- **A condition only looks at the spans around,** and not at the attributes of the span itself.
+- **It needs `opentelemetry-sdk` 1.40 or later.** The SDK can switch tracers, but that isn't stable in
+  OpenTelemetry yet. If a later version changes it, the service logs a warning and makes its spans as
+  usual.
+
+**`dial.tracer_provider()` is for spans that are too detailed to make at all times.** They count as
+`debug`, so they are only made while an override asks for that. This also works for a library's
+instrumentation:
 
     SQLAlchemyInstrumentor().instrument(tracer_provider=dial.tracer_provider())
 
@@ -62,8 +78,9 @@ made while the `--traces` of an override are at `debug` for the tracer's name. T
 ## What to ask for
 
 - **`--logs` is for what `logging` and loguru write,** and never changes which spans are made.
-- **`--traces` is for the spans of `dial.tracer_provider()`,** and never changes what is logged. A service
-  that doesn't use it says that it has no traces to change.
+- **`--traces` is for spans,** and never changes what is logged. It adds those of
+  `dial.tracer_provider()`, and holds back others after `dial.tracing()`. A service that uses neither
+  says that it has no traces to change.
 - **A module is the start of a logger's name,** such as `shop.prices`. With loguru it is the module
   that logs.
 - **An attribute is one of `extra`,** of loguru's `bind` and `contextualize`, or of a span around.

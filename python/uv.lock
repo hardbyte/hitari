@@ -275,7 +275,7 @@ dev = [
     { name = "eventlet", specifier = ">=0.40" },
     { name = "gevent", specifier = ">=25" },
     { name = "loguru", specifier = ">=0.7" },
-    { name = "opentelemetry-sdk", specifier = ">=1.30" },
+    { name = "opentelemetry-sdk", specifier = ">=1.40" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff" },
 ]
