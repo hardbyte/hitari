@@ -1,6 +1,6 @@
 # hitari-tracing
 
-Turns the logs and spans of a running service up for a while, without a restart. It is the Rust
+Sets the level of a running service's logs and spans for a while, without a restart. It is the Rust
 library of [Hītari](https://github.com/hardbyte/hitari), for services that use [`tracing`](https://docs.rs/tracing). This is an
 early preview.
 
@@ -25,7 +25,7 @@ dial.follow("http://hitari-control.hitari-system");
 
 Then raise one module, for one customer, for 20 minutes:
 
-    kubectl hitari up shop --target shop::prices --where customer.id=42 --for 20m --reason "wrong prices"
+    kubectl hitari set shop --level debug --target shop::prices --where customer.id=42 --for 20m
 
 This needs Hītari's control service in the cluster. The [main README](https://github.com/hardbyte/hitari#readme) says how to set
 that up. While nothing is raised, the usual levels hold and nothing is added.

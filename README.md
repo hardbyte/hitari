@@ -1,21 +1,21 @@
 # Hītari
 
-Hītari turns the logs and traces of a running service up, and back down by itself. Nothing is
-restarted or redeployed. Its name is a [Māori word](https://maoridictionary.co.nz/word/41222)
-for a sieve.
+Hītari sets the log and trace levels of a running service for a while. Then the service goes back
+to its usual levels by itself. Nothing is restarted or redeployed. Its name is a
+[Māori word](https://maoridictionary.co.nz/word/41222) for a sieve.
 
-    $ kubectl hitari up shop --target shop::prices --where customer.id=42 --for 20m \
-          --reason "customer 42 sees wrong prices"
-    Made shop-dkn57. End it early with: kubectl hitari end shop-dkn57 -n shop
+    $ kubectl hitari set shop --level debug --target shop::prices --where customer.id=42 --for 20m
+    In shop on staging (https://staging.example.com:6443/)
+    Made shop-dkn57. End it early with: kubectl hitari end shop-dkn57 --context staging -n shop
     Active: tells the service
-    Active: raised on 2 of 2 instances
+    Active: in force on 2 of 2 instances
     It ends in 19m 55s.
 
 - **One module, one customer, or all of a service.** What to write is chosen inside the service,
   so a busy one doesn't write everyone's detail.
 - **It confirms.** You see how many instances did it, how much it added, and why it had no effect.
 - **It always ends.** Each instance knows the end time, and needs nobody to tell it.
-- **It needs little permission.** Whoever may turn a service up can't change anything else.
+- **It needs little permission.** Whoever may set a level can't change anything else.
 - **Any output.** Standard output, OpenTelemetry logs and traces, and whatever else uses
   `tracing` in Rust, or `logging` or loguru in Python.
 
@@ -86,11 +86,16 @@ them:
 
     kubectl create rolebinding raise --role=hitari-requester --user=ana -n shop
 
-## Turn a service up
+## Set a level
 
-`kubectl hitari up` makes a `TelemetryOverride`, like the one in `examples/override.yaml`. An alert,
+`kubectl hitari set` makes a `TelemetryOverride`, like the one in `examples/override.yaml`. An alert,
 a script or an agent can make it too, and `status` says what became of it. `kubectl hitari list`
-shows what is raised, by whom and for how long.
+shows them, with who made each and when it ends.
+
+- **It changes the cluster of your current context,** and prints which that is. `--context` names
+  another one. Options come after `hitari`, as kubectl takes none before the name of a plugin.
+- **A reason is optional.** `--reason` keeps one for whoever finds the override later.
+- **For now it only adds detail.** A service that already writes more than the level goes on doing so.
 
 - **An override can't be edited.** End it and make another one.
 - **Only whoever made it, or an approver, can end it early.**
@@ -108,8 +113,8 @@ shows what is raised, by whom and for how long.
     kubectl hitari ui
 
 This serves a page on your own machine and prints its address. It shows the services of a
-namespace, what is raised on each and for how long, and has a form to raise one. It also shows the
-same as a command, and has the buttons to end, approve and deny.
+namespace, which levels are changed on each and for how long, and has a form to set one. It also
+shows the same as a command that names the cluster, and has the buttons to end, approve and deny.
 
 - **It acts as you.** It uses your kubeconfig and your rights, so the cluster needs nothing more.
 - **Only you can use it.** It listens on this machine only, and the address has a secret that each
@@ -126,8 +131,9 @@ same as a command, and has the buttons to end, approve and deny.
     demo/local.sh
 
 This builds the image, installs Hītari and a demo shop on the local cluster of your current
-context, sends the shop some orders and starts the page. It works with OrbStack, Docker Desktop
-and kind, and refuses any other context. It needs `docker`, `kubectl`, `helm` and `cargo`.
+context, sends the shop some orders and starts the page. `CONTEXT=orbstack demo/local.sh` uses
+another context. It works with OrbStack, Docker Desktop and kind, and refuses any other. It needs
+`docker`, `kubectl`, `helm` and `cargo`.
 `demo/local.sh down` removes it, except the resource definitions and an empty namespace.
 
 ## Safety
@@ -166,9 +172,13 @@ The answer has all that is in force for the service:
     {"overrides": [{"name": "shop-dkn57", "level": "debug", "targets": ["shop::prices"], "except": [],
      "attributes": {"customer.id": "42"}, "expiresAt": 1798000000}]}
 
-A library for another language only has to do the same. The request needs no token. So anything
-that can reach the control service can read which levels are raised and for which attributes, and
-can claim to be an instance. Limit that with a NetworkPolicy if it matters.
+A library for another language only has to do the same. If an override has a field that the library
+doesn't know, it must not follow it, and says so in `problem`. The field could narrow the override,
+and without it too much would be raised.
+
+The request needs no token. So anything that can reach the control service can read which levels
+are raised and for which attributes, and can claim to be an instance. Limit that with a
+NetworkPolicy if it matters.
 
 `control/src/overrides.rs` decides about overrides, and `control/src/main.rs` runs that. `core/` is
 what the libraries share, `tracing/` is the one for Rust, and `python/` the one for Python.

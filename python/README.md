@@ -1,6 +1,6 @@
 # Hītari for Python
 
-Turns the logs and spans of a running Python service up for a while, without a restart. The
+Sets the level of a running Python service's logs and spans for a while, without a restart. The
 [main README](https://github.com/hardbyte/hitari#readme) says how to ask for that, and how to set up
 the control service that this needs in the cluster.
 
@@ -55,7 +55,7 @@ override raises the tracer's name to `debug`. This also works for a library's in
 
     SQLAlchemyInstrumentor().instrument(tracer_provider=dial.tracer_provider())
 
-    kubectl hitari up shop -t opentelemetry.instrumentation.sqlalchemy --for 10m --reason "slow"
+    kubectl hitari set shop -l debug -t opentelemetry.instrumentation.sqlalchemy --for 10m
 
 [`demo/quotes.py`](https://github.com/hardbyte/hitari/blob/main/python/demo/quotes.py) is a full example.
 
