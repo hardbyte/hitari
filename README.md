@@ -66,9 +66,9 @@ to decide on requests. `examples/policies.yaml` has a role for each.
 
 ## Turn a service up
 
-`kubectl hitari up` makes a `TelemetryOverride`, like the one in `examples/override.yaml`. An alert, a script
-or an agent can make it too, and `status` says what became of it. `kubectl hitari list` shows what
-is raised, by whom and for how long.
+`kubectl hitari up` makes a `TelemetryOverride`, like the one in `examples/override.yaml`. An alert,
+a script or an agent can make it too, and `status` says what became of it. `kubectl hitari list`
+shows what is raised, by whom and for how long.
 
 - **An override can't be edited.** End it and make another one.
 - **Only whoever made it, or an approver, can end it early.**
@@ -128,7 +128,8 @@ what the libraries share, `tracing/` is the one for Rust, and `python/` the one 
 - Each service must know the attribute itself. A customer that only the front end knows can't be
   chosen in the services behind it.
 - A raised span is judged by the spans around it, as its own fields are not known in time.
-- The control service runs once. When its machine fails, Kubernetes takes a minute or two to start another.
+- The control service runs once. When its machine fails, Kubernetes takes a minute or two to start
+  another.
 
 ## The gateway
 
