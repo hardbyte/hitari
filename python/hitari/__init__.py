@@ -1,0 +1,226 @@
+"""Raises the level of a running service's logs and spans for a while, without a restart.
+
+A service keeps its usual level. The `Dial` asks Hītari's control service every few seconds
+whether an override wants more from it, and goes back by itself when the override ends. That
+works without the control service too, since each override comes with its end.
+
+    dial = Dial("shop")
+    dial.logging()
+    dial.follow("http://hitari-control.hitari-system")
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import socket
+import threading
+import time
+import weakref
+from typing import TYPE_CHECKING, Any, Protocol
+
+from hitari import _attributes
+from hitari._core import Follower, State
+
+if TYPE_CHECKING:
+    from opentelemetry.sdk.trace import SpanProcessor
+    from opentelemetry.trace import TracerProvider
+
+__all__ = ["BY_NAME", "Dial"]
+
+_log = logging.getLogger("hitari")
+
+BY_NAME = (
+    "asyncio",
+    "grpc",
+    "h11",
+    "h2",
+    "hitari",
+    "hpack",
+    "httpcore",
+    "httpx",
+    "opentelemetry",
+    "requests",
+    "urllib3",
+)
+"""Libraries that carry the telemetry itself, or run under it. An override that names no module
+leaves them alone, because each export would cause more records. One that names them raises
+them."""
+
+
+class _Raised(Protocol):
+    def update(self) -> None:
+        """Makes the change that the overrides now in force need."""
+
+
+class Dial:
+    """The level of a service's telemetry.
+
+    `service` is what an override calls it, best the same as its `service.name`. The
+    Kubernetes namespace comes from `POD_NAMESPACE`, or else from the service account that
+    Kubernetes mounts, unless `namespace` says it.
+
+    `never` has modules that no override can raise, such as one that logs credentials. Each is
+    the start of a logger's name. Each output gets at most `extra_per_second` records beyond
+    the usual, or 1,000 when it is None.
+    """
+
+    def __init__(
+        self,
+        service: str,
+        *,
+        namespace: str | None = None,
+        never: tuple[str, ...] | list[str] = (),
+        extra_per_second: int | None = None,
+    ) -> None:
+        self._state = State(service, namespace, list(never), list(BY_NAME), extra_per_second)
+        self._raised: list[_Raised] = []
+        self._lock = threading.Lock()
+        self._url: str | None = None
+        self._stopped = threading.Event()
+        self._answered = threading.Event()
+
+    def logging(self, *handlers: logging.Handler) -> None:
+        """Raises the loggers of the standard library, for these handlers.
+
+        Without any, it is for those that the root logger has now. A handler that no logger has
+        gets only what an override adds. Other handlers never get more than usual.
+        """
+        from hitari._logging import RaisedLogging
+
+        self._add(RaisedLogging(self._state, handlers or tuple(logging.root.handlers)))
+
+    def loguru(self, sink: Any, **options: Any) -> int:
+        """`loguru.logger.add` for a sink that overrides can raise.
+
+        It takes the same options, and returns the same. To raise a file, open it yourself: two
+        writers can't share a file that loguru rotates.
+        """
+        from hitari._loguru import RaisedLoguru
+
+        raised = RaisedLoguru(self._state, sink, options)
+        self._add(raised)
+        return raised.usual
+
+    def logging_to_loguru(self) -> None:
+        """Raises the loggers of the standard library, and writes what that adds to loguru.
+
+        This is for a service that logs with loguru, whose libraries use `logging`. What such
+        libraries usually write stays where it goes now.
+        """
+        from hitari._loguru import LoguruHandler
+
+        self.logging(LoguruHandler())
+
+    def spans(self) -> SpanProcessor:
+        """Keeps track of which span is in which, so that an override can ask for an attribute
+        of any span around a record. Without it, only the innermost one is looked at. It
+        exports nothing."""
+        return _attributes.span_processor()
+
+    def tracer_provider(
+        self, provider: TracerProvider | None = None, *, level: int | str = "DEBUG"
+    ) -> TracerProvider:
+        """A provider for spans that are too detailed to make at all times.
+
+        Its tracers make a span only while an override raises the tracer's name to `level`. It
+        wraps `provider`, or else the global one.
+        """
+        from opentelemetry import trace
+
+        from hitari._tracing import RaisedTracerProvider
+
+        provider = provider or trace.get_tracer_provider()
+        return RaisedTracerProvider(self._state, provider, _number(level))
+
+    def follow(self, url: str) -> None:
+        """Asks the control service at `url` what to raise, from a thread of its own. Only
+        `http` is supported.
+
+        It goes on in processes that are forked from this one.
+        """
+        if self._url is not None:
+            raise RuntimeError("this dial follows a control service already")
+        self._url = url
+        self._start()
+        dial = weakref.ref(self)
+        os.register_at_fork(after_in_child=lambda: (d := dial()) and d._forked())
+
+    def wait(self, at_most: float) -> bool:
+        """Blocks until the control service has answered once, or for `at_most` seconds.
+
+        A service that calls this before it starts its work shows the detail of its start too.
+        Returns whether there was an answer.
+        """
+        return self._answered.wait(at_most)
+
+    def stop(self) -> None:
+        """Stops asking, and goes back to the usual level when what is in force ends."""
+        self._stopped.set()
+
+    def _add(self, raised: _Raised) -> None:
+        with self._lock:
+            self._raised.append(raised)
+            raised.update()
+
+    def _update(self) -> None:
+        with self._lock:
+            for raised in self._raised:
+                try:
+                    raised.update()
+                except Exception:
+                    _log.warning("Can't change a level", exc_info=True)
+
+    def _forked(self) -> None:
+        # Threads don't survive a fork, and the lock may have been held.
+        self._lock = threading.Lock()
+        if not self._stopped.is_set():
+            self._stopped = threading.Event()
+            self._answered = threading.Event()
+            self._start()
+
+    def _start(self) -> None:
+        # Several processes can share a host name, which is the name of the pod.
+        instance = f"{socket.gethostname()}:{os.getpid()}"
+        follower = Follower(self._state, self._url, instance)
+        thread = threading.Thread(
+            target=self._follow, args=(follower,), name="hitari-dial", daemon=True
+        )
+        thread.start()
+
+    def _follow(self, follower: Follower) -> None:
+        reached = True
+        while True:
+            # An end doesn't wait for an answer.
+            if follower.expire():
+                self._changed()
+            if self._stopped.is_set():
+                if not self._state.names():
+                    return
+                time.sleep(max(follower.pause(), 0.05))
+                continue
+            try:
+                is_changed = follower.ask()
+                reached = True
+            except ConnectionError as error:
+                if reached:
+                    _log.warning("Can't ask about overrides, trying again: %s", error)
+                is_changed = reached = False
+            if is_changed:
+                self._changed()
+            else:
+                # There can be new loggers.
+                self._update()
+            if reached:
+                self._answered.set()
+            self._stopped.wait(follower.pause())
+
+    def _changed(self) -> None:
+        self._update()
+        names = self._state.names()
+        _log.info("Changed the level of this service's telemetry: %s", names)
+
+
+def _number(level: int | str) -> int:
+    names = {"TRACE": 5, "DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
+    return level if isinstance(level, int) else names[level.upper()]

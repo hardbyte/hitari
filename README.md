@@ -16,14 +16,15 @@ for a sieve.
 - **It always ends.** Each instance knows the end time, and needs nobody to tell it.
 - **It needs little permission.** Whoever may turn a service up can't change anything else.
 - **Any output.** Standard output, OpenTelemetry logs and traces, and whatever else uses
-  `tracing`.
+  `tracing` in Rust, or `logging` or loguru in Python.
 
-It works for Rust services on Kubernetes that use [`tracing`](https://docs.rs/tracing). This is an
-early preview.
+It works for Rust services on Kubernetes that use [`tracing`](https://docs.rs/tracing), and for
+Python services that use `logging` or [loguru](https://loguru.readthedocs.io). This is an early
+preview.
 
 ## Set up a service
 
-Add `hitari-tracing`, from `tracing/`, and give each layer that writes a filter from its `Dial`:
+Add [`hitari-tracing`](tracing/README.md), and give each layer that writes a filter from its `Dial`:
 
     let dial = Dial::new("shop", "info,sqlx=warn".parse()?);
     tracing_subscriber::registry()
@@ -36,12 +37,14 @@ Add `hitari-tracing`, from `tracing/`, and give each layer that writes a filter 
 `demo/src/lib.rs` is a full example. The usual level is in the syntax of `RUST_LOG`, but without
 its conditions on spans.
 
+For Python, see [`python/README.md`](python/README.md).
+
 ## Set up the cluster
 
     helm install hitari chart -n hitari-system --create-namespace
 
 No images are published yet. Build one from the `Dockerfile`, and set `image`. The command line
-tool is `cargo install --path control --bin kubectl-hitari`.
+tool is `cargo install hitari-control --bin kubectl-hitari`.
 
 A `TelemetryPolicy` says what may be raised in its namespace. Without one, nothing can be:
 
@@ -129,7 +132,7 @@ see what is raised arrive.
 
 ## How it works
 
-    kubectl hitari → TelemetryOverride → control service ⇄ hitari-tracing in each instance
+    kubectl hitari → TelemetryOverride → control service ⇄ the library in each instance
 
 Each instance asks `POST /overrides` every 5 seconds, and says what it has in force:
 
@@ -145,12 +148,12 @@ A library for another language only has to do the same. The request needs no tok
 that can reach the control service can read which levels are raised and for which attributes, and
 can claim to be an instance. Limit that with a NetworkPolicy if it matters.
 
-`control/src/overrides.rs` decides about overrides, `control/src/main.rs` runs that, and
-`tracing/src/` is the library.
+`control/src/overrides.rs` decides about overrides, and `control/src/main.rs` runs that. `core/` is
+what the libraries share, `tracing/` is the one for Rust, and `python/` the one for Python.
 
 ## Limits
 
-- Only Rust, and only Kubernetes.
+- Only Rust and Python, and only Kubernetes.
 - When a service head samples its traces, an override doesn't sample more of them. Logs are not
   affected.
 - A Collector that drops detailed logs still does.
@@ -169,11 +172,14 @@ experiment, and work on it is paused. Nothing above needs it.
 
     cargo test --workspace
     tests/cluster.sh
+    cd python && uv run pytest
 
-`tests/cluster.sh` needs a kind cluster that has the image `hitari:test`, and the command line tool
+`tests/cluster.sh` needs a kind cluster that has the images `hitari:test` and `hitari-python:test`, and the command line tool
 in `target/release` or `$HITARI`. After a change to `control/src/crd.rs`, write the resources again:
 
-    cargo run -p hitari-control --bin crdgen > chart/crds/hitari.yaml
+    cargo run -p hitari-control --example crdgen > chart/crds/hitari.yaml
+
+To release a version, see [`RELEASING.md`](RELEASING.md).
 
 ## License
 

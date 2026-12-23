@@ -2,8 +2,8 @@
 resolver = "3"
 # The OTel Arrow crates turn on features of shared dependencies that break the other
 # binaries, such as a reqwest without a TLS provider, so they are built apart.
-exclude = ["gateway/arrow-engine"]
-members = ["control", "demo", "gateway", "gateway/operator", "tracing"]
+exclude = ["gateway/arrow-engine", "python"]
+members = ["control", "core", "demo", "gateway", "gateway/operator", "tracing"]
 
 [profile.release]
 debug = 1

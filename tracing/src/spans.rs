@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use hitari_core::{Met, Override};
 use tracing::level_filters::LevelFilter;
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::Interest;
@@ -12,7 +13,7 @@ use tracing_subscriber::layer::{Context, Filter};
 use tracing_subscriber::registry::LookupSpan;
 
 use crate::Shared;
-use crate::overrides::{Met, Override, Search};
+use crate::search::{Search, possible};
 
 /// What of each override was found on a span and those around it, by the override's name.
 #[derive(Clone, Default)]
@@ -27,11 +28,20 @@ impl Marks {
         mark.map_or(0, |(_, met)| *met)
     }
 
+    /// Those of all spans that this thread is in.
+    fn around(shared: &Shared) -> Self {
+        let overrides = shared.state.overrides();
+        let marks = overrides
+            .iter()
+            .map(|change| (change.clone(), around(change)));
+        Self(marks.filter(|(_, met)| *met != 0).collect())
+    }
+
     /// Adds what `visit` finds.
     fn search(&mut self, shared: &Shared, visit: impl Fn(&mut Search<'_>)) {
         for change in shared
-            .overrides
-            .load()
+            .state
+            .overrides()
             .iter()
             .filter(|b| b.has_attributes())
         {
@@ -54,9 +64,13 @@ thread_local! {
     static ENTERED: RefCell<Vec<(Id, Marks)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The override's attributes on the spans that this thread is in.
+/// The override's attributes on the spans that this thread is in. All of them count, as an outer
+/// span can get an attribute after an inner one took over what it had.
 pub fn around(change: &Override) -> Met {
-    ENTERED.with_borrow(|entered| entered.last().map_or(0, |(_, marks)| marks.of(change)))
+    ENTERED.with_borrow(|entered| {
+        let marks = entered.iter().map(|(_, marks)| marks.of(change));
+        marks.fold(0, |all, met| all | met)
+    })
 }
 
 pub fn layer<S>(shared: Arc<Shared>) -> impl Layer<S>
@@ -78,7 +92,7 @@ where
             let parent = context.span(parent);
             parent.and_then(|parent| parent.extensions().get::<Marks>().cloned())
         } else if attributes.is_contextual() {
-            ENTERED.with_borrow(|entered| entered.last().map(|(_, marks)| marks.clone()))
+            Some(Marks::around(&self.0))
         } else {
             None
         }
@@ -128,7 +142,7 @@ struct Wanted(Arc<Shared>);
 
 impl Wanted {
     fn is_idle(&self) -> bool {
-        !self.0.overrides.load().iter().any(|b| b.has_attributes())
+        !self.0.state.overrides().iter().any(|b| b.has_attributes())
     }
 }
 
@@ -146,10 +160,10 @@ impl<S> Filter<S> for Wanted {
             && (ENTERED.with_borrow(|entered| !entered.is_empty())
                 || self
                     .0
-                    .overrides
-                    .load()
+                    .state
+                    .overrides()
                     .iter()
-                    .any(|b| b.possible(metadata) != 0))
+                    .any(|b| possible(b, metadata) != 0))
     }
 
     fn max_level_hint(&self) -> Option<LevelFilter> {

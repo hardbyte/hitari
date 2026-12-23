@@ -119,6 +119,38 @@ fn an_override_for_one_customer_is_chosen_in_the_service() {
 }
 
 #[test]
+fn an_outer_span_can_get_its_attribute_inside_of_an_inner_one() {
+    let control = Control::start();
+    let service = Service::start(&control);
+    control.change(json!({"attributes": {"customer.id": "42"}}), 60);
+    control.until(is_in_force);
+    service.output.take();
+
+    // As when a handler with a span of its own finds out who is asking.
+    let request =
+        tracing::info_span!(target: "shop", "request", customer.id = tracing::field::Empty);
+    let handler = request.in_scope(|| tracing::info_span!(target: "shop", "handler"));
+    let poll = |work: &dyn Fn()| request.in_scope(|| handler.in_scope(work));
+    poll(&|| {
+        tracing::debug!(target: "shop", "before");
+        request.record("customer.id", 42);
+        tracing::debug!(target: "shop", "after");
+    });
+    poll(&|| {
+        tracing::debug!(target: "shop", "later");
+        let query = tracing::debug_span!(target: "shop", "query");
+        let subscriber = tracing::dispatcher::get_default(Clone::clone);
+        let work = move || {
+            let _subscriber = tracing::dispatcher::set_default(&subscriber);
+            query.in_scope(|| tracing::debug!(target: "shop", "elsewhere"));
+        };
+        std::thread::spawn(work).join().unwrap();
+    });
+    tracing::debug!(target: "shop", "outside");
+    assert_eq!(service.output.take(), ["after", "later", "elsewhere"]);
+}
+
+#[test]
 fn all_attributes_must_be_there_on_the_event_or_around_it() {
     let control = Control::start();
     let service = Service::start(&control);

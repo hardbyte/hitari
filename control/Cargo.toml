@@ -1,10 +1,15 @@
 [package]
 name = "hitari-control"
 description = "Checks overrides, tells services about them, and shows what they did"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/hardbyte/hitari"
+rust-version = "1.95"
+readme = "README.md"
+keywords = ["kubectl", "kubernetes", "logging", "observability", "tracing"]
+categories = ["command-line-utilities", "development-tools::debugging"]
+publish = ["crates-io"]
 default-run = "hitari-control"
 
 [dependencies]

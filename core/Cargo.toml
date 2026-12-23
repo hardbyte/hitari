@@ -1,0 +1,20 @@
+[package]
+name = "hitari-core"
+description = "What Hītari's libraries share: which overrides are in force, and what they cover"
+version = "0.3.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/hardbyte/hitari"
+rust-version = "1.85"
+readme = "README.md"
+keywords = ["logging", "observability", "tracing"]
+categories = ["development-tools::debugging"]
+publish = ["crates-io"]
+
+[dependencies]
+arc-swap = "1"
+serde = { version = "1", features = ["derive"] }
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+[dev-dependencies]
+serde_json = "1"

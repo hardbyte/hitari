@@ -24,9 +24,30 @@ jobs:
       - run: cargo test --workspace --locked
       - name: The chart has the current resource definitions
         run: |
-          cargo run --locked -p hitari-control --bin crdgen > chart/crds/hitari.yaml
+          cargo run --locked -p hitari-control --example crdgen > chart/crds/hitari.yaml
           cargo run --locked -p hitari-operator --bin gateway-crdgen > gateway/chart/crds/hitari.yaml
           git diff --exit-code chart/crds gateway/chart/crds
+
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        python: ["3.10", "3.14"]
+    defaults:
+      run:
+        working-directory: python
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+      - run: cargo fmt --check
+      - run: cargo clippy --locked -- -D warnings
+      - run: uv sync --locked
+      - run: uv run ruff format --check
+      - run: uv run ruff check
+      - run: uv run pytest
 
   cluster:
     runs-on: ubuntu-latest
@@ -34,9 +55,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t hitari:test .
+      - run: docker build -f python/Dockerfile -t hitari-python:test .
       - run: docker run --rm -v "$PWD:/out" hitari:test cp /usr/local/bin/kubectl-hitari /out/
       - run: kind create cluster
-      - run: kind load docker-image hitari:test
+      - run: kind load docker-image hitari:test hitari-python:test
       - run: kubectl wait node --all --for=condition=Ready --timeout=120s
       - run: tests/cluster.sh
         env:

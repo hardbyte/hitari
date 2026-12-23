@@ -1,4 +1,4 @@
-# A shop with two instances, and its stock service.
+# A shop with two instances, its stock service, and quotes, which is in Python.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -52,6 +52,24 @@ spec:
           value: "0"
         - name: HITARI_URL
           value: http://hitari-control.hitari-system
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: quotes
+  labels:
+    app: quotes
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: quotes
+      image: hitari-python:test
+      imagePullPolicy: IfNotPresent
+      env:
+        - name: HITARI_URL
+          value: http://hitari-control.hitari-system
+        - name: SPANS
+          value: "yes"
 ---
 apiVersion: v1
 kind: Service
