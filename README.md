@@ -164,9 +164,13 @@ The answer has all that is in force for the service:
     {"overrides": [{"name": "shop-dkn57", "level": "debug", "targets": ["shop::prices"], "except": [],
      "attributes": {"customer.id": "42"}, "expiresAt": 1798000000}]}
 
-A library for another language only has to do the same. The request needs no token. So anything
-that can reach the control service can read which levels are raised and for which attributes, and
-can claim to be an instance. Limit that with a NetworkPolicy if it matters.
+A library for another language only has to do the same. If an override has a field that the library
+doesn't know, it must not follow it, and says so in `problem`. The field could narrow the override,
+and without it too much would be raised.
+
+The request needs no token. So anything that can reach the control service can read which levels
+are raised and for which attributes, and can claim to be an instance. Limit that with a
+NetworkPolicy if it matters.
 
 `control/src/overrides.rs` decides about overrides, and `control/src/main.rs` runs that. `core/` is
 what the libraries share, `tracing/` is the one for Rust, and `python/` the one for Python.
