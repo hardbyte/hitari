@@ -181,6 +181,9 @@ eventually 1 'Active: in force on every engine' phase older
 echo "ok: from memory $(status older 'recovered | tojson')"
 sleep 3
 after=$(arrived | jq .customer)
-[ $((after - before)) -gt 80 ] || fail "only $((after - before)) old traces arrived"
+# Some of what Tempo held had arrived before. What it held is all there now.
+held=$(status older 'fromTempo.traces')
+[ "$after" -ge "$held" ] && [ $((after - before)) -gt 30 ] ||
+    fail "$after customer traces arrived, $before of them before, and Tempo held $held"
 echo "ok: $((after - before)) old traces arrived"
 printf '\nAll passed with the engine %s\n' "$ENGINE"
