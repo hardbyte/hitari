@@ -77,6 +77,22 @@ shows what is raised, by whom and for how long.
 - **It starts within a few seconds, and ends on time.** When it is ended early, that takes up to 5
   seconds.
 
+## On a page
+
+    kubectl hitari ui
+
+This serves a page on your own machine and prints its address. It shows the services of a
+namespace, what is raised on each and for how long, and has a form to raise one. It also shows the
+same as a command, and has the buttons to end, approve and deny.
+
+- **It acts as you.** It uses your kubeconfig and your rights, so the cluster needs nothing more.
+- **Only you can use it.** It listens on this machine only, and the address has a secret that each
+  request must carry.
+- **It lists the services that ask what to raise.** The control service writes them in the status
+  of each `TelemetryPolicy`.
+
+`kubectl hitari ui --demo` shows it with made-up services, without a cluster.
+
 ## Safety
 
 - **It only adds.** The usual level is always written.
@@ -86,7 +102,7 @@ shows what is raised, by whom and for how long.
   recognise them. So redact in the pipeline, as for all other logs. Standard output doesn't pass
   through that. A policy can also limit the level or leave out modules, and `Dial::with_never`
   protects a module in the service's own code. None of this is on by default.
-- **The control service has few rights.** It reads the two resources, writes the status of overrides
+- **The control service has few rights.** It reads the two resources, writes their status
   and deletes old ones.
 
 | What fails | What happens |
