@@ -1,14 +1,13 @@
 # Hītari for Python
 
 Turns the logs and spans of a running Python service up for a while, without a restart. The
-[main README](../README.md) says how to ask for that.
+[main README](https://github.com/hardbyte/hitari#readme) says how to ask for that.
 
-It needs Python 3.10 or later. It is a thin layer over `core/`, the Rust crate that the Rust
-library uses too, and is built with [maturin](https://www.maturin.rs):
+    pip install hitari
 
-    uv build --wheel python
-
-One wheel works for all of those versions. No packages are published yet.
+It needs Python 3.10 or later, on Linux or macOS. This is an early preview. It is a thin layer over
+[`core/`](https://github.com/hardbyte/hitari/tree/main/core), the Rust crate that the Rust library
+uses too, and is built with [maturin](https://www.maturin.rs): `uv build --wheel python`.
 
 ## With `logging`
 
@@ -48,7 +47,7 @@ override raises the tracer's name to `debug`. This also works for a library's in
 
     kubectl hitari up shop -t opentelemetry.instrumentation.sqlalchemy --for 10m --reason "slow"
 
-`demo/quotes.py` is a full example.
+[`demo/quotes.py`](https://github.com/hardbyte/hitari/blob/main/python/demo/quotes.py) is a full example.
 
 ## What to ask for
 

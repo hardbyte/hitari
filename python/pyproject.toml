@@ -9,7 +9,20 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
+keywords = ["kubernetes", "logging", "loguru", "observability", "opentelemetry"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: System :: Logging",
+    "Typing :: Typed",
+]
 dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/hardbyte/hitari"
 
 [dependency-groups]
 dev = ["loguru>=0.7", "opentelemetry-sdk>=1.30", "pytest>=8", "ruff"]

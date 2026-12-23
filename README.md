@@ -24,7 +24,7 @@ preview.
 
 ## Set up a service
 
-Add `hitari-tracing`, from `tracing/`, and give each layer that writes a filter from its `Dial`:
+Add [`hitari-tracing`](tracing/README.md), and give each layer that writes a filter from its `Dial`:
 
     let dial = Dial::new("shop", "info,sqlx=warn".parse()?);
     tracing_subscriber::registry()
@@ -44,7 +44,7 @@ For Python, see [`python/README.md`](python/README.md).
     helm install hitari chart -n hitari-system --create-namespace
 
 No images are published yet. Build one from the `Dockerfile`, and set `image`. The command line
-tool is `cargo install --path control --bin kubectl-hitari`.
+tool is `cargo install hitari-control --bin kubectl-hitari`.
 
 A `TelemetryPolicy` says what may be raised in its namespace. Without one, nothing can be:
 
@@ -149,7 +149,9 @@ experiment, and work on it is paused. Nothing above needs it.
 `tests/cluster.sh` needs a kind cluster that has the images `hitari:test` and `hitari-python:test`, and the command line tool
 in `target/release` or `$HITARI`. After a change to `control/src/crd.rs`, write the resources again:
 
-    cargo run -p hitari-control --bin crdgen > chart/crds/hitari.yaml
+    cargo run -p hitari-control --example crdgen > chart/crds/hitari.yaml
+
+To release a version, see [`RELEASING.md`](RELEASING.md).
 
 ## License
 

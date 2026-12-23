@@ -41,6 +41,13 @@ struct Control {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // A panic in one task would leave a service that answers with old data. The profile of this
+    // workspace ends the process then, but `cargo install` doesn't use that profile.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        report(panic);
+        std::process::abort();
+    }));
     let filter = tracing_subscriber::EnvFilter::try_from_default_env();
     tracing_subscriber::fmt()
         .with_ansi(false)

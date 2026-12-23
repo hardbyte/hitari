@@ -1,0 +1,153 @@
+name: Release
+
+# A tag `v<version>` publishes. When started by hand, it only builds and checks. RELEASING.md has
+# the steps.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  crates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The tag is on main and names the version of every package
+        if: github.event_name == 'push'
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          for file in core/Cargo.toml tracing/Cargo.toml control/Cargo.toml python/Cargo.toml; do
+            grep -qx "version = \"${GITHUB_REF_NAME#v}\"" "$file" || { echo "::error::$file has another version"; exit 1; }
+          done
+      - run: cargo test --locked -p hitari-core -p hitari-tracing -p hitari-control
+      - run: cargo publish --dry-run --locked -p hitari-core -p hitari-tracing -p hitari-control
+
+  wheels:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, manylinux: "2014" }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, manylinux: "2014" }
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl, manylinux: musllinux_1_2 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, manylinux: musllinux_1_2 }
+          - { runner: macos-latest, target: aarch64-apple-darwin }
+          - { runner: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          working-directory: python
+          args: --release --locked --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-${{ matrix.target }}
+          path: python/dist
+          if-no-files-found: error
+
+  sdist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          working-directory: python
+          args: --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-sdist
+          path: python/dist
+          if-no-files-found: error
+
+  test-python:
+    needs: [wheels, sdist]
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, python: "3.10", from: --no-index --find-links dist hitari }
+          - { runner: ubuntu-latest, python: "3.14", from: --no-index --find-links dist hitari }
+          - { runner: ubuntu-latest, python: "3.14", from: dist/hitari-*.tar.gz }
+          - { runner: ubuntu-24.04-arm, python: "3.14", from: --no-index --find-links dist hitari }
+          - { runner: macos-latest, python: "3.14", from: --no-index --find-links dist hitari }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: python-*
+          path: dist
+          merge-multiple: true
+      - name: The tests pass with the built package
+        run: |
+          uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/venv"
+          export VIRTUAL_ENV="$RUNNER_TEMP/venv"
+          uv pip install ${{ matrix.from }}
+          uv pip install loguru opentelemetry-sdk pytest
+          # Away from the sources, which would be imported instead.
+          cp -r python/tests "$RUNNER_TEMP/tests" && cd "$RUNNER_TEMP"
+          venv/bin/python -m pytest -p no:logging tests
+
+  publish-crates:
+    if: github.event_name == 'push'
+    needs: [crates, test-python]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Find the crates that are not out yet
+        id: missing
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          missing=
+          for crate in hitari-core hitari-tracing hitari-control; do
+            # A crate that doesn't exist yet answers 404.
+            found=$(curl -sS --retry 3 -w '\n%{http_code}' "https://index.crates.io/hi/ta/$crate")
+            case ${found##*$'\n'} in
+              200) grep -qF "\"vers\":\"$version\"" <<< "$found" || missing+=" -p $crate" ;;
+              404) missing+=" -p $crate" ;;
+              *) echo "::error::crates.io doesn't answer about $crate"; exit 1 ;;
+            esac
+          done
+          echo "crates=$missing" >> "$GITHUB_OUTPUT"
+      - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.missing.outputs.crates
+        id: auth
+      - run: cargo publish --locked ${{ steps.missing.outputs.crates }}
+        if: steps.missing.outputs.crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  publish-pypi:
+    if: github.event_name == 'push'
+    needs: [crates, test-python]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: python-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
