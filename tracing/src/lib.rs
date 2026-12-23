@@ -35,14 +35,14 @@
 
 mod filter;
 mod follow;
-mod overrides;
+mod search;
 mod spans;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use arc_swap::ArcSwap;
+use hitari_core::State;
 use tracing::Subscriber;
 use tracing::level_filters::LevelFilter;
 use tracing_log::{AsLog, log};
@@ -51,33 +51,32 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::registry::LookupSpan;
 
 pub use filter::DialFilter;
-use overrides::Override;
+pub use hitari_core::EXTRA_PER_SECOND;
 
-/// How many events and spans a filter lets through each second beyond the usual, unless
-/// [`Dial::with_extra_per_second`] says otherwise.
-pub const EXTRA_PER_SECOND: u32 = 1000;
+/// See [`State::carriers`].
+const CARRIERS: [&str; 8] = [
+    "h2",
+    "hyper",
+    "opentelemetry",
+    "reqwest",
+    "rustls",
+    "tonic",
+    "tower::",
+    "ureq",
+];
 
 struct Shared {
-    service: String,
-    namespace: String,
+    state: State,
     usual: Targets,
-    never: Vec<String>,
-    extra_per_second: u32,
-    overrides: ArcSwap<Vec<Arc<Override>>>,
     usual_log_level: OnceLock<log::LevelFilter>,
-    started: Instant,
-    /// How many filters there are.
-    outputs: AtomicUsize,
-    /// Whether [`Dial::spans`] is in use.
-    has_spans: AtomicBool,
     /// Whether the control service has answered.
     answered: Mutex<bool>,
     answer: Condvar,
 }
 
 impl Shared {
-    fn set(&self, overrides: Vec<Arc<Override>>) {
-        self.overrides.store(Arc::new(overrides));
+    /// Does what a change of the overrides needs.
+    fn changed(&self) {
         // `tracing` remembers for each callsite whether anything wants it.
         tracing::callsite::rebuild_interest_cache();
         // The `log` crate has a highest level of its own, which `tracing-subscriber` sets only
@@ -98,16 +97,9 @@ impl Dial {
     /// account that Kubernetes mounts.
     pub fn new(service: impl Into<String>, usual: Targets) -> Self {
         Self(Arc::new(Shared {
-            service: service.into(),
-            namespace: follow::namespace(),
+            state: State::new(service, &CARRIERS),
             usual,
-            never: Vec::new(),
-            extra_per_second: EXTRA_PER_SECOND,
-            overrides: ArcSwap::default(),
             usual_log_level: OnceLock::new(),
-            started: Instant::now(),
-            outputs: AtomicUsize::new(0),
-            has_spans: AtomicBool::new(false),
             answered: Mutex::new(false),
             answer: Condvar::new(),
         }))
@@ -116,25 +108,26 @@ impl Dial {
     /// # Panics
     ///
     /// The methods that start with `with_` panic if a filter or layer was made already.
-    fn with(mut self, change: impl FnOnce(&mut Shared)) -> Self {
-        change(Arc::get_mut(&mut self.0).expect("the dial is not in use yet"));
+    fn with(mut self, change: impl FnOnce(&mut State)) -> Self {
+        let shared = Arc::get_mut(&mut self.0).expect("the dial is not in use yet");
+        change(&mut shared.state);
         self
     }
 
     /// The Kubernetes namespace whose overrides are about this service.
     pub fn with_namespace(self, namespace: impl Into<String>) -> Self {
-        self.with(|shared| shared.namespace = namespace.into())
+        self.with(|state| state.namespace = namespace.into())
     }
 
     /// Modules that no override can raise, such as one that logs credentials at trace level. Each
     /// is the start of a target, as in `RUST_LOG`. There are none unless this says so.
     pub fn with_never<T: Into<String>>(self, targets: impl IntoIterator<Item = T>) -> Self {
-        self.with(|shared| shared.never.extend(targets.into_iter().map(Into::into)))
+        self.with(|state| state.never.extend(targets.into_iter().map(Into::into)))
     }
 
     /// How many events and spans each filter lets through each second beyond the usual.
     pub fn with_extra_per_second(self, limit: u32) -> Self {
-        self.with(|shared| shared.extra_per_second = limit)
+        self.with(|state| state.extra_per_second = limit)
     }
 
     /// The filter for a layer that writes or exports. Each layer needs its own.
@@ -154,14 +147,14 @@ impl Dial {
     where
         S: Subscriber + for<'a> LookupSpan<'a>,
     {
-        self.0.has_spans.store(true, Relaxed);
+        self.0.state.has_spans.store(true, Relaxed);
         spans::layer(self.0.clone())
     }
 
     /// Asks the control service at `url` what to raise, from a thread of its own, for as long
     /// as a filter or layer exists. Only `http` is supported.
     pub fn follow(&self, url: &str) {
-        let url = format!("{}/overrides", url.trim_end_matches('/'));
+        let url = url.to_owned();
         let shared = Arc::downgrade(&self.0);
         let thread = std::thread::Builder::new().name("hitari-dial".into());
         if let Err(error) = thread.spawn(move || follow::follow(&shared, &url)) {
