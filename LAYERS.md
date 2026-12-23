@@ -37,6 +37,7 @@ flowchart TB
     layer4 ~~~ layer5
     layer5 ~~~ layer6
     arrow-engine --> hitari-gateway
+    hitari-control --> hitari-core
     hitari-demo --> hitari-tracing
     hitari-operator --> hitari-gateway
     hitari-python --> hitari-core

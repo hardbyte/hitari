@@ -12,6 +12,6 @@ resources:
 # How long overrides stay after their end.
 retention: 3d
 
-# Checks who asks for an override, who approves it and who ends it. Without it, anyone who may
-# create a TelemetryOverride can use every TelemetryPolicy in its namespace.
+# Checks who makes an override, and who ends it early. Without it, anyone who may create a
+# TelemetryOverride can use every TelemetryOverridePolicy in its namespace, in anyone's name.
 admission: true

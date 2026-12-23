@@ -15,16 +15,18 @@ use tracing_subscriber::registry::LookupSpan;
 use crate::Shared;
 use crate::search::{Search, possible};
 
-/// What of each override was found on a span and those around it, by the override's name.
+/// What of each override was found on a span and those around it.
 #[derive(Clone, Default)]
 struct Marks(Vec<(Arc<Override>, Met)>);
 
+/// Another one can get the name of one that is over. What was found is about the old one's tests.
+fn is_same(a: &Override, b: &Override) -> bool {
+    std::ptr::eq(a, b) || a.asked == b.asked
+}
+
 impl Marks {
     fn of(&self, change: &Override) -> Met {
-        let mark = self
-            .0
-            .iter()
-            .find(|(b, _)| b.asked.name == change.asked.name);
+        let mark = self.0.iter().find(|(other, _)| is_same(other, change));
         mark.map_or(0, |(_, met)| *met)
     }
 
@@ -43,7 +45,7 @@ impl Marks {
             .state
             .overrides()
             .iter()
-            .filter(|b| b.has_attributes())
+            .filter(|b| !b.tests().is_empty())
         {
             let before = self.of(change);
             let mut search = Search {
@@ -52,7 +54,7 @@ impl Marks {
             };
             visit(&mut search);
             if search.met != before {
-                self.0.retain(|(b, _)| b.asked.name != change.asked.name);
+                self.0.retain(|(other, _)| !is_same(other, change));
                 self.0.push((change.clone(), search.met));
             }
         }
@@ -142,7 +144,12 @@ struct Wanted(Arc<Shared>);
 
 impl Wanted {
     fn is_idle(&self) -> bool {
-        !self.0.state.overrides().iter().any(|b| b.has_attributes())
+        !self
+            .0
+            .state
+            .overrides()
+            .iter()
+            .any(|b| !b.tests().is_empty())
     }
 }
 

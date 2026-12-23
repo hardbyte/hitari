@@ -1,7 +1,7 @@
-"""Raises the level of a running service's logs and spans for a while, without a restart.
+"""Changes the levels of a running service's logs and traces for a while, without a restart.
 
 A service keeps its usual level. The `Dial` asks Hītari's control service every few seconds
-whether an override wants more from it, and goes back by itself when the override ends. That
+whether an override wants more or less from it, and goes back by itself when the override ends. That
 works without the control service too, since each override comes with its end.
 
     dial = Dial("shop")
@@ -14,9 +14,12 @@ from __future__ import annotations
 import logging
 import os
 import socket
+import sys
 import threading
 import time
+import traceback
 import weakref
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
 from hitari import _attributes
@@ -43,14 +46,31 @@ BY_NAME = (
     "requests",
     "urllib3",
 )
-"""Libraries that carry the telemetry itself, or run under it. An override that names no module
-leaves them alone, because each export would cause more records. One that names them raises
-them."""
+"""Libraries that carry the telemetry itself, or run under it. An override that doesn't name
+them leaves them alone, because each export would cause more records."""
+
+
+def _start_real_thread() -> Callable[..., Any] | None:
+    """What starts a thread, where gevent or eventlet has replaced threads.
+
+    All of a process's work shares one thread there. A question to a control service that doesn't
+    answer would hold it up until the question is given up.
+    """
+    gevent = sys.modules.get("gevent.monkey")
+    if gevent is not None and gevent.is_module_patched("threading"):
+        return gevent.get_original("_thread", "start_new_thread")
+    eventlet = sys.modules.get("eventlet.patcher")
+    if eventlet is not None and eventlet.is_monkey_patched("thread"):
+        return eventlet.original("_thread").start_new_thread
+    return None
 
 
 class _Raised(Protocol):
     def update(self) -> None:
         """Makes the change that the overrides now in force need."""
+
+    def usual_levels(self) -> list[tuple[str, int]]:
+        """The levels at other times, by the starts of names. The empty one is for all others."""
 
 
 class Dial:
@@ -60,7 +80,7 @@ class Dial:
     Kubernetes namespace comes from `POD_NAMESPACE`, or else from the service account that
     Kubernetes mounts, unless `namespace` says it. Without any of these it is `default`.
 
-    `never` has modules that no override can raise, such as one that logs credentials. Each is
+    `never` has modules that no override changes, such as one that logs credentials. Each is
     the start of a logger's name. Each output gets at most `extra_per_second` records beyond
     the usual, or 1,000 when it is None.
     """
@@ -77,23 +97,24 @@ class Dial:
         self._raised: list[_Raised] = []
         self._lock = threading.Lock()
         self._url: str | None = None
+        self._follower: Follower | None = None
         self._stopped = threading.Event()
         self._answered = threading.Event()
 
     def logging(self, *handlers: logging.Handler) -> None:
-        """Raises the loggers of the standard library, for these handlers.
+        """Lets overrides change the loggers of the standard library, for these handlers.
 
         Without any, it is for those that the root logger has now. A handler that no logger has
-        gets only what an override adds. Other handlers never get more than usual.
+        gets only what an override adds. Other handlers get what they usually do.
         """
         from hitari._logging import RaisedLogging
 
         self._add(RaisedLogging(self._state, handlers or tuple(logging.root.handlers)))
 
     def loguru(self, sink: Any, **options: Any) -> int:
-        """`loguru.logger.add` for a sink that overrides can raise.
+        """`loguru.logger.add` for a sink that overrides can change.
 
-        It takes the same options, and returns the same. To raise a file, open it yourself: two
+        It takes the same options, and returns the same. For a file, open it yourself: two
         writers can't share a file that loguru rotates.
         """
         from hitari._loguru import RaisedLoguru
@@ -103,7 +124,7 @@ class Dial:
         return raised.usual
 
     def logging_to_loguru(self) -> None:
-        """Raises the loggers of the standard library, and writes what that adds to loguru.
+        """Lets overrides add records of the standard library's loggers, and writes them to loguru.
 
         This is for a service that logs with loguru, whose libraries use `logging`. What such
         libraries usually write stays where it goes now.
@@ -123,18 +144,22 @@ class Dial:
     ) -> TracerProvider:
         """A provider for spans that are too detailed to make at all times.
 
-        Its tracers make a span only while an override raises the tracer's name to `level`. It
-        wraps `provider`, or else the global one.
+        Its tracers make a span only while the `traces` of an override are at `level` or more
+        for the tracer's name. It wraps `provider`, or else the global one. Spans of other
+        tracers are always made, and no override changes that.
         """
         from opentelemetry import trace
 
         from hitari._tracing import RaisedTracerProvider
 
         provider = provider or trace.get_tracer_provider()
-        return RaisedTracerProvider(self._state, provider, _number(level))
+        number = _number(level)
+        # One level less detailed than its spans.
+        self._state.set_usual("traces", [("", number + 10)])
+        return RaisedTracerProvider(self._state, provider, number)
 
     def follow(self, url: str) -> None:
-        """Asks the control service at `url` what to raise, from a thread of its own. Only
+        """Asks the control service at `url` for levels, from a thread of its own. Only
         `http` is supported.
 
         It goes on in processes that are forked from this one.
@@ -162,6 +187,7 @@ class Dial:
         with self._lock:
             self._raised.append(raised)
             raised.update()
+            self._state.set_usual("logs", self._raised[0].usual_levels())
 
     def _update(self) -> None:
         with self._lock:
@@ -170,6 +196,9 @@ class Dial:
                     raised.update()
                 except Exception:
                     _log.warning("Can't change a level", exc_info=True)
+            if self._raised:
+                # The first is what the service itself writes with.
+                self._state.set_usual("logs", self._raised[0].usual_levels())
 
     def _forked(self) -> None:
         # Threads don't survive a fork, and the lock may have been held.
@@ -182,41 +211,72 @@ class Dial:
     def _start(self) -> None:
         # Several processes can share a host name, which is the name of the pod.
         instance = f"{socket.gethostname()}:{os.getpid()}"
-        follower = Follower(self._state, self._url, instance)
+        self._follower = follower = Follower(self._state, self._url, instance)
         thread = threading.Thread(
             target=self._follow, args=(follower,), name="hitari-dial", daemon=True
         )
         thread.start()
 
     def _follow(self, follower: Follower) -> None:
-        reached = True
-        while True:
-            # An end doesn't wait for an answer.
-            if follower.expire():
-                self._changed()
-            if self._stopped.is_set():
-                if not self._state.names():
-                    return
-                time.sleep(max(follower.pause(), 0.05))
-                continue
+        self._reached = True
+        # What gevent runs goes on in a forked process, where another follower takes over.
+        while self._follower is follower and (not self._stopped.is_set() or self._state.names()):
             try:
-                is_changed = follower.ask()
-                reached = True
-            except ConnectionError as error:
-                if reached:
-                    _log.warning("Can't ask about overrides, trying again: %s", error)
-                is_changed = reached = False
-            if is_changed:
-                self._changed()
+                self._round(follower)
+            except Exception:
+                # What this logs goes through the service's own filters. If one of them fails,
+                # overrides still have to start and end. Logging it could fail again.
+                traceback.print_exc()
+            if self._stopped.is_set():
+                time.sleep(max(follower.pause(), 0.05))
             else:
-                # There can be new loggers.
-                self._update()
-            if reached:
-                self._answered.set()
-            self._stopped.wait(follower.pause())
+                self._stopped.wait(follower.pause())
 
-    def _changed(self) -> None:
+    def _ask(self, follower: Follower) -> bool:
+        start = _start_real_thread()
+        if start is None:
+            return follower.ask()
+        answers: list[bool | Exception] = []
+
+        def ask() -> None:
+            try:
+                answers.append(follower.ask())
+            except Exception as error:
+                answers.append(error)
+
+        start(ask, ())
+        # A fork may leave the thread behind.
+        while not answers and self._follower is follower:
+            time.sleep(0.02)
+        answer = answers[0] if answers else False
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def _round(self, follower: Follower) -> None:
+        # An end doesn't wait for an answer.
+        if follower.expire():
+            self._update()
+            self._tell()
+        if self._stopped.is_set():
+            return
+        try:
+            is_changed = self._ask(follower)
+        except ConnectionError as error:
+            was_reached, self._reached = self._reached, False
+            if was_reached:
+                _log.warning("Can't ask about overrides, trying again: %s", error)
+            return
+        if self._follower is not follower:
+            return
+        self._reached = True
+        # Without a change there can still be new loggers.
         self._update()
+        self._answered.set()
+        if is_changed:
+            self._tell()
+
+    def _tell(self) -> None:
         names = self._state.names()
         _log.info("Changed the level of this service's telemetry: %s", names)
 

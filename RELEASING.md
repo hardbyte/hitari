@@ -16,8 +16,10 @@ What is published stays: a version can be yanked, but not replaced or used again
 
 ## A release
 
-1. Set the version in the `Cargo.toml` of `core/`, `tracing/` (twice), `control/` and `python/`, and
+1. Set the version in the `Cargo.toml` of `core/`, `tracing/` (twice), `control/` (twice) and `python/`, and
    in `chart/Chart.yaml` (twice). Run `cargo check` here and in `python/`, which updates both `Cargo.lock`.
+   `hitari-tracing` and `hitari-control` need exactly this version of `hitari-core`, whose interface
+   changes without notice.
 2. Merge that to `main`. Run the tests, and the "Release" workflow by hand, which builds and checks
    everything but publishes nothing.
 3. Tag that commit, and push the tag: `git tag v0.3.0 && git push origin v0.3.0`. The same workflow

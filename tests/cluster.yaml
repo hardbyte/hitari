@@ -97,27 +97,14 @@ subjects:
     name: agent
     apiGroup: rbac.authorization.k8s.io
 ---
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: approvers
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: hitari-approver
-subjects:
-  - kind: User
-    name: ben
-    apiGroup: rbac.authorization.k8s.io
----
-# Dan may write the resources, but may neither use nor approve anything.
+# Dan may write the resources, but may not use any policy.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: writer
 rules:
   - apiGroups: [hitari.dev]
-    resources: [telemetryoverrides, telemetryoverrides/status]
+    resources: [telemetryoverrides]
     verbs: [get, create, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

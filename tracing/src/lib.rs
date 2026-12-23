@@ -1,8 +1,8 @@
-//! Raises the level of a running service's logs and spans for a while, without a restart.
+//! Changes the levels of a running service's logs and traces for a while, without a restart.
 //!
 //! A service keeps its usual level. The [`Dial`] asks Hītari's control service every few
-//! seconds whether a `TelemetryOverride` wants more from it, and goes back by itself when the override
-//! ends. That works without the control service too, since each override comes with its end.
+//! seconds whether a `TelemetryOverride` wants more or less from it, and goes back by itself when the
+//! override ends. That works without the control service too, since each override comes with its end.
 //!
 //! ```no_run
 //! # use hitari_tracing::Dial;
@@ -12,25 +12,37 @@
 //! let dial = Dial::new("shop", usual);
 //! tracing_subscriber::registry()
 //!     .with(dial.spans())
-//!     .with(tracing_subscriber::fmt::layer().with_filter(dial.filter()))
-//!     // .with(tracing_opentelemetry::layer().with_tracer(...).with_filter(dial.filter()))
-//!     // .with(OpenTelemetryTracingBridge::new(...).with_filter(dial.filter()))
+//!     .with(tracing_subscriber::fmt::layer().with_filter(dial.logs()))
+//!     // .with(OpenTelemetryTracingBridge::new(...).with_filter(dial.logs()))
+//!     // .with(tracing_opentelemetry::layer().with_tracer(...).with_filter(dial.traces()))
 //!     .init();
 //! dial.follow("http://hitari-control.hitari-system");
 //! ```
+//!
+//! # Logs and traces
+//!
+//! An override has levels for logs, for traces, or for both. Which of the two a layer writes is up to
+//! the filter that it has:
+//!
+//! - [`Dial::logs`] follows the levels for logs. They decide about events, and never about what is
+//!   traced. The usual spans always stay, as they say where an event belongs. So do the more detailed
+//!   ones that the level for logs lets through.
+//! - [`Dial::traces`] follows the levels for traces. They decide about spans, and the events on them,
+//!   and never about what is logged. When one of the usual spans is held back, the spans in it
+//!   belong to the one around it. If none is around it, they start a trace of their own.
 //!
 //! What an override adds costs nothing while there is none: `tracing` skips those callsites as
 //! it does for any disabled level. While there is one, each filter lets through at most
 //! [`EXTRA_PER_SECOND`] events and spans more than usual.
 //!
-//! An override that names no modules raises all of them, except the libraries that carry the
-//! telemetry itself, such as `h2`, and Tokio. Those would use up the limit. Naming one raises it.
+//! The libraries that carry the telemetry itself, such as `h2`, and Tokio only change when an
+//! override names them. They would use up the limit.
 //!
-//! # Overrides for some attributes
+//! # Overrides with a condition
 //!
-//! An override can ask only for what has some attributes, such as `customer.id=42`. These are
+//! An override can be only for some attributes, such as `customer.id == "42"`. These are
 //! fields of an event, or of a span around it that started after the override. [`Dial::spans`]
-//! keeps track of those spans. A raised span is only judged by the spans around it, because
+//! keeps track of those spans. An added span is only judged by the spans around it, because
 //! `tracing` asks about a span before it has values.
 
 mod filter;
@@ -42,7 +54,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use hitari_core::State;
+use hitari_core::{Signal, State};
 use tracing::Subscriber;
 use tracing::level_filters::LevelFilter;
 use tracing_log::{AsLog, log};
@@ -53,9 +65,11 @@ use tracing_subscriber::registry::LookupSpan;
 pub use filter::DialFilter;
 pub use hitari_core::EXTRA_PER_SECOND;
 
-/// Most carry the telemetry and the questions to the control service. The last two are what the
+/// The first tells of each change, which must show also when it lowers the level. Most others carry
+/// the telemetry and the questions to the control service. The last two are what the
 /// runtime tells tokio-console, which alone is more than the limit. See [`State::by_name`].
-const BY_NAME: [&str; 10] = [
+const BY_NAME: [&str; 11] = [
+    "hitari_tracing",
     "h2",
     "hyper",
     "opentelemetry",
@@ -89,7 +103,7 @@ impl Shared {
     }
 }
 
-/// The level of a service's telemetry. See the [crate's documentation](crate).
+/// The levels of a service's telemetry. See the [crate's documentation](crate).
 pub struct Dial(Arc<Shared>);
 
 impl Dial {
@@ -122,7 +136,7 @@ impl Dial {
         self.with(|state| state.namespace = namespace.into())
     }
 
-    /// Modules that no override can raise, such as one that logs credentials at trace level. Each
+    /// Modules that no override changes, such as one that logs credentials at trace level. Each
     /// is the start of a target, as in `RUST_LOG`. There are none unless this says so.
     pub fn with_never<T: Into<String>>(self, targets: impl IntoIterator<Item = T>) -> Self {
         self.with(|state| state.never.extend(targets.into_iter().map(Into::into)))
@@ -134,15 +148,26 @@ impl Dial {
         self.with(|state| state.extra_per_second = limit)
     }
 
-    /// The filter for a layer that writes or exports. Each layer needs its own.
-    pub fn filter(&self) -> DialFilter {
-        self.filter_with(self.0.usual.clone())
+    /// The filter for a layer that writes or exports logs. Each layer needs its own.
+    /// [`DialFilter::without_extra`] keeps what overrides add out of an exporter's queue.
+    pub fn logs(&self) -> DialFilter {
+        self.logs_with(self.0.usual.clone())
     }
 
-    /// A filter with another usual level, for a layer that usually writes more or less than the
+    /// The same with another usual level, for a layer that usually writes more or less than the
     /// others.
-    pub fn filter_with(&self, usual: Targets) -> DialFilter {
-        DialFilter::new(self.0.clone(), usual)
+    pub fn logs_with(&self, usual: Targets) -> DialFilter {
+        DialFilter::new(self.0.clone(), Signal::Logs, usual)
+    }
+
+    /// The filter for a layer that exports traces. Each layer needs its own.
+    pub fn traces(&self) -> DialFilter {
+        self.traces_with(self.0.usual.clone())
+    }
+
+    /// The same with another usual level.
+    pub fn traces_with(&self, usual: Targets) -> DialFilter {
+        DialFilter::new(self.0.clone(), Signal::Traces, usual)
     }
 
     /// Keeps track of the spans that have attributes which an override asks for. It writes
@@ -155,14 +180,14 @@ impl Dial {
         spans::layer(self.0.clone())
     }
 
-    /// Asks the control service at `url` what to raise, from a thread of its own, for as long
+    /// Asks the control service at `url` for levels, from a thread of its own, for as long
     /// as a filter or layer exists. Only `http` is supported.
     pub fn follow(&self, url: &str) {
         let url = url.to_owned();
         let shared = Arc::downgrade(&self.0);
         let thread = std::thread::Builder::new().name("hitari-dial".into());
         if let Err(error) = thread.spawn(move || follow::follow(&shared, &url)) {
-            tracing::warn!(%error, "Overrides can't raise the level of this service");
+            tracing::warn!(%error, "Overrides can't change the level of this service");
         }
     }
 

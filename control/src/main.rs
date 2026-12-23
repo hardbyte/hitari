@@ -14,10 +14,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
 use hitari_control::crd::{
-    TelemetryOverride, TelemetryOverrideStatus, TelemetryPolicy, TelemetryPolicyStatus,
+    TelemetryOverride, TelemetryOverridePolicy, TelemetryOverridePolicyStatus,
+    TelemetryOverrideStatus,
 };
-use hitari_control::instances::{Answer, Instances, Question, Raise};
-use hitari_control::overrides::{self, Situation, is_in_force, is_over};
+use hitari_control::instances::{Answer, Ask, Instances, Question};
+use hitari_control::overrides::{self, Situation, Wanted, is_in_force, is_over};
 use k8s_openapi::NamespaceResourceScope;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{DeleteParams, PostParams, Preconditions};
@@ -34,7 +35,7 @@ const FIRST_ROUND: Duration = Duration::from_secs(10);
 struct Control {
     client: Client,
     overrides: Store<TelemetryOverride>,
-    policies: Store<TelemetryPolicy>,
+    policies: Store<TelemetryOverridePolicy>,
     instances: Instances,
     started: Instant,
     /// How long overrides stay after their end.
@@ -71,7 +72,7 @@ async fn main() -> anyhow::Result<()> {
     control.policies.wait_until_ready().await?;
 
     let app = Router::new()
-        .route("/overrides", post(answer))
+        .route("/v1/overrides", post(answer))
         .route("/ready", get(async || "ready"))
         .layer(DefaultBodyLimit::max(64 << 10))
         .with_state(control.clone());
@@ -94,8 +95,8 @@ fn note_end(change: &TelemetryOverride) {
     let status = change.status.clone().unwrap_or_default();
     if !is_over(&status) {
         let name = ObjectRef::from_obj(change);
-        let (by, reason) = (&change.spec.requested_by, &change.spec.reason);
-        tracing::info!("override" = %name, by, reason, "Ended early");
+        let (made_by, reason) = (&change.spec.requested_by, &change.spec.reason);
+        tracing::info!("override" = %name, made_by, reason, "Ended early");
     }
 }
 
@@ -130,7 +131,7 @@ async fn answer(
     Json(question): Json<Question>,
 ) -> Result<Json<Answer>, (StatusCode, &'static str)> {
     let now = Timestamp::now();
-    let mut raises = Vec::new();
+    let mut asks = Vec::new();
     for change in control.overrides.state() {
         let is_about = change.spec.service == question.service
             && change.namespace().as_ref() == Some(&question.namespace);
@@ -142,31 +143,33 @@ async fn answer(
             && is_in_force(status, now)
             && let Some(policy) = control.policy(&change)
             && let Some(expires_at) = &status.expires_at
+            && let Ok(Wanted { logs, traces, when }) = overrides::read(&change.spec)
         {
-            raises.push(Raise {
+            asks.push(Ask {
                 name: change.name_any(),
-                level: change.spec.level,
-                targets: change.spec.targets.clone(),
+                uid: change.uid().unwrap_or_default(),
+                logs,
+                traces,
                 except: policy.spec.except.clone(),
-                attributes: change.spec.attributes.clone(),
-                expires_at: expires_at.0.as_second(),
+                when,
+                ends_in: expires_at.0.duration_since(now).as_secs_f64(),
             });
         }
     }
-    raises.sort_by(|a, b| a.name.cmp(&b.name));
+    asks.sort_by(|a, b| a.name.cmp(&b.name));
     let heard = control.instances.heard(question);
     heard.map_err(|error| (StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(Answer { overrides: raises }))
+    Ok(Json(Answer::new(asks)))
 }
 
 impl Control {
-    fn policy(&self, change: &TelemetryOverride) -> Option<Arc<TelemetryPolicy>> {
+    fn policy(&self, change: &TelemetryOverride) -> Option<Arc<TelemetryOverridePolicy>> {
         let name = &change.spec.policy_ref.name;
         let key = ObjectRef::new(name).within(&change.namespace()?);
         self.policies.get(&key)
     }
 
-    /// Writes down which services can be raised, for whoever has to choose one.
+    /// Writes down which services can be changed, for whoever has to choose one.
     async fn list_services(&self) {
         if self.started.elapsed() <= FIRST_ROUND {
             return;
@@ -174,14 +177,15 @@ impl Control {
         let running = self.instances.running();
         let writes = self.policies.state().into_iter().filter_map(|policy| {
             let services = running.allowed(&policy.namespace()?, &policy.spec.services);
-            let next = TelemetryPolicyStatus { services };
+            let next = TelemetryOverridePolicyStatus { services };
             (policy.status.clone().unwrap_or_default() != next).then_some((policy, next))
         });
         futures::stream::iter(writes)
             .for_each_concurrent(10, |(policy, next)| async move {
                 let namespace = policy.namespace().unwrap_or_default();
-                let api: Api<TelemetryPolicy> = Api::namespaced(self.client.clone(), &namespace);
-                let mut policy = TelemetryPolicy::clone(&policy);
+                let api: Api<TelemetryOverridePolicy> =
+                    Api::namespaced(self.client.clone(), &namespace);
+                let mut policy = TelemetryOverridePolicy::clone(&policy);
                 policy.status = Some(next);
                 let (name, params) = (policy.name_any(), PostParams::default());
                 let written = api.replace_status(&name, &params, &policy);
@@ -228,7 +232,8 @@ impl Control {
             let namespace = change.namespace().unwrap_or_default();
             let seen = || {
                 let service = &change.spec.service;
-                self.instances.seen(&namespace, service, &change.name_any())
+                let uid = change.uid().unwrap_or_default();
+                self.instances.seen(&namespace, service, &uid)
             };
             let policy = self.policy(&change);
             let count = active.entry(holder(&change)).or_default();
