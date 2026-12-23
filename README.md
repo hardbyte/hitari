@@ -102,6 +102,9 @@ context, sends the shop some orders and starts the page. It works with OrbStack,
 and kind, and refuses any other context. It needs `docker`, `kubectl`, `helm` and `cargo`.
 `demo/local.sh down` removes it, except the resource definitions and an empty namespace.
 
+`examples/bookapp` does the same with a larger app that has its own Grafana, Loki and Tempo, where you
+see what is raised arrive.
+
 ## Safety
 
 - **It only adds.** The usual level is always written.
