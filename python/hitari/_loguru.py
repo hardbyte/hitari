@@ -94,7 +94,7 @@ class RaisedLoguru:
         self._is_wanted = _filter(wanted)
         self._named = _numbers(wanted) if isinstance(wanted, dict) else {}
         self._state = state
-        self._output = state.output()
+        self._output = state.output("logs")
         self._sink = sink
         self._options = options
         self._lowest: int | None = None
@@ -109,7 +109,7 @@ class RaisedLoguru:
         return list(levels.items())
 
     def update(self) -> None:
-        lowest = self._state.lowest()
+        lowest = self._state.lowest("logs")
         if lowest == self._lowest:
             return
         before = self._extra

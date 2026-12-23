@@ -45,10 +45,16 @@ class Control:
         reports = self.questions[-1]["overrides"] if self.questions else []
         return next((report for report in reports if report["uid"] == name), {})
 
-    def raise_to(self, level="debug", seconds=60, name="x", **more):
-        parts = [part.rpartition("=") for part in level.split(",")]
-        levels = [{"target": target, "level": level} for target, _, level in parts]
-        self.overrides = [{"name": name, "levels": levels, "endsAt": time.time() + seconds, **more}]
+    def ask(self, logs=None, traces=None, seconds=60, name="x", **more):
+        ends = time.time() + seconds
+        asked = {"logs": _levels(logs), "traces": _levels(traces)}
+        self.overrides = [{"name": name, **asked, "endsAt": ends, **more}]
+
+
+def _levels(text):
+    """Levels as the control service tells them."""
+    parts = [part.rpartition("=") for part in text.split(",")] if text else []
+    return [{"target": target, "level": level} for target, _, level in parts] or None
 
 
 @pytest.fixture

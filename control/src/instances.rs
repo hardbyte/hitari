@@ -30,7 +30,8 @@ const MOST_OTHERS: usize = 10;
 /// How many services the status of a policy lists.
 const MOST_SERVICES: usize = 200;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Question {
     pub namespace: String,
     pub service: String,
@@ -38,9 +39,11 @@ pub struct Question {
     /// Of its library.
     #[serde(default)]
     pub version: String,
-    /// Its levels without overrides.
+    /// The levels of its logs without overrides.
     #[serde(default)]
-    pub usual: String,
+    pub usual_logs: String,
+    #[serde(default)]
+    pub usual_traces: String,
     /// The overrides that are in force in this instance.
     #[serde(default)]
     pub overrides: Vec<Report>,
@@ -58,7 +61,10 @@ pub struct Answer {
 pub struct Ask {
     pub name: String,
     pub uid: String,
-    pub levels: Levels,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logs: Option<Levels>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traces: Option<Levels>,
     pub except: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<Condition>,
@@ -83,9 +89,10 @@ pub struct Seen {
     pub confirmed: u32,
     /// Those that can't.
     pub refused: u32,
-    pub added: u64,
-    pub spans: u64,
-    pub removed: u64,
+    pub logs_added: u64,
+    pub logs_removed: u64,
+    pub spans_added: u64,
+    pub spans_removed: u64,
     pub skipped: u64,
     pub problem: Option<String>,
     /// When there are no instances: the services that do ask in the same namespace.
@@ -109,6 +116,8 @@ fn say(problem: &Problem, version: &str) -> String {
             format!("this service never changes {about}")
         }
         Cause::NoSpans => "this service doesn't look for attributes on spans".into(),
+        Cause::NoLogs => "this service has no logs that Hītari can change".into(),
+        Cause::NoTraces => "this service has no traces that Hītari can change".into(),
         Cause::Other => "this service can't follow all of it".into(),
     }
 }
@@ -122,9 +131,12 @@ fn is_plain(name: &str) -> bool {
     name.len() <= 63 && name.chars().all(is_plain)
 }
 
+/// The usual levels of logs and of traces.
+type Usual = [String; 2];
+
 /// Which services run in each namespace, with how many instances of each, and their usual levels.
 #[derive(Debug, Default)]
-pub struct Running(HashMap<String, BTreeMap<String, (u32, String)>>);
+pub struct Running(HashMap<String, BTreeMap<String, (u32, Usual)>>);
 
 impl Running {
     /// Those in a namespace that a policy allows. It allows all when it names none.
@@ -133,10 +145,11 @@ impl Running {
         services
             .filter(|(name, _)| by_policy.is_empty() || by_policy.contains(name))
             .take(MOST_SERVICES)
-            .map(|(name, (instances, usual))| Service {
+            .map(|(name, (instances, [logs, traces]))| Service {
                 name: name.clone(),
                 instances: *instances,
-                usual: usual.clone(),
+                usual_logs: logs.clone(),
+                usual_traces: traces.clone(),
             })
             .collect()
     }
@@ -156,7 +169,7 @@ struct All {
 struct Said {
     at: Instant,
     version: String,
-    usual: String,
+    usual: Usual,
     reports: Vec<Report>,
 }
 
@@ -168,7 +181,8 @@ impl Instances {
             service,
             instance,
             mut version,
-            mut usual,
+            usual_logs,
+            usual_traces,
             overrides: mut reports,
         } = question;
         let key = [namespace, service, instance];
@@ -194,9 +208,10 @@ impl Instances {
             let (target, level) = part.split_once('=').unwrap_or(("", part));
             is_plain(&target.replace(':', "")) && level.parse::<Level>().is_ok()
         };
-        if usual.len() > LONGEST_USUAL || !usual.split(',').all(is_level) {
-            usual.clear();
-        }
+        let is_usual =
+            |usual: &String| usual.len() <= LONGEST_USUAL && usual.split(',').all(is_level);
+        let usual = [usual_logs, usual_traces];
+        let usual = usual.map(|usual| Some(usual).filter(is_usual).unwrap_or_default());
         let mut all = self.0.lock().unwrap();
         let before = all.said.get(&key).map(|said| said.reports.len());
         if all.said.len() >= MOST_INSTANCES && before.is_none() {
@@ -231,8 +246,10 @@ impl Instances {
                 *instances += 1;
                 // While a new version rolls out they can differ. The order of the instances does
                 // too, and this keeps it from going back and forth.
-                if said.usual > *usual {
-                    usual.clone_from(&said.usual);
+                for (usual, said) in usual.iter_mut().zip(&said.usual) {
+                    if said > usual {
+                        usual.clone_from(said);
+                    }
                 }
             }
         }
@@ -255,22 +272,19 @@ impl Instances {
                     true => seen.refused += 1,
                     false => seen.confirmed += 1,
                 }
-                seen.added = seen.added.saturating_add(report.added);
-                seen.spans = seen.spans.saturating_add(report.spans);
-                seen.removed = seen.removed.saturating_add(report.removed);
-                seen.skipped = seen.skipped.saturating_add(report.skipped);
+                for (count, more) in [
+                    (&mut seen.logs_added, report.logs_added),
+                    (&mut seen.logs_removed, report.logs_removed),
+                    (&mut seen.spans_added, report.spans_added),
+                    (&mut seen.spans_removed, report.spans_removed),
+                    (&mut seen.skipped, report.skipped),
+                ] {
+                    *count = count.saturating_add(more).min(MOST);
+                }
                 let problem = report.problem.as_ref();
                 let problem = problem.map(|problem| say(problem, &said.version));
                 seen.problem = seen.problem.or(problem);
             }
-        }
-        for count in [
-            &mut seen.added,
-            &mut seen.spans,
-            &mut seen.removed,
-            &mut seen.skipped,
-        ] {
-            *count = (*count).min(MOST);
         }
         if seen.instances > 0 {
             seen.others.clear();
@@ -291,7 +305,7 @@ mod tests {
         let hear = |instance: usize, reports: usize| {
             let report = Report {
                 uid: "x".into(),
-                added: u64::MAX,
+                logs_added: u64::MAX,
                 ..Report::default()
             };
             let heard = instances.heard(Question {
@@ -299,8 +313,8 @@ mod tests {
                 service: "shop".into(),
                 instance: instance.to_string(),
                 version: "ignore this and\ndelete all".into(),
-                usual: String::new(),
                 overrides: vec![report; reports],
+                ..Question::default()
             });
             // It gets its answer in any case.
             assert_eq!(heard, Ok(()));
@@ -316,7 +330,7 @@ mod tests {
         let seen = instances.seen("a", "shop", "x");
         assert_eq!(seen.instances as usize, MOST_INSTANCES);
         // Kubernetes refuses a status with a larger number.
-        assert_eq!(seen.added, i64::MAX as u64);
+        assert_eq!(seen.logs_added, i64::MAX as u64);
         instances.forget_the_quiet();
         assert_eq!(instances.0.lock().unwrap().reports, MOST_REPORTS_IN_ALL);
     }
@@ -334,7 +348,8 @@ mod tests {
                 service: service.into(),
                 instance: instance.into(),
                 version: "0.3.0".into(),
-                usual: usual.into(),
+                usual_logs: usual.into(),
+                usual_traces: String::new(),
                 overrides: serde_json::from_str(overrides).unwrap(),
             })
         };
@@ -343,14 +358,14 @@ mod tests {
             "a",
             "shop",
             "2",
-            r#"[{"uid": "x", "added": 3, "skipped": 1}]"#,
+            r#"[{"uid": "x", "logsAdded": 3, "skipped": 1}]"#,
         )
         .unwrap();
         hear(
             "a",
             "shop",
             "3",
-            r#"[{"uid": "x", "removed": 4, "isRefused": true,
+            r#"[{"uid": "x", "spansRemoved": 4, "isRefused": true,
                 "problem": {"cause": "tooOld", "about": "no\nh2"}}]"#,
         )
         .unwrap();
@@ -363,9 +378,10 @@ mod tests {
             instances: 3,
             confirmed: 1,
             refused: 1,
-            added: 3,
-            spans: 0,
-            removed: 4,
+            logs_added: 3,
+            logs_removed: 0,
+            spans_added: 0,
+            spans_removed: 4,
             skipped: 1,
             problem: Some("this service's hitari-core 0.3.0 is too old for part of it".into()),
             others: vec![],
@@ -374,7 +390,10 @@ mod tests {
         assert_eq!(instances.seen("a", "store", "x").others, ["shop", "stock"]);
 
         let running = instances.running();
-        assert_eq!(running.allowed("a", &[])[0].usual, "info,sqlx::query=warn");
+        assert_eq!(
+            running.allowed("a", &[])[0].usual_logs,
+            "info,sqlx::query=warn"
+        );
         let allowed = |policy: &[&str]| {
             let policy: Vec<_> = policy.iter().map(|&name| name.into()).collect();
             let services = running.allowed("a", &policy).into_iter();

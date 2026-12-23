@@ -28,7 +28,7 @@ pub fn setting(name: &str, default: &str) -> String {
 /// Sets up logs and traces. `HITARI_URL` is where to ask about overrides.
 pub fn telemetry(service: &'static str) -> anyhow::Result<()> {
     let dial = Dial::new(service, setting("RUST_LOG", "info").parse()?);
-    let console = fmt::layer().json().with_filter(dial.filter());
+    let console = fmt::layer().json().with_filter(dial.logs());
     let endpoint = setting("OTLP_ENDPOINT", "");
     let (traces, logs) = if endpoint.is_empty() {
         (None, None)
@@ -50,11 +50,11 @@ pub fn telemetry(service: &'static str) -> anyhow::Result<()> {
     let export_traces = traces.as_ref().map(|traces| {
         tracing_opentelemetry::layer()
             .with_tracer(traces.tracer(service))
-            .with_filter(dial.filter())
+            .with_filter(dial.traces())
     });
     let export_logs = logs
         .as_ref()
-        .map(|logs| OpenTelemetryTracingBridge::new(logs).with_filter(dial.filter()));
+        .map(|logs| OpenTelemetryTracingBridge::new(logs).with_filter(dial.logs()));
     tracing_subscriber::registry()
         .with(dial.spans())
         .with(console)

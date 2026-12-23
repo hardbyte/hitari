@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::State;
 use crate::condition::{Attribute, Compiled, Condition, Met};
 use crate::level::{Level, Levels};
+use crate::{Output, Signal, State};
 
 /// Outputs past this many are counted together.
 const MOST_OUTPUTS: usize = 8;
@@ -42,6 +42,10 @@ pub enum Cause {
     Never,
     /// The service doesn't look for attributes on spans.
     NoSpans,
+    /// The override has levels for logs, and this service has no output for logs.
+    NoLogs,
+    /// The same for traces.
+    NoTraces,
     /// One that only a later version knows.
     #[serde(other)]
     Other,
@@ -52,13 +56,13 @@ pub enum Cause {
 #[serde(rename_all = "camelCase", default)]
 pub struct Report {
     pub uid: String,
-    /// Records beyond the usual.
-    pub added: u64,
-    /// The same for spans. Not each output that is asked about them writes them.
-    pub spans: u64,
-    /// Usual records that were held back.
-    pub removed: u64,
-    /// What was over the limit.
+    /// Log records beyond the usual.
+    pub logs_added: u64,
+    /// Usual log records that were held back.
+    pub logs_removed: u64,
+    pub spans_added: u64,
+    pub spans_removed: u64,
+    /// The log records, spans and events on spans that were over the limit.
     pub skipped: u64,
     /// This service can't follow it, and does nothing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -67,33 +71,36 @@ pub struct Report {
     pub problem: Option<Problem>,
 }
 
+/// One for logs and one for traces, by [`Signal`].
+type BySignal<T> = [T; 2];
+
 pub struct Override {
     pub asked: Asked,
     /// By [`State::now`].
     end: AtomicU64,
-    /// None when it can't be followed.
-    pub levels: Option<Levels>,
+    /// None leaves it as it usually is.
+    levels: BySignal<Option<Levels>>,
+    /// This library doesn't know what it asks for.
+    is_unknown: bool,
     when: Compiled,
     /// What to leave alone, by the policy and by the service itself.
     never: Vec<String>,
     /// What to leave alone unless it is named.
     by_name: Vec<String>,
     problem: Option<Problem>,
-    outputs: [Counts; MOST_OUTPUTS],
+    outputs: BySignal<[Counts; MOST_OUTPUTS]>,
 }
 
 /// What one output, such as the console, got from an override.
 #[derive(Default)]
 struct Counts {
     added: AtomicU64,
-    spans: AtomicU64,
     removed: AtomicU64,
     skipped: AtomicU64,
 }
 
 pub(crate) enum Count {
     Added,
-    Span,
     Removed,
     Skipped,
 }
@@ -102,17 +109,23 @@ fn starts_with_any(target: &str, starts: &[String]) -> bool {
     starts.iter().any(|start| target.starts_with(start))
 }
 
+/// Levels, a condition, and modules to leave alone.
+type Known = (BySignal<Option<Levels>>, Compiled, Vec<String>);
+
 /// What a library must know to follow an override. It refuses anything else, which could narrow
 /// the override. An error is what it doesn't know.
-fn read(asked: &Asked) -> Result<(Levels, Compiled, Vec<String>), String> {
+fn read(asked: &Asked) -> Result<Known, String> {
     let mut rest = asked.rest.clone();
-    let levels = rest.remove("levels").unwrap_or_default();
+    let mut levels = |name: &'static str| {
+        let levels = rest.remove(name).map(serde_json::from_value).transpose();
+        levels.map(Option::flatten).map_err(|_| name)
+    };
+    let levels = [levels("logs")?, levels("traces")?];
     let except = rest.remove("except");
     let when = rest.remove("when");
     if let Some(field) = rest.keys().next() {
         return Err(field.clone());
     }
-    let levels = serde_json::from_value(levels).map_err(|_| "levels")?;
     let when = match when {
         None | Some(Value::Null) => Compiled::always(),
         Some(when) => {
@@ -129,15 +142,16 @@ impl Override {
     pub(crate) fn new(asked: Asked, end: u64, state: &State) -> Self {
         let problem = |cause, about| Some(Problem { cause, about });
         let (levels, when, mut never, mut found) = match read(&asked) {
-            Ok((levels, when, except)) => (Some(levels), when, except, None),
+            Ok((levels, when, except)) => (levels, when, except, None),
             Err(unknown) => {
                 let found = problem(Cause::TooOld, Some(unknown));
-                (None, Compiled::always(), Vec::new(), found)
+                (Default::default(), Compiled::always(), Vec::new(), found)
             }
         };
+        let is_unknown = found.is_some();
         never.extend(state.never.iter().cloned());
         if found.is_none() {
-            let names = levels.iter().flat_map(Levels::names);
+            let names = levels.iter().flatten().flat_map(Levels::names);
             let mut names = names.chain(when.names.iter().map(String::as_str));
             found = if let Some(name) = names.find(|name| starts_with_any(name, &state.never)) {
                 problem(Cause::Never, Some(name.to_owned()))
@@ -151,6 +165,7 @@ impl Override {
             asked,
             end: end.into(),
             levels,
+            is_unknown,
             when,
             never,
             by_name: state.by_name.clone(),
@@ -171,37 +186,56 @@ impl Override {
         self.end() <= state.now()
     }
 
-    pub(crate) fn count(&self, output: usize, what: &Count) {
-        let counts = &self.outputs[output.min(MOST_OUTPUTS - 1)];
+    pub(crate) fn count(&self, output: &Output, what: &Count) {
+        let counts = &self.outputs[output.signal as usize];
+        let counts = &counts[output.index.min(MOST_OUTPUTS - 1)];
         let count = match what {
             Count::Added => &counts.added,
-            Count::Span => &counts.spans,
             Count::Removed => &counts.removed,
             Count::Skipped => &counts.skipped,
         };
         count.fetch_add(1, Relaxed);
     }
 
-    pub fn report(&self) -> Report {
-        // The same record usually goes to each output, so they don't add up.
-        let most = |count: fn(&Counts) -> &AtomicU64| {
-            let counts = self.outputs.iter().map(|c| count(c).load(Relaxed));
+    pub fn report(&self, state: &State) -> Report {
+        // The same record usually goes to each output for logs, so they don't add up.
+        let most = |signal, count: fn(&Counts) -> &AtomicU64| {
+            let outputs = &self.outputs[signal as usize];
+            let counts = outputs.iter().map(|c| count(c).load(Relaxed));
             counts.max().unwrap_or(0)
         };
+        let [logs, traces] = [Signal::Logs, Signal::Traces];
+        // An output can be made after the override came.
+        let has_output = |signal| state.usual(signal).is_some();
+        let is_wanted = |signal| self.levels[signal as usize].is_some();
+        let is_missing = |signal| is_wanted(signal) && !has_output(signal);
+        let missing = match (is_missing(logs), is_missing(traces)) {
+            (true, _) => Some(Cause::NoLogs),
+            (_, true) => Some(Cause::NoTraces),
+            _ => None,
+        };
+        let missing = missing.map(|cause| Problem { cause, about: None });
+        let can_change = |signal| is_wanted(signal) && has_output(signal);
         Report {
             uid: self.asked.uid.clone(),
-            added: most(|counts| &counts.added),
-            spans: most(|counts| &counts.spans),
-            removed: most(|counts| &counts.removed),
-            skipped: most(|counts| &counts.skipped),
-            is_refused: self.levels.is_none(),
-            problem: self.problem.clone(),
+            logs_added: most(logs, |counts| &counts.added),
+            logs_removed: most(logs, |counts| &counts.removed),
+            spans_added: most(traces, |counts| &counts.added),
+            spans_removed: most(traces, |counts| &counts.removed),
+            skipped: most(logs, |counts| &counts.skipped) + most(traces, |counts| &counts.skipped),
+            is_refused: self.is_unknown || !can_change(logs) && !can_change(traces),
+            problem: missing.or_else(|| self.problem.clone()),
         }
     }
 
+    /// What it asks for in logs or traces. None leaves them as they usually are.
+    pub fn levels(&self, signal: Signal) -> Option<&Levels> {
+        self.levels[signal as usize].as_ref()
+    }
+
     /// The level that it asks for in a target, where its condition holds.
-    pub fn level_for(&self, target: &str) -> Option<Level> {
-        let (name, level) = self.levels.as_ref()?.of(target)?;
+    pub fn level_for(&self, signal: Signal, target: &str) -> Option<Level> {
+        let (name, level) = self.levels(signal)?.of(target)?;
         let is_named = || !name.is_empty() || starts_with_any(target, &self.when.names);
         let is_left_alone = starts_with_any(target, &self.never)
             || starts_with_any(target, &self.by_name) && !is_named();
@@ -209,8 +243,8 @@ impl Override {
     }
 
     /// Targets that it names.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        let names = self.levels.iter().flat_map(Levels::names);
+    pub fn names(&self, signal: Signal) -> impl Iterator<Item = &str> {
+        let names = self.levels(signal).into_iter().flat_map(Levels::names);
         names.chain(self.when.names.iter().map(String::as_str))
     }
 

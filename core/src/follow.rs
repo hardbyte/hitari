@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::State;
 use crate::overrides::{Asked, Override, Report};
+use crate::{Signal, State};
 
 /// The control service can say otherwise, within bounds.
 const ASK_EVERY: u64 = 5;
@@ -17,13 +17,19 @@ const LONGEST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const NAMESPACE_FILE: &str = "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Question<'a> {
     namespace: &'a str,
     service: &'a str,
     instance: &'a str,
     /// The version of this library.
     version: &'a str,
-    usual: &'a str,
+    /// None when the service has no output for logs that can be changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usual_logs: Option<&'a String>,
+    /// The same for traces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usual_traces: Option<&'a String>,
     /// What is in force here.
     overrides: Vec<Report>,
 }
@@ -103,13 +109,15 @@ impl Follower {
     /// Returns whether the answer changed anything. Without an answer, what was asked for
     /// before stays until its end.
     pub fn ask(&mut self, state: &State) -> Result<bool, ureq::Error> {
+        let usual = [Signal::Logs, Signal::Traces].map(|signal| state.usual(signal));
         let question = Question {
             namespace: &state.namespace,
             service: &state.service,
             instance: &self.instance,
             version: env!("CARGO_PKG_VERSION"),
-            usual: &state.usual.load(),
-            overrides: state.overrides().iter().map(|o| o.report()).collect(),
+            usual_logs: usual[0].as_deref(),
+            usual_traces: usual[1].as_deref(),
+            overrides: state.overrides().iter().map(|o| o.report(state)).collect(),
         };
         // The time that the answer takes ends an override a little early, and never late.
         let now = state.now();

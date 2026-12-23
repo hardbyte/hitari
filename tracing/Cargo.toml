@@ -1,6 +1,6 @@
 [package]
 name = "hitari-tracing"
-description = "Changes the level of a running service's logs and spans for a while, without a restart"
+description = "Changes the levels of a running service's logs and traces for a while, without a restart"
 version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"

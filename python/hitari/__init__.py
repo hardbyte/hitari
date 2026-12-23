@@ -1,4 +1,4 @@
-"""Changes the level of a running service's logs and spans for a while, without a restart.
+"""Changes the levels of a running service's logs and traces for a while, without a restart.
 
 A service keeps its usual level. The `Dial` asks Hītari's control service every few seconds
 whether an override wants more or less from it, and goes back by itself when the override ends. That
@@ -126,15 +126,19 @@ class Dial:
     ) -> TracerProvider:
         """A provider for spans that are too detailed to make at all times.
 
-        Its tracers make a span only while an override raises the tracer's name to `level`. It
-        wraps `provider`, or else the global one.
+        Its tracers make a span only while the `traces` of an override are at `level` or more
+        for the tracer's name. It wraps `provider`, or else the global one. Spans of other
+        tracers are always made, and no override changes that.
         """
         from opentelemetry import trace
 
         from hitari._tracing import RaisedTracerProvider
 
         provider = provider or trace.get_tracer_provider()
-        return RaisedTracerProvider(self._state, provider, _number(level))
+        number = _number(level)
+        # One level less detailed than its spans.
+        self._state.set_usual("traces", [("", number + 10)])
+        return RaisedTracerProvider(self._state, provider, number)
 
     def follow(self, url: str) -> None:
         """Asks the control service at `url` for levels, from a thread of its own. Only
@@ -165,7 +169,7 @@ class Dial:
         with self._lock:
             self._raised.append(raised)
             raised.update()
-            self._state.set_usual(self._raised[0].usual_levels())
+            self._state.set_usual("logs", self._raised[0].usual_levels())
 
     def _update(self) -> None:
         with self._lock:
@@ -176,7 +180,7 @@ class Dial:
                     _log.warning("Can't change a level", exc_info=True)
             if self._raised:
                 # The first is what the service itself writes with.
-                self._state.set_usual(self._raised[0].usual_levels())
+                self._state.set_usual("logs", self._raised[0].usual_levels())
 
     def _forked(self) -> None:
         # Threads don't survive a fork, and the lock may have been held.

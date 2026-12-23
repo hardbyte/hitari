@@ -1,6 +1,6 @@
 # Hītari for Python
 
-Sets the level of a running Python service's logs and spans for a while, without a restart. The
+Sets the levels of a running Python service's logs and traces for a while, without a restart. The
 [main README](https://github.com/hardbyte/hitari#readme) says how to ask for that, and how to set up
 the control service that this needs in the cluster.
 
@@ -49,18 +49,21 @@ the innermost span is looked at:
 
     provider.add_span_processor(dial.spans())
 
-OpenTelemetry's spans have no level, so all of them are made at all times. For those that are too
-detailed for that, use a tracer from `dial.tracer_provider()`. Its spans are only made while an
-override raises the tracer's name to `debug`. This also works for a library's instrumentation:
+OpenTelemetry's spans have no level, so all of them are made at all times, and no override changes
+that. For those that are too detailed, use a tracer from `dial.tracer_provider()`. Its spans are only
+made while the `--traces` of an override are at `debug` for the tracer's name. This also works for a library's instrumentation:
 
     SQLAlchemyInstrumentor().instrument(tracer_provider=dial.tracer_provider())
 
-    kubectl hitari set shop --level opentelemetry.instrumentation.sqlalchemy=debug --for 10m
+    kubectl hitari set shop --traces opentelemetry.instrumentation.sqlalchemy=debug --for 10m
 
 [`demo/quotes.py`](https://github.com/hardbyte/hitari/blob/main/python/demo/quotes.py) is a full example.
 
 ## What to ask for
 
+- **`--logs` is for what `logging` and loguru write,** and never changes which spans are made.
+- **`--traces` is for the spans of `dial.tracer_provider()`,** and never changes what is logged. A service
+  that doesn't use it says that it has no traces to change.
 - **A module is the start of a logger's name,** such as `shop.prices`. With loguru it is the module
   that logs.
 - **An attribute is one of `extra`,** of loguru's `bind` and `contextualize`, or of a span around.

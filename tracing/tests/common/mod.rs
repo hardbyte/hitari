@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +22,8 @@ pub struct Control {
     pub url: String,
     pub says: Arc<Mutex<Value>>,
     pub down: Arc<AtomicBool>,
+    /// In seconds.
+    pub ask_every: Arc<AtomicU64>,
     pub asked: Arc<Mutex<Value>>,
 }
 
@@ -32,10 +34,12 @@ impl Control {
             url: format!("http://{}/", listener.local_addr().unwrap()),
             says: Arc::new(Mutex::new(json!([]))),
             down: Arc::default(),
+            ask_every: Arc::new(5.into()),
             asked: Arc::default(),
         };
         let (says, down) = (control.says.clone(), control.down.clone());
         let asked = control.asked.clone();
+        let ask_every = control.ask_every.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
@@ -63,7 +67,8 @@ impl Control {
                     change["endsIn"] = json!(ends_at.as_f64().unwrap() - now());
                     change["uid"] = change["name"].clone();
                 }
-                let body = json!({ "overrides": overrides }).to_string();
+                let body =
+                    json!({"askEvery": ask_every.load(SeqCst), "overrides": overrides}).to_string();
                 let reply = format!(
                     "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -75,7 +80,7 @@ impl Control {
     }
 
     pub fn change(&self, changes: Value, seconds: u64) {
-        let mut change = json!({"name": "loud", "levels": levels("debug"),
+        let mut change = json!({"name": "loud", "logs": levels("debug"),
             "endsAt": now() + seconds as f64});
         for (key, value) in changes.as_object().unwrap() {
             change[key] = value.clone();
@@ -174,7 +179,7 @@ impl Service {
                     .with_target(false)
                     .without_time()
                     .event_format(Bare)
-                    .with_filter(dial.filter());
+                    .with_filter(dial.logs());
                 let subscriber = tracing_subscriber::registry().with(dial.spans()).with(text);
                 let subscriber = subscriber.with(extra);
                 match is_global {

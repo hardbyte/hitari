@@ -1,10 +1,10 @@
 # Hītari
 
-Hītari sets the log and trace levels of a running service for a while. Then the service goes back
-to its usual levels by itself. Nothing is restarted or redeployed. Its name is a
+Hītari sets the levels of a running service's logs and traces for a while. Then the service goes
+back to its usual levels by itself. Nothing is restarted or redeployed. Its name is a
 [Māori word](https://maoridictionary.co.nz/word/41222) for a sieve.
 
-    $ kubectl hitari set shop --level shop::prices=debug --when 'customer.id == "42"' --for 20m
+    $ kubectl hitari set shop --logs shop::prices=debug --when 'customer.id == "42"' --for 20m
     In shop on staging (https://staging.example.com:6443/)
     Made shop-dkn57. End it early with: kubectl hitari end shop-dkn57 --context staging -n shop
     Active: tells the service
@@ -14,6 +14,7 @@ to its usual levels by itself. Nothing is restarted or redeployed. Its name is a
 - **One module, one customer, or all of a service.** What to write is chosen inside the service,
   so a busy one doesn't write everyone's detail.
 - **More or less.** Turn on what helps to find a problem, or hold back what is too much.
+- **Logs, traces or both.** Each has levels of its own, and those of one never change the other.
 - **It confirms.** You see how many instances did it, how much it added or held back, and why it had
   no effect.
 - **It always ends.** Each instance knows the end time, and needs nobody to tell it.
@@ -28,7 +29,8 @@ preview. To see it before you set anything up,
 
 ## Set up a service
 
-Add [`hitari-tracing`](tracing/README.md), and give each layer that writes a filter from its `Dial`:
+Add [`hitari-tracing`](tracing/README.md), and give each layer a filter from its `Dial`: `logs()` for one
+that writes or exports logs, and `traces()` for one that exports traces.
 
     use hitari_tracing::Dial;
     use tracing_subscriber::prelude::*;
@@ -36,8 +38,8 @@ Add [`hitari-tracing`](tracing/README.md), and give each layer that writes a fil
     let dial = Dial::new("shop", "info,sqlx=warn".parse()?);
     tracing_subscriber::registry()
         .with(dial.spans())
-        .with(tracing_subscriber::fmt::layer().with_filter(dial.filter()))
-        .with(tracing_opentelemetry::layer().with_tracer(tracer).with_filter(dial.filter()))
+        .with(tracing_subscriber::fmt::layer().with_filter(dial.logs()))
+        .with(tracing_opentelemetry::layer().with_tracer(tracer).with_filter(dial.traces()))
         .init();
     dial.follow("http://hitari-control.hitari-system");
 
@@ -73,7 +75,7 @@ services in the namespace `shop`:
 | Field | Says | Default |
 | --- | --- | --- |
 | `services` | which services | all in the namespace |
-| `maxLevel` | the most detailed level | `trace` |
+| `maxLevel` | the most detailed level, for logs and for traces | `trace` |
 | `except` | modules to leave alone | none |
 | `duration.default`, `duration.max` | how long, at most 7 days | `30m`, `8h` |
 | `maxActiveEach` | how many overrides one person can have at a time. More wait. | 5 |
@@ -96,9 +98,29 @@ shows them, with who made each and when it ends.
   another one. Options come after `hitari`, as kubectl takes none before the name of a plugin.
 - **A reason is optional.** `--reason` keeps one for whoever finds the override later.
 
-**`--level` says which levels to go to,** in the syntax of `RUST_LOG`:
+**`--logs` and `--traces` say what to change.** Use one of them, or both:
 
-| Level | Means |
+| | `--logs` | `--traces` |
+| --- | --- | --- |
+| Is about | log records, on standard output and in OpenTelemetry logs | spans, and the events that are put on them |
+| `debug` | adds the records at `debug` | adds the spans at `debug`, and puts the events at `debug` on them |
+| `off` | holds back all records | makes no spans, so there are no traces |
+| Never changes | what is traced | what is logged |
+| Left out | logs stay as usual | traces stay as usual |
+
+- **`tracing` in Rust has events and spans.** An event usually goes to both: it is a log record, and it
+  is on its span in the trace. `--logs` decides about the first, and `--traces` about the second.
+- **Holding back spans can break a trace.** The spans inside of one that is held back belong to the one
+  around it. If that is the outermost span of a service, the trace falls apart there. So lower the
+  traces of single modules, and not of all.
+- **In Python, `--traces` only adds spans,** and only those that [`python/README.md`](python/README.md)
+  sets up for it. OpenTelemetry's spans have no level, so the others are always made.
+- **A service can have only one of the two,** such as logs but no traces. Then the command and the status
+  say so. The status of the `TelemetryOverridePolicy` has the usual levels of both for each service.
+
+**The levels are in the syntax of `RUST_LOG`,** for both:
+
+| Levels | Means |
 | --- | --- |
 | `debug` | everything at `debug` |
 | `shop::prices=trace,sqlx=debug` | more from two modules, and the usual from others |
@@ -107,7 +129,7 @@ shows them, with who made each and when it ends.
 
 A name is the start of a target, and the longest one that fits decides.
 
-**`--when` says for which records,** in [CEL](https://cel.dev):
+**`--when` says for which records and spans,** in [CEL](https://cel.dev):
 
 | Condition | Holds for |
 | --- | --- |
@@ -131,13 +153,10 @@ And in general:
 
 - **Of several overrides, the one that asks for the most detail wins,** wherever they are about the
   same record. So nobody can hide what someone else looks for.
-- **`debug` can also mean less,** for a module that usually writes `trace`. The status of the
-  `TelemetryOverridePolicy` has the usual levels of each service.
-- **Lowering only holds back log records.** The usual spans stay. Without one, the spans of other
-  services would lose their place in the trace.
+- **`debug` can also mean less,** for a module that usually writes `trace`.
 - **Libraries that carry the telemetry itself,** such as `h2` and `tonic`, and Tokio are left alone
   unless they are named. The first log more with each export, and Tokio writes thousands of records
-  a second for tokio-console. `--level h2=debug` names one of them.
+  a second for tokio-console. `--logs h2=debug` names one of them.
 - **An override can't be edited.** End it and make another one.
 - **Whoever may use its policy can end it early,** also when someone else made it.
 - **It starts within a few seconds, and ends on time.** When it is ended early, that takes up to 5
@@ -171,9 +190,10 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 
 ## Safety
 
-- **It can hide errors.** A level of `off` holds back everything.
-- **It has a limit.** Each output of an instance gets at most 1,000 extra events and spans a
-  second. The status says how many were skipped. `Dial::with_extra_per_second` changes it, or
+- **It can hide errors.** `--logs off` holds back all log records, and `--logs shop=off` those of one
+  module.
+- **It has a limit.** Each output of an instance gets at most 1,000 extra records, spans and
+  events on spans a second. The status says how many were skipped. `Dial::with_extra_per_second` changes it, or
   `extra_per_second` in Python.
 - **Secrets.** Detailed levels can log passwords, tokens and personal data, and Hītari can't
   recognise them. So redact in the pipeline, as for all other logs. Standard output doesn't pass
@@ -198,18 +218,22 @@ another context. It works with OrbStack, Docker Desktop and kind, and refuses an
 Each instance asks `POST /v1/overrides`, and says what it has in force and its usual levels:
 
     {"namespace": "shop", "service": "shop", "instance": "shop-7d9f-x2x4k",
-     "version": "0.3.0", "usual": "info,sqlx=warn", "overrides": [
-      {"uid": "5f0c2f6e", "added": 120, "spans": 8, "removed": 0, "skipped": 0}]}
+     "version": "0.3.0", "usualLogs": "info,sqlx=warn", "usualTraces": "info", "overrides": [
+      {"uid": "5f0c2f6e", "logsAdded": 120, "logsRemoved": 0, "spansAdded": 8,
+       "spansRemoved": 0, "skipped": 0}]}
 
 The answer has all that is in force for the service:
 
     {"askEvery": 5, "overrides": [{"name": "shop-dkn57", "uid": "5f0c2f6e", "endsIn": 1193.4,
-     "levels": [{"target": "shop::prices", "level": "debug"}], "except": [],
+     "logs": [{"target": "shop::prices", "level": "debug"}],
+     "traces": [{"target": "shop::prices", "level": "debug"}], "except": [],
      "when": {"attribute": {"name": "customer.id", "is": "equal", "value": "42"}}}]}
 
 The control service has read the CEL, so a library for another language needs no parser. `when` is
 a tree of `all`, `any`, `not`, `attribute` and `target`, and `core/src/condition.rs` has all of it.
-Without `when` it is about every record. `askEvery` and `endsIn` are in seconds. Clocks differ between
+Without `when` it is about every record and span. Without `logs` or
+`traces`, that one stays as usual. A service that has no such output leaves out `usualLogs` or
+`usualTraces`, and says so with `"problem": {"cause": "noTraces"}`. `askEvery` and `endsIn` are in seconds. Clocks differ between
 machines, so a library counts from when it asked, with a clock that nobody sets. It ends an override
 after a week whatever the answer says.
 
@@ -231,8 +255,8 @@ graph, and `cargo test` checks it. A new package needs a layer in `layers/src/li
 ## Limits
 
 - Only Rust and Python, and only Kubernetes.
-- When a service head samples its traces, an override doesn't sample more of them. Logs are not
-  affected.
+- When a service head samples its traces, an override doesn't sample more of them. So a request that
+  isn't sampled gets no extra spans either. Logs are not affected.
 - A Collector that drops detailed logs still does.
 - Each service must know the attribute itself. A customer that only the front end knows can't be
   chosen in the services behind it.

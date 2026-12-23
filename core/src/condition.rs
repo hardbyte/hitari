@@ -114,7 +114,7 @@ impl Attribute {
     }
 }
 
-/// What was found of an override's attributes, as a bit for each of its [`Test`]s.
+/// What was found of an override's attributes, as a bit for each of [`Override::tests`](crate::Override::tests).
 pub type Met = u64;
 
 /// More tests than this don't fit in a [`Met`]. Each attribute that a condition names takes one,

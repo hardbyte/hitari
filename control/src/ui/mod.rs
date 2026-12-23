@@ -218,17 +218,21 @@ async fn set(
 
 #[derive(Deserialize)]
 struct Rule {
-    level: String,
+    logs: Option<String>,
+    traces: Option<String>,
     when: Option<String>,
 }
 
 /// Says what is wrong with a rule before it is sent.
 async fn check(Json(rule): Json<Rule>) -> Json<Value> {
-    let level = rule.level.parse::<Levels>();
-    let level = level.map_err(|error| format!("level: {error}"));
+    let levels = |name: &str, text: &Option<String>| {
+        let levels = text.as_deref().map(str::parse::<Levels>).transpose();
+        levels.map_err(|error| format!("{name}: {error}")).err()
+    };
+    let level = levels("logs", &rule.logs).or_else(|| levels("traces", &rule.traces));
     let when = rule.when.as_deref().map(condition).transpose();
     let when = when.map_err(|error| format!("when: {error}"));
-    Json(json!({"error": level.err().or(when.err())}))
+    Json(json!({"error": level.or(when.err())}))
 }
 
 async fn end(State(ui): State<Arc<Ui>>, Path((namespace, name)): Path<(String, String)>) -> Answer {

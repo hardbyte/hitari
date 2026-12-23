@@ -113,7 +113,7 @@ pre{margin:0;overflow-x:auto;background:var(--bg);border-radius:8px;padding:12px
       <div class="field"><label for="service">Service</label><input id="service" list="service-names" required maxlength="253" placeholder="shop"></div>
       <datalist id="service-names"></datalist>
       <div class="field" id="policy-field" hidden><label for="policy">Policy</label><select id="policy"></select></div>
-      <fieldset><legend class="label">Level <button type="button" class="swap" id="level-switch">Edit as text</button></legend>
+      <fieldset><legend class="label">Level for <select id="of" aria-label="What to change"><option value="both">logs and traces</option><option value="logs">logs only</option><option value="traces">traces only</option></select> <button type="button" class="swap" id="level-switch">Edit as text</button></legend>
         <div class="field" id="level-fields"><div class="scale" id="levels"></div><p class="hint" id="level-hint"></p><label for="targets">Modules</label><input id="targets" list="known-targets" placeholder="All, or such as shop::prices"></div>
         <div class="field" id="level-text-field" hidden><input id="level-text" maxlength="2000" spellcheck="false" aria-label="Levels as text" placeholder="debug,shop::prices=trace,sqlx=off"><p class="hint">As in RUST_LOG. The longest name that fits a module decides.</p></div>
         <p class="hint" id="targets-hint" hidden></p></fieldset>
@@ -184,7 +184,7 @@ const api = self.hitariDemo ?? cluster();
 // ---- Words and times ----
 
 const LEVELS = ['off', 'error', 'warn', 'info', 'debug', 'trace'];
-const SAYS = { off: 'No logs at all.', error: 'Only errors.', warn: 'Warnings and errors.', info: 'What most services write at all times.', debug: 'What helps to find a problem.', trace: 'Every step. This can be a lot.' };
+const SAYS = { off: 'Nothing at all.', error: 'Only errors.', warn: 'Warnings and errors.', info: 'What most services write at all times.', debug: 'What helps to find a problem.', trace: 'Every step. This can be a lot.' };
 const UNITS = { s: 1, sec: 1, m: 60, min: 60, h: 3600, hr: 3600, d: 86400, day: 86400, days: 86400, w: 604800 };
 /** Seconds in a text such as `1h 30m`, or NaN. */
 const seconds = text => {
@@ -259,7 +259,9 @@ const whenInWords = when => {
   const found = rows(when);
   return found ? [', where ' + inWords(found)] : [', where ', h('code', {}, when)];
 };
-const covers = spec => [...levelInWords(spec.level), ...whenInWords(spec.when)];
+/** The levels of an override, for logs, traces or both. */
+const goals = ({ logs, traces }) => logs === traces ? [['logs and traces', logs]] : [['logs', logs], ['traces', traces]].filter(([, level]) => level);
+const covers = spec => [...goals(spec).flatMap(([of, level], i) => [i ? '; ' : '', of + ' at ', ...levelInWords(level)]), ...whenInWords(spec.when)];
 const said = spec => spec.reason ? `${spec.reason} (${spec.requestedBy})` : `Set by ${spec.requestedBy}`;
 const count = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
@@ -285,7 +287,7 @@ const trouble = error => {
 /** The services that ask, and those that something was asked for. */
 const services = () => {
   const all = new Map();
-  for (const { name, instances, usual } of policies.flatMap(policy => policy.services)) all.set(name, { name, instances, usual, changes: [] });
+  for (const service of policies.flatMap(policy => policy.services)) all.set(service.name, { ...service, changes: [] });
   for (const change of overrides.filter(change => !isOver(change))) {
     const name = change.spec.service;
     if (!all.has(name)) all.set(name, { name, instances: 0, changes: [] });
@@ -344,7 +346,7 @@ const drawChange = change => {
   const ends = Date.parse(status.expiresAt), start = Date.parse(change.created);
   const { instances = 0, confirmed = 0, refused = 0 } = status;
   const told = instances ? `${confirmed} of ${instances} instances confirmed${refused ? `, ${refused} refused` : ''}` : 'Waiting for the instances';
-  const counts = [['added', 'extra log record'], ['spans', 'extra span'], ['removed', 'usual log record held back', 'usual log records held back']]
+  const counts = [['logsAdded', 'extra log record'], ['logsRemoved', 'usual log record held back', 'usual log records held back'], ['spansAdded', 'extra span'], ['spansRemoved', 'usual span held back', 'usual spans held back']]
     .filter(([key]) => status[key]).map(([key, one, many]) => h('span', {}, h('b', {}, status[key].toLocaleString()), ' ', status[key] === 1 ? one : many ?? one + 's'));
   const isPlain = /^(in force on \d+ of \d+ instances|tells the service)?$/.test(status.message) || isNew(change) && / but it changed nothing yet$/.test(status.message);
   return h('.change', {},
@@ -363,9 +365,12 @@ const usually = usual => {
   const all = parts(usual), most = all?.find(part => !part.target)?.level ?? 'off';
   return !all ? usual : all.some(part => part.target && part.level !== most) ? `${most}, with exceptions` : most;
 };
+/** Without traces that can be changed, the service says nothing about them. */
+const usualInWords = ({ usualLogs, usualTraces }) => usualLogs === usualTraces ? usualLogs ? `, usually ${usually(usualLogs)}` : ''
+  : [['logs', usualLogs], ['traces', usualTraces]].filter(([, usual]) => usual).map(([of, usual]) => `, ${of} usually ${usually(usual)}`).join('');
 const drawService = service => h('article.service', {},
   h('.top', {}, h('h3', {}, service.name),
-    h('span.hint', { title: service.usual ?? '' }, service.instances ? count(service.instances, 'instance') + (service.usual ? `, usually ${usually(service.usual)}` : '') : mayAsk ? 'No running instance asks' : ''),
+    h('span.hint', { title: [service.usualLogs, service.usualTraces].filter(Boolean).join(' / ') }, service.instances ? count(service.instances, 'instance') + usualInWords(service) : mayAsk ? 'No running instance asks' : ''),
     mayAsk && h('button', { id: 'set-' + service.name, onclick: () => choose({ service: service.name }) }, 'Set level')),
   service.changes.map(drawChange));
 
@@ -389,11 +394,11 @@ const drawPast = () => {
   $('past-list').replaceChildren(...past.map(change => {
     const { spec, status, name } = change;
     const end = status.phase === 'Denied' ? `Denied ${clock(Date.parse(status.endedAt))}: ${status.message}`
-      : `Ended ${clock(Date.parse(status.endedAt))}, ${and([[status.added, 'extra log record'], [status.spans, 'extra span'], [status.removed, 'held back record']].filter(([n]) => n).map(([n, one]) => count(n, one))) || 'nothing changed'}`;
+      : `Ended ${clock(Date.parse(status.endedAt))}, ${and([[status.logsAdded, 'extra log record'], [status.logsRemoved, 'held back log record'], [status.spansAdded, 'extra span'], [status.spansRemoved, 'held back span']].filter(([n]) => n).map(([n, one]) => count(n, one))) || 'nothing changed'}`;
     return h('.past', {},
       h('p', {}, h('b', {}, spec.service), ': ', covers(spec)),
       h('p.hint', {}, `${end}. ${said(spec)}`),
-      mayAsk && h('button', { id: 'again-' + name, ariaLabel: `Use ${name} again`, onclick: () => choose(spec) }, 'Use again'));
+      mayAsk && goals(spec).length === 1 && h('button', { id: 'again-' + name, ariaLabel: `Use ${name} again`, onclick: () => choose(spec) }, 'Use again'));
   }));
 };
 
@@ -410,7 +415,7 @@ const draw = () => {
     drawPast();
     const options = values => [...new Set(values)].map(value => h('option', { value }));
     $('service-names').replaceChildren(...options(all.map(service => service.name)));
-    $('known-targets').replaceChildren(...options(overrides.flatMap(change => parts(change.spec.level) ?? []).map(part => part.target).filter(Boolean)));
+    $('known-targets').replaceChildren(...options(overrides.flatMap(change => goals(change.spec)).flatMap(([, level]) => parts(level) ?? []).map(part => part.target).filter(Boolean)));
     $('known-names').replaceChildren(...options(overrides.flatMap(change => rows(change.spec.when ?? '')?.rows ?? []).map(([name]) => name)));
     if (focused && document.activeElement?.id !== focused) $(focused)?.focus();
     sync();
@@ -429,7 +434,7 @@ const tick = () => {
 // ---- The form ----
 
 /** `levelText` and `whenText` replace the fields for the level and the conditions, once someone writes them as text. */
-const empty = () => ({ service: '', policy: '', level: 'debug', targets: '', rows: [['', 'is', '']], join: '&&', levelText: null, whenText: null, duration: '', reason: '' });
+const empty = () => ({ service: '', policy: '', of: 'both', level: 'debug', targets: '', rows: [['', 'is', '']], join: '&&', levelText: null, whenText: null, duration: '', reason: '' });
 let form = empty();
 try { form = { ...form, ...JSON.parse(store.get('hitari-rule') ?? '{}') }; } catch { /* It starts empty. */ }
 
@@ -440,12 +445,14 @@ const policy = () => {
 const targets = () => form.targets.split(/[\s,]+/).filter(Boolean);
 const filled = () => form.rows.filter(([name]) => name.trim()).map(([name, is, value]) => [name.trim(), is, value.trim()]);
 const level = () => form.levelText ?? (targets().map(target => `${target}=${form.level}`).join(',') || form.level);
+/** The same for the fields of an override. */
+const levels = () => Object.fromEntries(['logs', 'traces'].filter(of => [of, 'both'].includes(form.of)).map(of => [of, level().trim()]));
 const when = () => form.whenText ?? filled().map(test).join(` ${form.join} `);
 const duration = () => form.duration || policy()?.spec.duration.default || '30m';
 
 const quote = text => /^[\w.:=/-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
 const command = () => {
-  const words = ['kubectl hitari set', quote(form.service || 'SERVICE'), ...me.cluster.map(quote), '-n', quote(space), '--level', quote(level().trim() || 'LEVEL')];
+  const words = ['kubectl hitari set', quote(form.service || 'SERVICE'), ...me.cluster.map(quote), '-n', quote(space), ...Object.entries(levels()).flatMap(([of, level]) => ['--' + of, quote(level || 'LEVEL')])];
   const chosen = policy();
   if (chosen && chosen.name !== 'default') words.push('--policy', quote(chosen.name));
   if (when().trim()) words.push('--when', quote(when().trim()));
@@ -464,11 +471,12 @@ const intoFields = (level, when) => {
 
 /** Fills the form in, from a service or from an earlier override. */
 const choose = spec => {
-  form = { ...empty(), ...intoFields(spec.level ?? form.level, spec.when ?? ''), service: spec.service, reason: spec.reason ?? '', policy: spec.policyRef?.name ?? '', duration: spec.duration ?? '' };
+  const asked = spec.logs ?? spec.traces;
+  form = { ...empty(), ...intoFields(asked ?? form.level, spec.when ?? ''), of: !asked || spec.logs === spec.traces ? 'both' : spec.logs ? 'logs' : 'traces', service: spec.service, reason: spec.reason ?? '', policy: spec.policyRef?.name ?? '', duration: spec.duration ?? '' };
   fill();
   $('refused').hidden = true;
   $('panel').scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-  $(spec.level ? 'go' : form.levelText === null ? 'targets' : 'level-text').focus({ preventScroll: true });
+  $(asked ? 'go' : form.levelText === null ? 'targets' : 'level-text').focus({ preventScroll: true });
 };
 
 const drawRows = () => $('rows').replaceChildren(...form.rows.map((row, i) => {
@@ -501,6 +509,7 @@ const fill = () => {
   $('duration').value = PRESETS.includes(form.duration) ? '' : form.duration;
   for (const id of ['level-text', 'when-text']) $(id).value = form[id.replace('-t', 'T')] ?? '';
   $('join').value = form.join;
+  $('of').value = form.of;
   drawRows();
   sync();
 };
@@ -518,12 +527,12 @@ const effect = (asked, usual) => and(asked.map(({ target, level }) => {
 /** Asks whether what was written as text can be used, as this page can't read CEL. */
 let wrong = '', checked = '', asking;
 const ask = () => {
-  const text = JSON.stringify([level(), when()]);
+  const text = JSON.stringify([levels(), when()]);
   if (text === checked) return;
   checked = text;
   clearTimeout(asking);
   asking = setTimeout(async () => {
-    const error = await api.check({ level: level(), when: when().trim() || null }).then(({ error }) => error ?? '', () => '');
+    const error = await api.check({ ...levels(), when: when().trim() || null }).then(({ error }) => error ?? '', () => '');
     if (text !== checked) return;
     wrong = error;
     $('wrong').hidden = !wrong;
@@ -539,20 +548,20 @@ const sync = () => {
   const fit = policies.filter(policy => allows(policy, form.service));
   $('policy-field').hidden = fit.length < 2;
   $('policy').replaceChildren(...fit.map(({ name }) => h('option', { value: name, selected: name === chosen?.name }, name)));
-  const most = LEVELS.indexOf(rules?.maxLevel ?? 'trace'), least = LEVELS.indexOf(rules?.minLevel ?? 'off');
-  form.level = LEVELS[Math.max(least, Math.min(most, LEVELS.indexOf(form.level)))];
+  const most = LEVELS.indexOf(rules?.maxLevel ?? 'trace');
+  form.level = LEVELS[Math.min(most, LEVELS.indexOf(form.level))];
   for (const [i, level] of LEVELS.entries()) {
     const input = $('level-' + level);
-    input.disabled = i > most || i < least;
+    input.disabled = i > most;
     input.checked = level === form.level;
     input.parentElement.classList.toggle('lit', i <= LEVELS.indexOf(form.level));
   }
-  $('level-hint').textContent = SAYS[form.level] + (most < LEVELS.length - 1 || least > 0 ? ` This policy allows ${LEVELS[least]} to ${LEVELS[most]}.` : '');
+  $('level-hint').textContent = SAYS[form.level] + (most < LEVELS.length - 1 ? ` This policy stops at ${LEVELS[most]}.` : '');
   const except = rules?.except ?? [];
   const isText = form.levelText !== null, isExpression = form.whenText !== null;
   const asked = parts(level()), expression = when().trim();
   const refusedTarget = asked?.find(({ target }) => target && except.some(start => target.startsWith(start)))?.target;
-  const refusedLevel = asked?.find(({ level }) => LEVELS.indexOf(level) > most || LEVELS.indexOf(level) < least)?.level;
+  const refusedLevel = asked?.find(({ level }) => LEVELS.indexOf(level) > most)?.level;
   $('level-fields').hidden = isText;
   $('level-text-field').hidden = !isText;
   $('rows').hidden = isExpression;
@@ -579,18 +588,20 @@ const sync = () => {
   const half = !isExpression && form.rows.find(([name, is, value]) => is !== 'is there' && !name.trim() !== !value.trim());
   const notNumber = !isExpression && filled().find(([, is, value]) => isNumeric(is) && !/^-?\d+(\.\d+)?$/.test(value));
   const running = policies.flatMap(policy => policy.services).find(({ name }) => name === form.service);
+  const usual = form.of === 'traces' ? running?.usualTraces : running?.usualLogs;
+  const cannot = running && Object.keys(levels()).find(of => !running[of === 'logs' ? 'usualLogs' : 'usualTraces']);
   const known = running ? `All ${count(running.instances, 'instance')}`.replace('All 1 ', 'The one ') : 'Every instance';
   $('say').textContent = !policies.length ? 'There is no policy here that permits this.'
     : !chosen ? `No policy here covers ${form.service}.`
     : isLong ? (Number.isNaN(lasts) || lasts <= 0 ? 'Say for how long, such as 90m or 1h 30m.' : `This policy allows at most ${rules.duration.max}.`)
     : refusedTarget ? `This policy doesn’t allow ${refusedTarget}.`
     : !asked ? 'Write a level, such as debug or shop::prices=trace,sqlx=warn.'
-    : refusedLevel ? `This policy allows ${LEVELS[least]} to ${LEVELS[most]}, not ${refusedLevel}.`
+    : refusedLevel ? `This policy stops at ${LEVELS[most]}.`
     : half ? 'A condition needs an attribute and a value.'
     : notNumber ? `${notNumber[0]} ${notNumber[1]} needs a number.`
     : !form.service ? 'Choose a service.'
-    : `${known} of ${form.service} will write ${effect(asked, running?.usual)}${expression ? ', but only where ' + (rows(expression) ? inWords(rows(expression)) : expression) : ''}, `
-      + (`until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.${asked.some(part => usualOf(running?.usual, part.target) && LEVELS.indexOf(part.level) < LEVELS.indexOf(usualOf(running.usual, part.target))) ? ' Lowering a level hides log records that are usually there.' : ''}`);
+    : `${known} of ${form.service} will have ${goals(levels())[0]?.[0]} with ${effect(asked, usual)}${expression ? ', but only where ' + (rows(expression) ? inWords(rows(expression)) : expression) : ''}, `
+      + (`until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.${asked.some(part => usualOf(usual, part.target) && LEVELS.indexOf(part.level) < LEVELS.indexOf(usualOf(usual, part.target))) ? ' A lower level hides what is usually there.' : ''}${cannot ? ` It has no ${cannot} that Hītari can change.` : ''}`);
   $('go').disabled = sending || !chosen || isLong || !!refusedTarget || !asked || !!refusedLevel || !!half || !!notNumber || (isExpression && !!wrong);
   $('go').textContent = 'Set ' + (asked?.every(part => part.level === asked[0].level) ? `${form.service || 'the service'} to ${asked[0].level}` : `levels of ${form.service || 'the service'}`);
   if (isText || isExpression) ask();
@@ -608,7 +619,7 @@ $('form').addEventListener('submit', async event => {
   const { service, reason } = form;
   try {
     await api.set(space, { policyRef: { name: policy().name }, requestedBy: me.user, reason: reason.trim(), service: service.trim(),
-      level: level().trim(), ...when().trim() && { when: when().trim() }, duration: duration() });
+      ...levels(), ...when().trim() && { when: when().trim() }, duration: duration() });
     tell(`Setting ${service} to ${level()}`);
     form.reason = '';
     $('reason').value = '';
@@ -622,6 +633,7 @@ $('form').addEventListener('submit', async event => {
 });
 for (const id of ['service', 'targets', 'reason']) $(id).addEventListener('input', event => { form[id] = event.target.value; sync(); });
 for (const [id, key] of [['level-text', 'levelText'], ['when-text', 'whenText']]) $(id).addEventListener('input', event => { form[key] = event.target.value; sync(); });
+$('of').addEventListener('change', event => { form.of = event.target.value; sync(); });
 $('join').addEventListener('change', event => { form.join = event.target.value; sync(); });
 /** Between the fields and the text, without losing what is there. */
 const swap = (key, id, text) => {

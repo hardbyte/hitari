@@ -22,7 +22,7 @@ use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::Request;
 use kube::{Api, Client, Config, Resource as _, ResourceExt};
 
-/// Sets the log and trace level of a running service for a while, without a restart.
+/// Sets the levels of a running service's logs and traces for a while, without a restart.
 #[derive(Parser)]
 #[command(name = "kubectl hitari", version)]
 struct Cli {
@@ -44,7 +44,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Set the level of a service, and wait until its instances confirm it.
+    /// Set the levels of a service's logs, its traces or both, and wait until its instances confirm it.
     Set(Set),
     /// Show the overrides.
     List {
@@ -68,10 +68,13 @@ struct Set {
     /// Why, for whoever finds it later. It may be left out.
     #[arg(short, long, default_value = "", hide_default_value = true)]
     reason: String,
-    /// The level to go to, up or down: trace, debug, info, warn, error or off. For some modules
-    /// only, as in RUST_LOG: shop::prices=trace,sqlx=warn.
-    #[arg(short, long)]
-    level: String,
+    /// The level for logs to go to, up or down: trace, debug, info, warn, error or off. For some
+    /// modules only, as in RUST_LOG: shop::prices=trace,sqlx=warn. This never changes traces.
+    #[arg(short, long, value_name = "LEVELS", required_unless_present = "traces")]
+    logs: Option<String>,
+    /// The same for traces. This never changes logs.
+    #[arg(short, long, value_name = "LEVELS")]
+    traces: Option<String>,
     /// Only where this holds, in CEL, such as 'customer.id == "42" && !has(cache.hit)'.
     #[arg(short, long, value_name = "CEL")]
     when: Option<String>,
@@ -161,8 +164,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let active =
                     other.status.as_ref().map(|status| status.phase) == Some(Phase::Active);
                 if active && other.spec.service == service && other.name_any() != name {
-                    let (level, other) = (&other.spec.level, other.name_any());
-                    println!("{other} still sets {service} to {level}.");
+                    let spec = &other.spec;
+                    let levels = [("logs", &spec.logs), ("traces", &spec.traces)];
+                    let levels = levels.into_iter().filter_map(|(of, levels)| {
+                        levels.as_ref().map(|levels| format!("{of} to {levels}"))
+                    });
+                    let levels: Vec<_> = levels.collect();
+                    let (other, levels) = (other.name_any(), levels.join(" and "));
+                    println!("{other} still sets {service}'s {levels}.");
                 }
             }
             Ok(())
@@ -299,7 +308,8 @@ async fn set(
         requested_by: user(client).await?,
         reason: asked.reason,
         service: asked.service,
-        level: asked.level,
+        logs: asked.logs,
+        traces: asked.traces,
         when: asked.when,
         duration: asked.duration,
         unknown: BTreeMap::new(),
@@ -371,12 +381,25 @@ async fn list(
 ) -> anyhow::Result<()> {
     let mut rows = vec![
         [
-            "NAME", "SERVICE", "LEVEL", "WHEN", "BY", "ENDS IN", "ADDED", "SPANS", "REMOVED",
-            "STATUS", "REASON",
+            "NAME",
+            "SERVICE",
+            "LOGS",
+            "TRACES",
+            "WHEN",
+            "BY",
+            "ENDS IN",
+            "LOGS +/-",
+            "SPANS +/-",
+            "STATUS",
+            "REASON",
         ]
         .map(str::to_owned),
     ];
-    let count = |count: Option<u64>| count.map_or("-".into(), |count| count.to_string());
+    let count = |added: Option<u64>, removed: Option<u64>| match (added, removed) {
+        (None, None) => "-".into(),
+        (added, removed) => format!("{}/{}", added.unwrap_or(0), removed.unwrap_or(0)),
+    };
+    let text = |text: &Option<String>| text.clone().unwrap_or_else(|| "-".into());
     for change in overrides.list(&ListParams::default()).await? {
         let status = change.status.clone().unwrap_or_default();
         if is_over(&status) && !ended {
@@ -389,16 +412,16 @@ async fn list(
                 None => name,
             },
             change.spec.service.clone(),
-            change.spec.level.clone(),
-            change.spec.when.clone().unwrap_or_else(|| "-".into()),
+            text(&change.spec.logs),
+            text(&change.spec.traces),
+            text(&change.spec.when),
             change.spec.requested_by.clone(),
             match status.phase {
                 Phase::Active => ends_in(&status),
                 _ => "-".into(),
             },
-            count(status.added),
-            count(status.spans),
-            count(status.removed),
+            count(status.logs_added, status.logs_removed),
+            count(status.spans_added, status.spans_removed),
             format!("{}: {}", phase(&status), status.message),
             change.spec.reason.replace(|c: char| c.is_control(), " "),
         ]);
