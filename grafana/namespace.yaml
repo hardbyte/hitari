@@ -1,5 +1,5 @@
-# What each role of Grafana may do with the services of one namespace. The other two roles are in
-# examples/policies.yaml.
+# What each role of Grafana may do with the services of one namespace. The role of
+# editors and admins is in examples/policies.yaml.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -34,19 +34,6 @@ subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
     name: hitari:grafana:editor
-  - apiGroup: rbac.authorization.k8s.io
-    kind: Group
-    name: hitari:grafana:admin
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: hitari-grafana-approvers
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: hitari-approver
-subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
     name: hitari:grafana:admin

@@ -6,7 +6,9 @@ export interface Spec {
   policyRef: { name: string };
   reason?: string;
   service: string;
-  level: string;
+  /** As in `RUST_LOG`. What is left out stays as usual. */
+  logs?: string;
+  traces?: string;
   when?: string;
   duration?: string;
 }
@@ -16,19 +18,20 @@ export interface Override {
   created: string;
   spec: Spec;
   status?: {
-    phase?: 'Pending' | 'PendingApproval' | 'Active' | 'Ended' | 'Denied';
+    phase?: 'Pending' | 'Active' | 'Ended' | 'Denied';
     message?: string;
     expiresAt?: string;
     endedAt?: string;
     instances?: number;
     confirmed?: number;
     problem?: string;
-    added?: number;
-    removed?: number;
+    logsAdded?: number;
+    logsRemoved?: number;
+    spansAdded?: number;
+    spansRemoved?: number;
     skipped?: number;
   };
   by: string;
-  mine: boolean;
 }
 
 export interface Policy {
@@ -36,12 +39,10 @@ export interface Policy {
   spec: {
     services?: string[];
     maxLevel: Level;
-    minLevel: Level;
     except?: string[];
     duration: { default: string; max: string };
-    approval: { mode: 'Automatic' | 'Required' };
   };
-  services: Array<{ name: string; instances: number; usual?: string }>;
+  services: Array<{ name: string; instances: number; usualLogs?: string; usualTraces?: string }>;
 }
 
 export interface Namespace {
@@ -73,5 +74,9 @@ export const state = async () => {
 export const setLevel = (id: string, spec: Spec) =>
   call<{ name: string }>('POST', `${id}/overrides`, spec);
 export const end = (id: string, name: string) => call('DELETE', `${id}/overrides/${name}`);
-export const decide = (id: string, name: string, approved: boolean) =>
-  call('POST', `${id}/overrides/${name}/decision`, { approved });
+
+/** Such as `logs at debug, traces at shop::prices=trace`. */
+export const goals = ({ logs, traces }: Spec) =>
+  logs === traces
+    ? `logs and traces at ${logs}`
+    : [logs && `logs at ${logs}`, traces && `traces at ${traces}`].filter(Boolean).join(', ');

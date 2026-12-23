@@ -3,8 +3,9 @@ export interface Wanted {
   service: string;
   namespace?: string;
   cluster?: string;
-  /** As in `RUST_LOG`, such as `shop::prices=debug`. */
-  level?: string;
+  /** As in `RUST_LOG`, such as `shop::prices=debug`. Both are `debug` when neither is given. */
+  logs?: string;
+  traces?: string;
   /** In CEL, such as `customer.id == "42"`. */
   when?: string;
 }
@@ -66,7 +67,7 @@ export const levelOf = (text: string): Level | undefined => {
   return found.size === 1 ? LEVELS.find((level) => level === only) : undefined;
 };
 
-/** The same modules at another level. */
+/** The same modules at another level, or all of them. */
 export const withLevel = (text: string, level: Level) =>
   parts(text)
     .filter((part) => part.includes('='))
@@ -89,7 +90,10 @@ export const serviceOfQueries = (queries: ReadonlyArray<object> = []): string | 
   return found.size === 1 ? [...found][0] : undefined;
 };
 
-/** What a link to Hītari's page asks for, such as `?service=shop&level=shop::prices=debug`. */
+/** Logs for what is only about logs, or both. */
+export const levelsFor = (isLogs: boolean, level: string) => (isLogs ? { logs: level } : { logs: level, traces: level });
+
+/** What a link to Hītari's page asks for, such as `?service=shop&logs=shop::prices=debug`. */
 export const wantedOf = (search: string): Wanted | undefined => {
   const params = new URLSearchParams(search);
   const service = params.get('service');
@@ -100,7 +104,8 @@ export const wantedOf = (search: string): Wanted | undefined => {
     service,
     namespace: params.get('namespace') ?? undefined,
     cluster: params.get('cluster') ?? undefined,
-    level: params.get('level') ?? undefined,
+    logs: params.get('logs') ?? undefined,
+    traces: params.get('traces') ?? undefined,
     when: params.get('when') ?? undefined,
   };
 };

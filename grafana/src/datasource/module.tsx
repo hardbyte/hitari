@@ -12,7 +12,7 @@ import {
 } from '@grafana/data';
 import { getTemplateSrv } from '@grafana/runtime';
 import { InlineField, Input, Text } from '@grafana/ui';
-import { state, type Namespace } from '../api';
+import { goals, state, type Namespace } from '../api';
 
 interface Query extends DataQuery {
   /** A regular expression of whole names. All services when empty. */
@@ -53,19 +53,22 @@ class HitariDataSource extends DataSourceApi<Query> {
         fields: [
           field('time', FieldType.time, ({ start }) => start),
           field('timeEnd', FieldType.time, ({ end }) => end),
-          field('title', FieldType.string, ({ spec }) => `${spec.service} at ${spec.level}`),
+          field('title', FieldType.string, ({ spec }) => `${spec.service}: ${goals(spec)}`),
           field('text', FieldType.string, ({ spec, by }) =>
             [spec.when && `Where ${spec.when}`, spec.reason, `Set by ${by}`].filter(Boolean).join('. ')),
-          field('tags', FieldType.string, ({ spec }) => spec.level),
+          field('tags', FieldType.string, ({ spec }) => [spec.logs, spec.traces].filter(Boolean).join(',')),
           field('service', FieldType.string, ({ spec }) => spec.service),
           field('namespace', FieldType.string, ({ namespace }) => namespace),
           field('cluster', FieldType.string, ({ cluster }) => cluster),
-          field('level', FieldType.string, ({ spec }) => spec.level),
+          field('logs', FieldType.string, ({ spec }) => spec.logs ?? ''),
+          field('traces', FieldType.string, ({ spec }) => spec.traces ?? ''),
           field('when', FieldType.string, ({ spec }) => spec.when ?? ''),
           field('by', FieldType.string, ({ by }) => by),
           field('phase', FieldType.string, ({ status }) => status?.phase ?? 'Pending'),
-          field('extra records', FieldType.number, ({ status }) => status?.added ?? 0),
-          field('held back', FieldType.number, ({ status }) => status?.removed ?? 0),
+          field('extra records', FieldType.number, ({ status }) => status?.logsAdded ?? 0),
+          field('records held back', FieldType.number, ({ status }) => status?.logsRemoved ?? 0),
+          field('extra spans', FieldType.number, ({ status }) => status?.spansAdded ?? 0),
+          field('spans held back', FieldType.number, ({ status }) => status?.spansRemoved ?? 0),
         ],
       });
     });

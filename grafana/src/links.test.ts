@@ -34,8 +34,8 @@ test('only attributes of the request itself are offered', () => {
 });
 
 test('an address fills the form in', () => {
-  assert.deepEqual(wantedOf('?service=shop&level=shop::prices=debug&when=customer.id%20%3D%3D%20%2242%22'), {
-    service: 'shop', namespace: undefined, cluster: undefined, level: 'shop::prices=debug', when: 'customer.id == "42"',
+  assert.deepEqual(wantedOf('?service=shop&logs=shop::prices=debug&when=customer.id%20%3D%3D%20%2242%22'), {
+    service: 'shop', namespace: undefined, cluster: undefined, logs: 'shop::prices=debug', traces: undefined, when: 'customer.id == "42"',
   });
   assert.equal(wantedOf(''), undefined);
 });

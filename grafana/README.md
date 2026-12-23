@@ -12,13 +12,13 @@ tried with Grafana 13.4.
 | The command palette | Set level of a service |
 | Alerting | a contact point that sets a level when an alert fires |
 | Dashboards | a data source that marks when a level was changed, and lists the services for a variable |
-| Its own page | which levels are changed, by whom and for how long, with buttons to end, approve and deny |
+| Its own page | which levels are changed, by whom and for how long, with a button to end it |
 
 The links open a form in place that is filled in already, for example with the module of a log line.
 You can write any rule of Hītari's there:
 
-- **Level:** for all modules, or for some as in `RUST_LOG`, such as `shop::prices=trace,sqlx=warn`.
-  It can be more or less detailed than usual.
+- **Logs and Traces:** a level for either or both. It is for all modules, or for some as in `RUST_LOG`,
+  such as `shop::prices=trace,sqlx=warn`. It can be more or less detailed than usual.
 - **Only where:** a condition in CEL, such as `customer.id == "42" || order.total > 500`.
 
 The form then shows how many instances confirmed.
@@ -30,9 +30,10 @@ The plugin has no rules of its own. Its backend creates the same `TelemetryOverr
 
 - **Each person has their own name in Kubernetes.** Grafana impersonates a service account named
   after their login, in the namespace `hitari-grafana-people`. These accounts exist only as names.
-  So the limits, approvals and audit log of Hītari work for each person.
+  So the limits and audit log of Hītari work for each person.
 - **Each role in Grafana is a group in Kubernetes:** `hitari:grafana:viewer`, `hitari:grafana:editor`
-  and `hitari:grafana:admin`. `namespace.yaml` lets viewers look, editors set levels and admins approve.
+  and `hitari:grafana:admin`. `namespace.yaml` lets viewers look, and editors and admins set
+  levels and end them.
 - **Grafana can't become anyone else.** `rbac.yaml` lets it impersonate only these names and groups.
   Whoever controls Grafana can still act as any of its people, but only in Hītari.
 - **Everyone has to sign in.** An anonymous visitor sees and changes nothing.
@@ -102,7 +103,8 @@ the Bearer credentials. Send only the alerts there that should set a level. They
 | label `service_name` or `service` | which service | no level is set |
 | label `k8s_namespace_name` or `namespace` | where it runs | the one namespace that has it |
 | label `k8s_cluster_name` or `cluster` | which cluster, as named in the settings | the one cluster that has it |
-| annotation `hitari_level` | the level, also as in `RUST_LOG` | `debug` |
+| annotation `hitari_logs` | the level of the logs, also as in `RUST_LOG` | `debug`, if `hitari_traces` is missing too |
+| annotation `hitari_traces` | the same for the traces | as usual |
 | annotation `hitari_when` | only where this holds, in CEL | everywhere |
 | annotation `hitari_for` | how long | the default of the policy |
 
@@ -115,7 +117,7 @@ change the condition.
 
 An alert can also only link to the filled-in form, for example as its runbook URL:
 
-    <Grafana>/a/hardbyte-hitari-app?service=shop&level=shop::prices=debug&when=customer.id%20%3D%3D%20%2242%22
+    <Grafana>/a/hardbyte-hitari-app?service=shop&logs=shop::prices=debug&when=customer.id%20%3D%3D%20%2242%22
 
 ## Mark it on a dashboard
 

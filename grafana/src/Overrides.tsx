@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { config } from '@grafana/runtime';
 import { Alert, Button, Card, Stack, Text } from '@grafana/ui';
-import { decide, end, state, type Namespace, type Override } from './api';
+import { end, goals, state, type Namespace, type Override } from './api';
 
 const EVERY = 3000;
 
@@ -39,20 +38,21 @@ const left = (until: string) => {
 };
 
 const says = ({ status = {}, spec }: Override) => {
-  const held = status.removed ? ` and ${plural(status.removed, 'record')} held back` : '';
-  const added = `${plural(status.added ?? 0, 'extra record')}${held}`;
+  const counts = [
+    [status.logsAdded, 'extra record', ''], [status.logsRemoved, 'record', ' held back'],
+    [status.spansAdded, 'extra span', ''], [status.spansRemoved, 'span', ' held back'],
+  ] as const;
+  const did = counts.flatMap(([count, one, end]) => (count ? [plural(count, one) + end] : [])).join(', ') || 'Nothing changed';
   switch (status.phase) {
     case 'Active': {
       const instances = status.instances
         ? `${status.confirmed ?? 0} of ${plural(status.instances, 'instance')} confirmed`
         : 'Waiting for the instances';
       const problem = status.problem ? ` ${status.problem}.` : '';
-      return `${instances}.${problem} ${added} so far. Ends in ${left(status.expiresAt!)}.`;
+      return `${instances}.${problem} ${did} so far. Ends in ${left(status.expiresAt!)}.`;
     }
-    case 'PendingApproval':
-      return 'Someone else must approve it.';
     case 'Ended':
-      return `Ended ${new Date(status.endedAt!).toLocaleString()}, with ${added}.`;
+      return `Ended ${new Date(status.endedAt!).toLocaleString()}. ${did}.`;
     case 'Denied':
       return `Denied: ${status.message}`;
     default:
@@ -60,14 +60,15 @@ const says = ({ status = {}, spec }: Override) => {
   }
 };
 
-export const OverrideCard = ({ namespace, change, reload }: {
+export const OverrideCard = ({ namespace, change, mayEnd, reload }: {
   namespace: string;
   change: Override;
+  mayEnd: boolean;
   reload: () => void;
 }) => {
   const [error, setError] = useState<string>();
   const [, tick] = useState(0);
-  const { name, spec, by, mine, status = {} } = change;
+  const { name, spec, by, status = {} } = change;
   const active = status.phase === 'Active';
   useEffect(() => {
     const timer = active ? setInterval(() => tick((n) => n + 1), 1000) : undefined;
@@ -83,11 +84,10 @@ export const OverrideCard = ({ namespace, change, reload }: {
     }
     reload();
   };
-  const isAdmin = config.bootData.user.orgRole === 'Admin';
   return (
     <Card noMargin data-testid={`override-${name}`}>
       <Card.Heading>
-        {spec.service} at {spec.level}
+        {spec.service}: {goals(spec)}
       </Card.Heading>
       <Card.Meta>{[namespace, by, ...(spec.reason ? [spec.reason] : [])]}</Card.Meta>
       <Card.Description>
@@ -97,17 +97,9 @@ export const OverrideCard = ({ namespace, change, reload }: {
           {error && <Alert title={error} severity="error" />}
         </Stack>
       </Card.Description>
-      {!isOver(change) && (mine || isAdmin) && (
+      {mayEnd && !isOver(change) && (
         <Card.Actions>
-          {status.phase === 'PendingApproval' && !mine && [
-            <Button key="yes" size="sm" onClick={() => act(decide(namespace, name, true))}>Approve</Button>,
-            <Button key="no" size="sm" variant="destructive" onClick={() => act(decide(namespace, name, false))}>
-              Deny
-            </Button>,
-          ]}
-          {(active || mine) && (
-            <Button size="sm" variant="secondary" onClick={() => act(end(namespace, name))}>End now</Button>
-          )}
+          <Button size="sm" variant="secondary" onClick={() => act(end(namespace, name))}>End now</Button>
         </Card.Actions>
       )}
     </Card>

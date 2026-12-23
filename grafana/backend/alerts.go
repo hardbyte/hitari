@@ -72,10 +72,14 @@ func (a alert) wants(spaces []*space) (*space, spec, error) {
 	}
 	wanted := spec{
 		Service:  cmp.Or(a.Labels["service_name"], a.Labels["service"]),
-		Level:    cmp.Or(a.Annotations["hitari_level"], "debug"),
+		Logs:     a.Annotations["hitari_logs"],
+		Traces:   a.Annotations["hitari_traces"],
 		When:     a.Annotations["hitari_when"],
 		Duration: a.Annotations["hitari_for"],
 		Reason:   fmt.Sprintf("The alert %s fires", name),
+	}
+	if wanted.Logs == "" && wanted.Traces == "" {
+		wanted.Logs = "debug"
 	}
 	if wanted.Service == "" {
 		return refuse("has no label service_name")
@@ -123,7 +127,7 @@ func (s *space) hasSince(start time.Time, wanted spec) bool {
 	return slices.ContainsFunc(s.Overrides, func(o shownOverride) bool {
 		// Kubernetes only keeps whole seconds.
 		return o.Mine && !o.Created.Before(start.Truncate(time.Second)) &&
-			o.Spec.Service == wanted.Service && o.Spec.Level == wanted.Level &&
+			o.Spec.Service == wanted.Service && o.Spec.Logs == wanted.Logs && o.Spec.Traces == wanted.Traces &&
 			o.Spec.When == wanted.When && o.Spec.Reason == wanted.Reason
 	})
 }

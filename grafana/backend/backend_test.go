@@ -72,7 +72,7 @@ func ask(t *testing.T, user *backend.User, method, path, body string) (int, []*h
 
 func TestAPersonAsksAsThemselves(t *testing.T) {
 	user := &backend.User{Login: "ana@example.com", Role: "Editor"}
-	body := `{"service": "shop", "level": "debug", "reason": "slow", "requestedBy": "ben", "policyRef": {"name": "default"}}`
+	body := `{"service": "shop", "logs": "debug", "reason": "slow", "requestedBy": "ben", "policyRef": {"name": "default"}}`
 	code, asked, sent := ask(t, user, "POST", "apps/shop/overrides", body)
 	if code != 200 || len(asked) != 1 {
 		t.Fatalf("%d after %d requests", code, len(asked))
@@ -116,9 +116,9 @@ func TestAFiringAlertSetsALevelOnce(t *testing.T) {
 		}
 	}
 	fires := alert{Status: "firing", Labels: map[string]string{"alertname": "Errors", "service_name": "shop", "namespace": "eu"},
-		Annotations: map[string]string{"hitari_level": "shop::prices=debug", "hitari_when": `customer.id == "42"`}}
+		Annotations: map[string]string{"hitari_traces": "shop::prices=debug", "hitari_when": `customer.id == "42"`}}
 	at, wanted, err := fires.wants(spaces())
-	if err != nil || at.Name != "eu" || wanted.PolicyRef.Name != "default" || wanted.Level != "shop::prices=debug" || wanted.When != `customer.id == "42"` {
+	if err != nil || at.Name != "eu" || wanted.PolicyRef.Name != "default" || wanted.Logs != "" || wanted.Traces != "shop::prices=debug" || wanted.When != `customer.id == "42"` {
 		t.Fatalf("%v %+v %v", at, wanted, err)
 	}
 	start := time.Now()

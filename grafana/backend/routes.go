@@ -33,8 +33,9 @@ type policy struct {
 type runningService struct {
 	Name      string `json:"name"`
 	Instances int    `json:"instances"`
-	// Its levels without overrides.
-	Usual string `json:"usual,omitempty"`
+	// Its levels without overrides. Empty for what it doesn't have.
+	UsualLogs   string `json:"usualLogs,omitempty"`
+	UsualTraces string `json:"usualTraces,omitempty"`
 }
 
 type override struct {
@@ -52,7 +53,8 @@ type spec struct {
 	RequestedBy string `json:"requestedBy"`
 	Reason      string `json:"reason,omitempty"`
 	Service     string `json:"service"`
-	Level       string `json:"level"`
+	Logs        string `json:"logs,omitempty"`
+	Traces      string `json:"traces,omitempty"`
 	When        string `json:"when,omitempty"`
 	Duration    string `json:"duration,omitempty"`
 }
@@ -132,7 +134,6 @@ func routes(clusters fleet) http.Handler {
 	handle("POST /alerts", clusters.alerts)
 	handle("POST /{cluster}/{namespace}/overrides", in((*cluster).set))
 	handle("DELETE /{cluster}/{namespace}/overrides/{name}", in((*cluster).end))
-	handle("POST /{cluster}/{namespace}/overrides/{name}/decision", in((*cluster).decide))
 	return mux
 }
 
@@ -304,24 +305,5 @@ func (c *cluster) end(as person, r *http.Request) (any, error) {
 		return nil, err
 	}
 	log.DefaultLogger.Info("Ended", "as", as.username, "cluster", c.name, "path", path)
-	return map[string]string{}, nil
-}
-
-func (c *cluster) decide(as person, r *http.Request) (any, error) {
-	var decision struct {
-		Approved bool   `json:"approved"`
-		By       string `json:"by"`
-		Reason   string `json:"reason"`
-	}
-	if err := decode(r, &decision); err != nil {
-		return nil, err
-	}
-	decision.By = as.username
-	path := resources(r.PathValue("namespace"), "telemetryoverrides", r.PathValue("name"), "status")
-	patch := map[string]any{"status": map[string]any{"decision": decision}}
-	if err := c.call(r.Context(), &as, "PATCH", path, patch, nil); err != nil {
-		return nil, err
-	}
-	log.DefaultLogger.Info("Decided", "as", as.username, "cluster", c.name, "path", path, "approved", decision.Approved)
 	return map[string]string{}, nil
 }
