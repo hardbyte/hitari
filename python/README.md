@@ -1,6 +1,6 @@
 # Hītari for Python
 
-Turns the logs and spans of a running Python service up for a while, without a restart. The
+Sets the levels of a running Python service's logs and traces for a while, without a restart. The
 [main README](https://github.com/hardbyte/hitari#readme) says how to ask for that, and how to set up
 the control service that this needs in the cluster.
 
@@ -20,10 +20,10 @@ uses too, and is built with [maturin](https://www.maturin.rs): `uv build --wheel
     dial.logging()
     dial.follow("http://hitari-control.hitari-system")
 
-`shop` is the name to raise it by, best the same as its `service.name`.
+`shop` is the name to change it by, best the same as its `service.name`.
 
-It raises the handlers that the root logger has, or those that you give to `dial.logging`. Other
-handlers, such as one that sends mail, never get more than usual.
+It is for the handlers that the root logger has, or those that you give to `dial.logging`. Other
+handlers, such as one that sends mail, get what they usually do.
 
 ## With loguru
 
@@ -40,7 +40,7 @@ Call `dial.loguru` where you call `logger.add`, with the same options:
     dial.follow("http://hitari-control.hitari-system")
 
 `dial.logging_to_loguru` is for libraries that use `logging`. What an override adds from them
-goes to loguru too. What they usually write stays where it goes now.
+goes to loguru too. What they usually write stays where it goes now, and isn't held back.
 
 ## With OpenTelemetry
 
@@ -49,43 +49,69 @@ the innermost span is looked at:
 
     provider.add_span_processor(dial.spans())
 
-OpenTelemetry's spans have no level, so all of them are made at all times. For those that are too
-detailed for that, use a tracer from `dial.tracer_provider()`. Its spans are only made while an
-override raises the tracer's name to `debug`. This also works for a library's instrumentation:
+OpenTelemetry's spans have no level, so Hītari gives them one, and goes by the name of their tracer.
+
+**`dial.tracing(provider)` lets an override hold back the spans that are usually made.** They count as
+`info`, so `warn`, `error` and `off` all hold them back:
+
+    dial.tracing(provider)
+
+    kubectl hitari set shop --traces opentelemetry.instrumentation.redis=off --for 10m
+
+- **Name OpenTelemetry's instrumentation in full,** as here. `--traces off` alone leaves it as it is,
+  like all libraries that carry telemetry.
+- **A condition only looks at the spans around,** and not at the attributes of the span itself.
+- **It needs `opentelemetry-sdk` 1.40 or later.** The SDK can switch tracers, but that isn't stable in
+  OpenTelemetry yet. If a later version changes it, the service logs a warning and makes its spans as
+  usual.
+
+**`dial.tracer_provider()` is for spans that are too detailed to make at all times.** They count as
+`debug`, so they are only made while an override asks for that. This also works for a library's
+instrumentation:
 
     SQLAlchemyInstrumentor().instrument(tracer_provider=dial.tracer_provider())
 
-    kubectl hitari up shop -t opentelemetry.instrumentation.sqlalchemy --for 10m --reason "slow"
+    kubectl hitari set shop --traces opentelemetry.instrumentation.sqlalchemy=debug --for 10m
 
 [`demo/quotes.py`](https://github.com/hardbyte/hitari/blob/main/python/demo/quotes.py) is a full example.
 
 ## What to ask for
 
+- **`--logs` is for what `logging` and loguru write,** and never changes which spans are made.
+- **`--traces` is for spans,** and never changes what is logged. It adds those of
+  `dial.tracer_provider()`, and holds back others after `dial.tracing()`. A service that uses neither
+  says that it has no traces to change.
 - **A module is the start of a logger's name,** such as `shop.prices`. With loguru it is the module
   that logs.
 - **An attribute is one of `extra`,** of loguru's `bind` and `contextualize`, or of a span around.
+  `message` is the text of the record.
 - **`trace` is everything below `debug`.** loguru has such a level, and `logging` has not.
-- **Without a module, the libraries that carry telemetry stay as they are,** such as `httpx`,
-  `urllib3` and `grpc`. `hitari.BY_NAME` has all of them. Naming one raises it.
+- **The libraries that carry telemetry stay as they are unless they are named,** such as `httpx`,
+  `urllib3` and `grpc`. `hitari.BY_NAME` has all of them.
 
 ## Options
 
-- **`Dial("shop", never=["shop.cards"])` protects modules** that nobody may raise. Detailed levels
+- **`Dial("shop", never=["shop.cards"])` protects modules** that nobody may change. Detailed levels
   can log passwords, tokens and personal data, so also redact them in your pipeline.
 - **`Dial("shop", extra_per_second=200)` changes the limit.** Each output gets at most 1,000 records
   a second beyond the usual, unless this says otherwise.
+- **`dial.logging(handler)` with a handler that no logger has** writes only what an override adds. An
+  exporter drops records when its queue is full, so with a slow collector the extra ones can push
+  out usual ones. A second handler with its own exporter prevents that. Then an override can't hold
+  back what the usual handler writes.
 - **`dial.wait(1)` waits up to a second for the first answer** of the control service. After
   `dial.follow`, it lets an override show how the service starts.
 
 ## Good to know
 
-- **It costs nothing while nothing is raised.** Python skips a detailed call as early as before.
-  While something is raised, each `logger.debug` of loguru takes several microseconds in all
+- **It costs nothing while no override is in force.** Python skips a detailed call as early as before.
+  While one asks for more, each `logger.debug` of loguru takes several microseconds in all
   modules, because loguru decides about modules late.
+- **It works with gevent and eventlet.** Patch before you make the `Dial`.
 - **Each process counts as an instance,** as a pod can have several. It works in forked processes
   too.
-- **A file that loguru rotates can't be raised.** Two handlers write to the sink, so it must be
+- **A file that loguru rotates can't be changed.** Two handlers write to the sink, so it must be
   open already.
 - **Some libraries look at the level only once.** SQLAlchemy does for each connection, so its log
   can start late. Its spans don't.
-- **Levels that the service changes while something is raised are kept.**
+- **Levels that the service changes while an override is in force are kept.**

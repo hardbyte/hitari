@@ -1,6 +1,6 @@
 [package]
 name = "hitari-tracing"
-description = "Raises the level of a running service's logs and spans for a while, without a restart"
+description = "Changes the levels of a running service's logs and traces for a while, without a restart"
 version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -12,7 +12,7 @@ categories = ["development-tools::debugging"]
 publish = ["crates-io"]
 
 [dependencies]
-hitari-core = { version = "0.3.0", path = "../core" }
+hitari-core = { version = "=0.3.0", path = "../core" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-log = { version = "0.2", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }

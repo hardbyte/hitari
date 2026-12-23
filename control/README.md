@@ -1,14 +1,14 @@
 # hitari-control
 
-The control service and the command line tool of [Hītari](https://github.com/hardbyte/hitari), which turns the logs and traces of a
-running service up for a while, without a restart. This is an early preview.
+The control service and the command line tool of [Hītari](https://github.com/hardbyte/hitari), which sets the levels of a running
+service's logs and traces for a while, without a restart. This is an early preview.
 
 It needs Rust 1.95 or later:
 
     cargo install hitari-control --bin kubectl-hitari
-    kubectl hitari up shop --target shop::prices --for 20m --reason "wrong prices"
+    kubectl hitari set shop --logs shop::prices=debug --for 20m
 
-- `kubectl-hitari` asks for more detail, shows what is raised, and ends it early.
+- `kubectl-hitari` sets levels, shows the ones that are set, and ends them early.
 - `hitari-control` runs in the cluster, and needs the resources in Hītari's Helm chart. The
   [main README](https://github.com/hardbyte/hitari#readme) says how to set it up.
 

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "hitari"
-description = "Raises the level of a running service's logs and spans for a while, without a restart"
+description = "Sets the levels of a running service's logs and traces for a while, without a restart"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -25,7 +25,7 @@ dynamic = ["version"]
 Repository = "https://github.com/hardbyte/hitari"
 
 [dependency-groups]
-dev = ["loguru>=0.7", "opentelemetry-sdk>=1.30", "pytest>=8", "ruff"]
+dev = ["eventlet>=0.40", "gevent>=25", "loguru>=0.7", "opentelemetry-sdk>=1.40", "pytest>=8", "ruff"]
 
 [tool.maturin]
 module-name = "hitari._core"

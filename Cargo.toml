@@ -10,3 +10,10 @@ debug = 1
 # A panic in one task would leave an engine that accepts everything and decides nothing. A
 # process that ends is started again.
 panic = "abort"
+
+# The parser of conditions needs 30 times as much stack without this, more than a thread has.
+[profile.dev.package.cel]
+opt-level = 2
+
+[profile.dev.package.antlr4rust]
+opt-level = 2
