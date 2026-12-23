@@ -173,6 +173,9 @@ shows the same as a command that names the cluster, and has a button to end each
 - **It acts as you.** It uses your kubeconfig and your rights, so the cluster needs nothing more.
 - **Only you can use it.** It listens on this machine only, and the address has a secret that each
   request must carry.
+- **Fields or text.** The fields cover one level, some modules, and conditions joined with "all" or
+  "any". "Edit as text" is for the rest: different levels for logs and traces, or any condition in CEL.
+  It is checked as you type.
 - **It lists the services that ask for levels.** The control service writes them in the status
   of each `TelemetryOverridePolicy`.
 
