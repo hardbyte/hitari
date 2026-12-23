@@ -89,11 +89,11 @@ eventually 20 'quotes 1,shop 2,stock 1' services
 
 step "One customer is raised on every instance, without a restart"
 start=$SECONDS
-hitari up shop --as ana --target shop::prices --where customer.id=42 --for 40s --reason "a test" |
-    tee /tmp/up.$$
+hitari set shop --level debug --as ana --target shop::prices --where customer.id=42 --for 40s |
+    tee /tmp/set.$$
 echo "ok: took $((SECONDS - start)) s"
 [ $((SECONDS - start)) -le 15 ] || fail "too slow"
-grep -q 'raised on 2 of 2 instances' /tmp/up.$$ || fail "not confirmed"
+grep -q 'in force on 2 of 2 instances' /tmp/set.$$ || fail "not confirmed"
 order 41 10
 order 42 10
 # Three items in each order.
@@ -101,7 +101,7 @@ eventually 5 30 written shop "$debug"
 eventually 1 30 written shop "$debug and .span[\"customer.id\"] == \"42\""
 eventually 1 0 written shop '.fields.card != null'
 hitari list
-eventually 1 '*shop::prices customer.id=42*ana*raised on 2 of 2*a test*' hitari list
+eventually 1 '*shop::prices customer.id=42*ana*in force on 2 of 2*' hitari list
 name=$(k get telemetryoverrides -o jsonpath='{.items[0].metadata.name}')
 eventually 8 30 status "$name" added
 eventually 45 'Ended: its time is over' phase "$name"
@@ -109,7 +109,7 @@ order 42 5
 eventually 1 30 written shop "$debug"
 [ "$pods" = "$(k get pods -l app=shop -o jsonpath='{.items[*].metadata.name}')" ] ||
     fail "the shop was restarted"
-eventually 1 'Nothing is raised.' hitari list
+eventually 1 'There are no overrides now.' hitari list
 
 step "A Python service, with a span that is usually not made"
 quotes() { # quotes <customer>
@@ -119,9 +119,9 @@ urlopen(Request('http://localhost:3000/quotes/$1', headers={'x-customer-id': '$1
 quoted() { k logs quotes | grep -c "$1" || true; }
 quotes 42
 eventually 5 1 quoted 'INFO quotes Answered'
-hitari up quotes --as ana -t quotes.database --where customer.id=42 --for 30s --reason "a test" |
-    tee /tmp/up.$$
-grep -q 'raised on 1 of 1 instances' /tmp/up.$$ || fail "not confirmed"
+hitari set quotes --level debug --as ana -t quotes.database --where customer.id=42 --for 30s |
+    tee /tmp/set.$$
+grep -q 'in force on 1 of 1 instances' /tmp/set.$$ || fail "not confirmed"
 quotes 41
 quotes 42
 eventually 5 1 quoted 'DEBUG quotes.database Looked up quote 42'
@@ -135,9 +135,9 @@ eventually 5 4 quoted 'INFO quotes Answered'
 eventually 1 1 quoted 'DEBUG'
 
 step "It says when an override has no effect"
-refused 'only quotes, shop, stock' hitari up shpo --as ana --reason typo --wait 12s
+refused 'only quotes, shop, stock' hitari set shpo --level debug --as ana --wait 12s
 override odd ana '{"targets": ["shop::nothing"]}'
-eventually 15 'Active: raised on 2 of 2 instances' phase odd
+eventually 15 'Active: in force on 2 of 2 instances' phase odd
 hitari end odd --as ana
 
 step "The page does the same, with the rights of whoever started it"
@@ -152,12 +152,12 @@ serve() { # serve <user>
     eventually 10 '*It acts as*' cat /tmp/ui.$$
     token=$(sed -n 's/^Open .*#//p' /tmp/ui.$$)
 }
-asks() { jq -nc --arg by "$1" '{requestedBy: $by, reason: "a test", service: "shop", duration: "40s"}'; }
+asks() { jq -nc --arg by "$1" '{requestedBy: $by, service: "shop", duration: "40s"}'; }
 serve ana
 eventually 1 '*"name":"shop"*' page GET "$ns"
 # Nobody else can take her place.
 made=$(page POST "$ns/overrides" "$(asks ben)" | jq -r .name)
-eventually 15 '*shop*ana*raised on 2 of 2*' hitari list
+eventually 15 '*shop*ana*in force on 2 of 2*' hitari list
 token=wrong eventually 1 'open the address*' page GET "$ns"
 page DELETE "$ns/overrides/$made" >/dev/null
 refused 'not found' k get telemetryoverride "$made"
@@ -166,18 +166,53 @@ serve dan
 eventually 1 '*dan may not use*' page POST "$ns/overrides" "$(asks dan)"
 kill "$ui"
 
+step "It names its cluster, and never takes another"
+k delete telemetryoverrides --all >/dev/null
+context=$(kubectl config current-context)
+hitari set stock --as ana --level debug --reason "a test" | tee /tmp/set.$$
+grep -qF "In $ns on $context (" /tmp/set.$$ || fail "the cluster is not named"
+eventually 1 '*in force on 1 of 1*a test*' hitari list
+# The command to copy works while another context is the current one.
+kubectl config view --raw >/tmp/kubeconfig.$$
+KUBECONFIG=/tmp/kubeconfig.$$ kubectl config set-context elsewhere --cluster=elsewhere >/dev/null
+KUBECONFIG=/tmp/kubeconfig.$$ kubectl config use-context elsewhere >/dev/null
+end=$(sed -n 's/^Made .*: kubectl hitari //p' /tmp/set.$$)
+# shellcheck disable=SC2086
+KUBECONFIG=/tmp/kubeconfig.$$ "$HITARI" $end
+rm /tmp/kubeconfig.$$
+eventually 5 'There are no overrides now.' hitari list
+refused 'no-such-cluster' hitari set shop --level debug --context no-such-cluster
+refused '/no/such/file' hitari set shop --level debug --kubeconfig /no/such/file
+
+step "Ending one says what still holds"
+hitari set stock --as ana --level trace >/dev/null
+hitari set stock --as ana --level debug >/dev/null
+name=$(k get telemetryoverrides -o json | jq -r '.items[] | select(.spec.level == "debug").metadata.name')
+eventually 1 '*still sets stock to trace.' hitari end "$name" --as ana
+k delete telemetryoverrides --all >/dev/null
+
+step "An older resource definition refuses what it doesn't know"
+kubectl patch crd telemetryoverrides.hitari.dev --type=json -p '[{"op": "remove",
+    "path": "/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties/attributes"}]' >/dev/null
+sleep 3
+refused 'definitions in the cluster are older' \
+    hitari set shop --as ana --level debug --where customer.id=42 --wait 1s
+kubectl apply --server-side --force-conflicts -f chart/crds >/dev/null
+sleep 3
+eventually 1 'There are no overrides now.' hitari list
+
 step "Limits hold"
-refused 'no more detail than debug' hitari up shop --as ana --reason x --level trace --policy reviewed
-refused 'at most 8h' hitari up shop --as ana --reason x --for 9h
-refused 'more than 7 days' hitari up shop --as ana --reason x --for 100000y
-refused 'does not allow to raise shop::cards' hitari up shop --as ana --reason x -t shop::cards --policy reviewed
-refused 'no TelemetryPolicy other here' hitari up shop --reason x --policy other
+refused 'no more detail than debug' hitari set shop --as ana --level trace --policy reviewed
+refused 'at most 8h' hitari set shop --level debug --as ana --for 9h
+refused 'more than 7 days' hitari set shop --level debug --as ana --for 100000y
+refused 'does not allow to raise shop::cards' hitari set shop --level debug --as ana -t shop::cards --policy reviewed
+refused 'no TelemetryPolicy other here' hitari set shop --level debug --policy other
 
 step "Only the right people ask, approve and end"
 reviewed='"policyRef": {"name": "reviewed"}'
 refused 'dan may not use' override x dan '{}'
 refused 'requestedBy must be ana' override x ana '{"requestedBy": "ben"}'
-refused 'kubectl hitari approve' hitari up shop --as ana --reason x --policy reviewed --wait 4s
+refused 'kubectl hitari approve' hitari set shop --level debug --as ana --policy reviewed --wait 4s
 k delete telemetryoverrides --all >/dev/null
 override asked ana "{$reviewed}"
 eventually 10 'PendingApproval: *' phase asked
@@ -191,11 +226,11 @@ refused 'only the control service' k patch telemetryoverride asked --as=ben --su
 refused 'decision.by must be ben' k patch telemetryoverride asked --as=ben --subresource=status \
     --type=merge -p '{"status": {"decision": {"approved": true, "by": "ana"}}}'
 hitari approve asked --as ben
-eventually 15 'Active: raised on 2 of 2*' phase asked
+eventually 15 'Active: in force on 2 of 2*' phase asked
 before=$(written shop '.level == "DEBUG"')
 order 41 1
 sleep 1
-[ "$(written shop '.level == "DEBUG"')" -gt "$before" ] || fail "nothing was raised"
+[ "$(written shop '.level == "DEBUG"')" -gt "$before" ] || fail "no detail was added"
 eventually 1 0 written shop '.fields.card != null'
 refused 'only ana or an approver' hitari end asked --as agent
 hitari end asked --as ben
@@ -206,7 +241,7 @@ hitari deny unwanted --as ben --reason "use debug"
 eventually 10 'Denied: denied by ben: use debug' phase unwanted
 
 step "Any level and module, without asking anyone"
-hitari up shop --as ana --reason "a test" --level trace | grep 'raised on 2 of 2'
+hitari set shop --as ana --level trace | grep 'in force on 2 of 2'
 order 42 1
 eventually 5 '[1-9]*' written shop '.level == "TRACE"'
 eventually 1 '[1-9]*' written shop '.fields.card != null'
@@ -216,21 +251,21 @@ step "One person can't take the places of others"
 for i in 1 2 3 4 5 6; do override "agent-$i" agent '{"service": "stock"}' >/dev/null; done
 eventually 10 'Pending: agent has 5 overrides in force*' phase agent-6
 override hers ana '{"service": "stock"}'
-eventually 15 'Active: raised on 1 of 1*' phase hers
+eventually 15 'Active: in force on 1 of 1*' phase hers
 hitari end agent-1 --as agent
-eventually 15 'Active: raised on 1 of 1*' phase agent-6
+eventually 15 'Active: in force on 1 of 1*' phase agent-6
 k delete telemetryoverrides --all >/dev/null
 
 step "An instance that starts later takes it up, from its first record on"
-hitari up shop --as ana --reason "a test" --for 5m >/dev/null
+hitari set shop --level debug --as ana --for 5m >/dev/null
 k rollout restart deploy/shop >/dev/null
 k rollout status deploy/shop --timeout=60s | tail -1
 eventually 25 2 written shop '.fields.message == "Starts"'
-eventually 20 '*raised on 2 of 2 instances*' hitari list
+eventually 20 '*in force on 2 of 2 instances*' hitari list
 k delete telemetryoverrides --all >/dev/null
 
 step "The control service is away"
-hitari up shop --as ana --reason "a test" --for 40s >/dev/null
+hitari set shop --level debug --as ana --for 40s >/dev/null
 kubectl -n hitari-system scale deploy/hitari-control --replicas=0 >/dev/null
 kubectl -n hitari-system wait --for=delete pod -l app.kubernetes.io/name=hitari-control --timeout=60s
 before=$(written shop "$debug")

@@ -271,9 +271,8 @@
                     "type": "object"
                   },
                   "reason": {
-                    "description": "Why, for whoever finds it later.",
+                    "description": "Why, for whoever finds it later. It may be left out.",
                     "maxLength": 1000,
-                    "minLength": 1,
                     "type": "string"
                   },
                   "requestedBy": {
@@ -300,7 +299,6 @@
                   }
                 },
                 "required": [
-                  "reason",
                   "requestedBy",
                   "service"
                 ],
