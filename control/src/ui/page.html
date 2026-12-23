@@ -262,6 +262,13 @@ const act = async (work, done) => {
 const dots = ({ instances = 0, raised = 0 }) => instances > 0 && instances <= 12
   && h('span.dots', { ariaHidden: true }, Array.from({ length: instances }, (_, i) => h(i < raised ? 'i.yes' : 'i')));
 
+/** What is left once this one ends. */
+const ended = ({ name, spec }) => {
+  const others = overrides.filter(other => other.name !== name && phase(other) === 'Active' && other.spec.service === spec.service);
+  return others.length ? `It ends within 5 seconds. Still in force on ${spec.service}: ${and(others.map(({ spec }) => `${spec.level} for ${covers(spec)}`))}`
+    : `${spec.service} goes back within 5 seconds`;
+};
+
 const drawChange = change => {
   const { name, spec, status } = change;
   const id = 'change-' + name;
@@ -288,8 +295,8 @@ const drawChange = change => {
     !isPlain && h('p.warn', {}, status.message[0].toUpperCase() + status.message.slice(1)),
     h('.facts', {},
       active && h('span', {}, dots(status), confirmed),
-      active && h('span', {}, h('b', {}, added.toLocaleString()), added === 1 ? ' extra record' : ' extra records'),
-      h('.chips', {}, h('button', { id: id + '-end', ariaLabel: `End ${name} now`, onclick: () => act(() => api.end(space, name), `${spec.service} goes back within 5 seconds`) }, 'End now'))));
+      active && h('span', {}, h('b', {}, added ? added.toLocaleString() : 'No'), added === 1 ? ' extra log record' : ' extra log records', !added && ' yet'),
+      h('.chips', {}, h('button', { id: id + '-end', ariaLabel: `End ${name} now`, onclick: () => act(() => api.end(space, name), ended(change)) }, 'End now'))));
 };
 
 const drawService = service => h('article.service', {},

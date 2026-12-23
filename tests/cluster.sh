@@ -184,6 +184,23 @@ eventually 5 'There are no overrides now.' hitari list
 refused 'no-such-cluster' hitari set shop --level debug --context no-such-cluster
 refused '/no/such/file' hitari set shop --level debug --kubeconfig /no/such/file
 
+step "Ending one says what still holds"
+hitari set stock --as ana --level trace >/dev/null
+hitari set stock --as ana --level debug >/dev/null
+name=$(k get telemetryoverrides -o json | jq -r '.items[] | select(.spec.level == "debug").metadata.name')
+eventually 1 '*still sets stock to trace.' hitari end "$name" --as ana
+k delete telemetryoverrides --all >/dev/null
+
+step "An older resource definition refuses what it doesn't know"
+kubectl patch crd telemetryoverrides.hitari.dev --type=json -p '[{"op": "remove",
+    "path": "/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties/attributes"}]' >/dev/null
+sleep 3
+refused 'definitions in the cluster are older' \
+    hitari set shop --as ana --level debug --where customer.id=42 --wait 1s
+kubectl apply --server-side --force-conflicts -f chart/crds >/dev/null
+sleep 3
+eventually 1 'There are no overrides now.' hitari list
+
 step "Limits hold"
 refused 'no more detail than debug' hitari set shop --as ana --level trace --policy reviewed
 refused 'at most 8h' hitari set shop --level debug --as ana --for 9h

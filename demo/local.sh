@@ -31,7 +31,8 @@ kubectl -n hitari-system rollout restart deploy/hitari-control
 kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f -
 # So that they start again from the new image.
 kubectl -n "$ns" delete pod --all
-kubectl -n "$ns" apply -f tests/cluster.yaml -f examples/policies.yaml
+# The service in Python needs an image of its own, which takes long to build.
+kubectl -n "$ns" apply -f tests/cluster.yaml -f examples/policies.yaml -l 'app!=quotes'
 # Customers 41 to 43 each order something every few seconds.
 kubectl -n "$ns" run orders --image=hitari:test --image-pull-policy=IfNotPresent --command -- bash -c '
     while sleep 0.5; do

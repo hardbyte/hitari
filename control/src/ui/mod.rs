@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hitari_control::crd::{TelemetryOverride, TelemetryOverrideSpec, TelemetryPolicy};
-use kube::api::{DeleteParams, ListParams, PostParams};
+use kube::api::{DeleteParams, ListParams};
 use kube::{Api, Client, ResourceExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -209,11 +209,7 @@ async fn set(
     Json(mut spec): Json<TelemetryOverrideSpec>,
 ) -> Answer {
     spec.requested_by.clone_from(&ui.user);
-    let mut change = TelemetryOverride::new("", spec);
-    change.metadata.name = None;
-    change.metadata.generate_name = Some(crate::prefix(&change.spec.service));
-    let overrides: Api<TelemetryOverride> = Api::namespaced(ui.client.clone(), &namespace);
-    let made = overrides.create(&PostParams::default(), &change).await?;
+    let made = crate::create(&ui.client, &namespace, spec).await?;
     Ok(Json(json!({"name": made.name_any()})))
 }
 

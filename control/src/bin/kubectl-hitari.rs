@@ -19,7 +19,8 @@ use k8s_openapi::api::authentication::v1::SelfSubjectReview;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
-use kube::{Api, Client, Config, ResourceExt};
+use kube::core::Request;
+use kube::{Api, Client, Config, Resource as _, ResourceExt};
 
 /// Sets the log and trace level of a running service for a while, without a restart.
 #[derive(Parser)]
@@ -122,7 +123,18 @@ async fn main() -> ExitCode {
 /// The API server's own words say why it refuses something.
 fn explain(error: &anyhow::Error) -> String {
     match error.downcast_ref::<kube::Error>() {
-        Some(kube::Error::Api(status)) => status.message.clone(),
+        Some(kube::Error::Api(status)) => {
+            let text = &status.message;
+            let is_old = ["unknown field", "reason: Required value"];
+            if is_old.iter().any(|sign| text.contains(sign)) {
+                format!(
+                    "{text}\nThe resource definitions in the cluster are older than this command. \
+                     Upgrade Hītari there, and its definitions first, as Helm leaves them as they are."
+                )
+            } else {
+                text.clone()
+            }
+        }
         _ => format!("{error:#}"),
     }
 }
@@ -163,8 +175,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::End { name } => {
             println!("{place}");
+            let service = overrides.get(&name).await?.spec.service;
             overrides.delete(&name, &DeleteParams::default()).await?;
-            println!("{name} ends. Its instances go back within 5 seconds.");
+            println!("{name} ends within 5 seconds.");
+            // Whoever may end it need not be allowed to list the others.
+            let others = overrides.list(&ListParams::default()).await;
+            for other in others.into_iter().flatten() {
+                let active =
+                    other.status.as_ref().map(|status| status.phase) == Some(Phase::Active);
+                if active && other.spec.service == service && other.name_any() != name {
+                    let (level, other) = (other.spec.level, other.name_any());
+                    println!("{other} still sets {service} to {level}.");
+                }
+            }
             Ok(())
         }
         Command::Approve { name } => {
@@ -276,6 +299,24 @@ fn prefix(service: &str) -> String {
     }
 }
 
+/// Makes an override. A resource definition that lacks one of its fields refuses it. Without
+/// `Strict`, the API server would drop the field, and with it perhaps the condition that keeps the
+/// override to one customer.
+async fn create(
+    client: &Client,
+    namespace: &str,
+    spec: TelemetryOverrideSpec,
+) -> anyhow::Result<TelemetryOverride> {
+    let mut change = TelemetryOverride::new("", spec);
+    change.metadata.name = None;
+    change.metadata.generate_name = Some(prefix(&change.spec.service));
+    let url = TelemetryOverride::url_path(&(), Some(namespace));
+    let body = serde_json::to_vec(&change)?;
+    let mut request = Request::new(url).create(&PostParams::default(), body)?;
+    *request.uri_mut() = format!("{}&fieldValidation=Strict", request.uri()).parse()?;
+    Ok(client.request(request).await?)
+}
+
 async fn set(
     client: &Client,
     overrides: &Api<TelemetryOverride>,
@@ -286,16 +327,13 @@ async fn set(
         policy_ref: Reference { name: asked.policy },
         requested_by: user(client).await?,
         reason: asked.reason,
-        service: asked.service.clone(),
+        service: asked.service,
         level: asked.level,
         targets: asked.target,
         attributes: asked.attribute.into_iter().collect::<BTreeMap<_, _>>(),
         duration: asked.duration,
     };
-    let mut change = TelemetryOverride::new("", spec);
-    change.metadata.name = None;
-    change.metadata.generate_name = Some(prefix(&asked.service));
-    let change = overrides.create(&PostParams::default(), &change).await?;
+    let change = create(client, &place.namespace, spec).await?;
     let name = change.name_any();
     let end = place.command(&format!("end {name}"));
     println!("Made {name}. End it early with: {end}");
@@ -356,7 +394,7 @@ async fn list(
 ) -> anyhow::Result<()> {
     let mut rows = vec![
         [
-            "NAME", "SERVICE", "LEVEL", "WHAT", "BY", "ENDS IN", "STATUS", "REASON",
+            "NAME", "SERVICE", "LEVEL", "WHAT", "BY", "ENDS IN", "ADDED", "STATUS", "REASON",
         ]
         .map(str::to_owned),
     ];
@@ -392,6 +430,7 @@ async fn list(
                 Phase::Active => ends_in(&status),
                 _ => "-".into(),
             },
+            status.added.map_or("-".into(), |added| added.to_string()),
             format!("{}: {}", phase(&status), status.message),
             change.spec.reason.replace(|c: char| c.is_control(), " "),
         ]);
@@ -401,7 +440,7 @@ async fn list(
         return Ok(());
     }
     let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
-    let widths: Vec<_> = (0..8).map(|column| width(column).unwrap_or(0)).collect();
+    let widths: Vec<_> = (0..9).map(|column| width(column).unwrap_or(0)).collect();
     for row in &rows {
         let cells = row.iter().zip(&widths);
         let line: Vec<_> = cells

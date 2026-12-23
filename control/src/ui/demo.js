@@ -54,7 +54,7 @@
       if (age < 1000) continue;
       if (!running) {
         const others = policies[0].services.map(({ name }) => name).join(', ');
-        Object.assign(status, { instances: 0, raised: 0, message: `no instance of ${spec.service} asks what to raise in this namespace, only ${others}` });
+        Object.assign(status, { instances: 0, raised: 0, message: `no instance of ${spec.service} asks for levels in this namespace, only ${others}` });
         continue;
       }
       // Each instance asks every 5 seconds.
