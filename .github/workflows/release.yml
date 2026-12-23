@@ -154,7 +154,7 @@ jobs:
           uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/venv"
           export VIRTUAL_ENV="$RUNNER_TEMP/venv"
           uv pip install ${{ matrix.from }}
-          uv pip install loguru opentelemetry-sdk pytest
+          uv pip install --group python/pyproject.toml:dev
           # Away from the sources, which would be imported instead.
           cp -r python/tests "$RUNNER_TEMP/tests" && cd "$RUNNER_TEMP"
           venv/bin/python -m pytest -p no:logging tests

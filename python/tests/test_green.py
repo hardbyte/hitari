@@ -12,6 +12,15 @@ START = {
     "gevent": "from gevent import monkey; monkey.patch_all()",
     "eventlet": "import eventlet; eventlet.monkey_patch()",
 }
+LIBRARIES = [
+    "gevent",
+    pytest.param(
+        "eventlet",
+        marks=pytest.mark.skipif(
+            sys.version_info < (3, 11), reason="its safe versions of dnspython need Python 3.11"
+        ),
+    ),
+]
 
 SERVICE = """
 import json, logging, os, sys, time
@@ -42,7 +51,7 @@ def run(library, url, *more):
     return json.loads(result.stdout)
 
 
-@pytest.mark.parametrize("library", START)
+@pytest.mark.parametrize("library", LIBRARIES)
 def test_a_control_service_that_does_not_answer_holds_up_nothing(library):
     with socket.create_server(("127.0.0.1", 0)) as silent:
         found = run(library, f"http://127.0.0.1:{silent.getsockname()[1]}")
@@ -50,7 +59,7 @@ def test_a_control_service_that_does_not_answer_holds_up_nothing(library):
     assert not found["is_raised"]
 
 
-@pytest.mark.parametrize("library", START)
+@pytest.mark.parametrize("library", LIBRARIES)
 @pytest.mark.parametrize("fork", [[], ["fork"]], ids=["here", "forked"])
 def test_overrides_are_followed(library, fork, control):
     control.ask(logs="debug")
