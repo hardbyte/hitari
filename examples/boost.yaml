@@ -1,16 +1,15 @@
+# The same as: kubectl hitari up shop --target shop::prices --where customer.id=42 --for 20m \
+#     --reason "customer 42 sees wrong prices"
 apiVersion: hitari.dev/v1alpha1
-kind: SamplingBoost
+kind: LevelBoost
 metadata:
-  generateName: customer-42-
+  generateName: shop-
 spec:
-  allowanceRef:
-    name: look-closer
   requestedBy: ana
-  reason: customer 42 says that the shop is slow
-  match:
-    service: shop
-    attributes:
-      customer.id: "42"
-  samplingPercentage: 100
+  reason: customer 42 sees wrong prices
+  service: shop
+  level: debug
+  targets: ["shop::prices"]
+  attributes:
+    customer.id: "42"
   duration: 20m
-  lookBack: true

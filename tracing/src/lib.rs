@@ -1,117 +1,100 @@
-//! Raises the level of a running service's logs and spans while a Hītari boost asks for it.
+//! Raises the level of a running service's logs and spans for a while, without a restart.
 //!
-//! A service keeps its usual level. The [`Dial`] asks the engines every few seconds whether
-//! a boost wants more from it, and goes back by itself when the boost ends. That works
-//! without the engines too, since each boost comes with its end.
+//! A service keeps its usual level. The [`Dial`] asks Hītari's control service every few
+//! seconds whether a `LevelBoost` wants more from it, and goes back by itself when the boost
+//! ends. That works without the control service too, since each boost comes with its end.
 //!
 //! ```no_run
 //! # use hitari_tracing::Dial;
-//! # use opentelemetry_sdk::logs::SdkLoggerProvider;
 //! use tracing_subscriber::{filter::Targets, prelude::*};
 //!
 //! let usual: Targets = "info,sqlx=warn".parse().unwrap();
-//! let dial = Dial::new("shop", usual.clone());
-//! let logs = SdkLoggerProvider::builder()
-//!     .with_log_processor(dial.marker()) // Before the exporter.
-//!     // .with_batch_exporter(...)
-//!     .build();
-//! let export = opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(&logs);
+//! let dial = Dial::new("shop", usual);
 //! tracing_subscriber::registry()
-//!     .with(export.with_filter(dial.filter()))
+//!     .with(dial.spans())
+//!     .with(tracing_subscriber::fmt::layer().with_filter(dial.filter()))
 //!     // .with(tracing_opentelemetry::layer().with_tracer(...).with_filter(dial.filter()))
+//!     // .with(OpenTelemetryTracingBridge::new(...).with_filter(dial.filter()))
 //!     .init();
-//! dial.follow("http://main-engines.telemetry.svc:8080");
+//! dial.follow("http://hitari-control.hitari-system");
 //! ```
 //!
 //! What a boost adds costs nothing while there is none: `tracing` skips those callsites as
 //! it does for any disabled level. While there is one, each filter lets through at most
 //! [`EXTRA_PER_SECOND`] events and spans more than usual.
+//!
+//! # Boosts for some attributes
+//!
+//! A boost can ask only for what has some attributes, such as `customer.id=42`. These are
+//! fields of an event, or of a span around it that started after the boost. [`Dial::spans`]
+//! keeps track of those spans. A raised span is only judged by the spans around it, because
+//! `tracing` asks about a span before it has values.
 
-use std::hash::{BuildHasher, Hasher, RandomState};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+mod boost;
+mod filter;
+mod follow;
+mod spans;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
-use opentelemetry::InstrumentationScope;
-use opentelemetry::logs::LogRecord;
-use opentelemetry_sdk::error::OTelSdkResult;
-use opentelemetry_sdk::logs::{LogProcessor, SdkLogRecord};
-use serde::Deserialize;
+use tracing::Subscriber;
 use tracing::level_filters::LevelFilter;
-use tracing::subscriber::Interest;
-use tracing::{Event, Level, Metadata};
+use tracing_log::{AsLog, log};
+use tracing_subscriber::Layer;
 use tracing_subscriber::filter::Targets;
-use tracing_subscriber::layer::{Context, Filter};
+use tracing_subscriber::registry::LookupSpan;
 
-/// The attribute on log records that are only there because of a boost. Engines keep these
-/// only where a boost matches, or with a trace that is kept.
-pub const EXTRA: &str = "hitari.extra";
+use boost::Boost;
+pub use filter::DialFilter;
 
 /// How many events and spans a filter lets through each second beyond the usual, unless
 /// [`Dial::with_extra_per_second`] says otherwise.
-pub const EXTRA_PER_SECOND: u64 = 1000;
+pub const EXTRA_PER_SECOND: u32 = 1000;
 
-const ASK_EVERY: Duration = Duration::from_secs(5);
-
-/// What sends the telemetry, and what it is made of. At debug level these log about each
-/// export, which would cause the next one. They are only raised when a boost names them.
-const TRANSPORT: [&str; 7] = ["h2", "hyper", "reqwest", "rustls", "tonic", "tower", "ureq"];
-/// This one is never raised.
-const EXPORTER: &str = "opentelemetry";
-
-/// What an engine says that a boost asks for.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Raise {
-    level: String,
-    #[serde(default)]
-    targets: Vec<String>,
-    /// Unix seconds.
-    expires_at: u64,
-}
-
-impl Raise {
-    fn targets(&self) -> Option<Targets> {
-        let level: LevelFilter = self.level.parse().ok()?;
-        let targets = if self.targets.is_empty() {
-            Targets::new()
-                .with_default(level)
-                .with_targets(TRANSPORT.map(|target| (target, LevelFilter::OFF)))
-        } else {
-            Targets::new().with_targets(self.targets.iter().map(|target| (target, level)))
-        };
-        Some(targets.with_target(EXPORTER, LevelFilter::OFF))
-    }
-}
+/// What is never raised, along with what [`Dial::with_never`] adds. Libraries for HTTP and TLS
+/// log headers, which can hold credentials. They also log about each export of telemetry,
+/// which would cause the next one.
+pub const NEVER: [&str; 8] = [
+    "h2",
+    "hyper",
+    "opentelemetry",
+    "reqwest",
+    "rustls",
+    "tonic",
+    "tower",
+    "ureq",
+];
 
 struct Shared {
     service: String,
+    namespace: String,
     usual: Targets,
-    extra_per_second: u64,
-    /// One for each boost. Something is raised if any of them would let it through.
-    raised: ArcSwap<Vec<Targets>>,
+    never: Vec<String>,
+    extra_per_second: u32,
+    boosts: ArcSwap<Vec<Arc<Boost>>>,
+    usual_log_level: OnceLock<log::LevelFilter>,
     started: Instant,
-    skipped: AtomicU64,
+    /// How many filters there are.
+    outputs: AtomicUsize,
+    /// Whether [`Dial::spans`] is in use.
+    has_spans: AtomicBool,
+    /// Whether the control service has answered.
+    answered: Mutex<bool>,
+    answer: Condvar,
 }
 
 impl Shared {
-    fn is_raised(&self, metadata: &Metadata<'_>) -> bool {
-        let raised = self.raised.load();
-        raised
-            .iter()
-            .any(|targets| targets.would_enable(metadata.target(), metadata.level()))
-    }
-
-    fn is_usual(&self, metadata: &Metadata<'_>) -> bool {
-        self.usual.would_enable(metadata.target(), metadata.level())
-    }
-
-    fn raise(&self, raises: &[Raise]) {
-        let raised: Vec<_> = raises.iter().filter_map(Raise::targets).collect();
-        self.raised.store(Arc::new(raised));
+    fn set(&self, boosts: Vec<Arc<Boost>>) {
+        self.boosts.store(Arc::new(boosts));
         // `tracing` remembers for each callsite whether anything wants it.
         tracing::callsite::rebuild_interest_cache();
+        // The `log` crate has a highest level of its own, which `tracing-subscriber` sets only
+        // when it starts.
+        let usual = *self.usual_log_level.get_or_init(log::max_level);
+        log::set_max_level(usual.max(LevelFilter::current().as_log()));
     }
 }
 
@@ -119,196 +102,93 @@ impl Shared {
 pub struct Dial(Arc<Shared>);
 
 impl Dial {
-    /// `service` is the `service.name` that the engines see. `usual` is what is let through
-    /// at all times.
+    /// `service` is what a boost calls it, best the same as its `service.name`. `usual` is what
+    /// is let through at all times.
+    ///
+    /// The service's Kubernetes namespace comes from `POD_NAMESPACE`, or else from the service
+    /// account that Kubernetes mounts.
     pub fn new(service: impl Into<String>, usual: Targets) -> Self {
         Self(Arc::new(Shared {
             service: service.into(),
+            namespace: follow::namespace(),
             usual,
+            never: NEVER.map(str::to_owned).into(),
             extra_per_second: EXTRA_PER_SECOND,
-            raised: ArcSwap::default(),
+            boosts: ArcSwap::default(),
+            usual_log_level: OnceLock::new(),
             started: Instant::now(),
-            skipped: AtomicU64::new(0),
+            outputs: AtomicUsize::new(0),
+            has_spans: AtomicBool::new(false),
+            answered: Mutex::new(false),
+            answer: Condvar::new(),
         }))
     }
 
-    /// Must be called before any of the other methods.
-    ///
     /// # Panics
     ///
-    /// If a filter or marker was made already.
-    pub fn with_extra_per_second(mut self, limit: u64) -> Self {
-        let shared = Arc::get_mut(&mut self.0).expect("the dial is not in use yet");
-        shared.extra_per_second = limit;
+    /// The methods that start with `with_` panic if a filter or layer was made already.
+    fn with(mut self, change: impl FnOnce(&mut Shared)) -> Self {
+        change(Arc::get_mut(&mut self.0).expect("the dial is not in use yet"));
         self
     }
 
-    /// The filter for a layer that exports. A layer that writes to the console usually keeps
-    /// a filter of its own, so that boosts don't show there.
+    /// The Kubernetes namespace whose boosts are about this service.
+    pub fn with_namespace(self, namespace: impl Into<String>) -> Self {
+        self.with(|shared| shared.namespace = namespace.into())
+    }
+
+    /// Modules that no boost can raise, such as one that logs credentials at trace level. Each
+    /// is the start of a target, as in `RUST_LOG`.
+    pub fn with_never<T: Into<String>>(self, targets: impl IntoIterator<Item = T>) -> Self {
+        self.with(|shared| shared.never.extend(targets.into_iter().map(Into::into)))
+    }
+
+    /// How many events and spans each filter lets through each second beyond the usual.
+    pub fn with_extra_per_second(self, limit: u32) -> Self {
+        self.with(|shared| shared.extra_per_second = limit)
+    }
+
+    /// The filter for a layer that writes or exports. Each layer needs its own.
     pub fn filter(&self) -> DialFilter {
-        DialFilter {
-            shared: self.0.clone(),
-            window: AtomicU64::new(0),
-        }
+        self.filter_with(self.0.usual.clone())
     }
 
-    /// Marks the log records that are only there because of a boost, with [`EXTRA`]. Without
-    /// it, engines keep them like any others.
-    pub fn marker(&self) -> Marker {
-        Marker(self.0.clone())
+    /// A filter with another usual level, for a layer that usually writes more or less than the
+    /// others.
+    pub fn filter_with(&self, usual: Targets) -> DialFilter {
+        DialFilter::new(self.0.clone(), usual)
     }
 
-    /// Asks the engines at `url` what to raise, from a thread of its own, for as long as a
-    /// filter or marker exists. Only `http` is supported.
+    /// Keeps track of the spans that have attributes which a boost asks for. It writes
+    /// nothing. Without it, such a boost only finds events that have the attributes themselves.
+    pub fn spans<S>(&self) -> impl Layer<S> + use<S>
+    where
+        S: Subscriber + for<'a> LookupSpan<'a>,
+    {
+        self.0.has_spans.store(true, Relaxed);
+        spans::layer(self.0.clone())
+    }
+
+    /// Asks the control service at `url` what to raise, from a thread of its own, for as long
+    /// as a filter or layer exists. Only `http` is supported.
     pub fn follow(&self, url: &str) {
         let url = format!("{}/levels", url.trim_end_matches('/'));
         let shared = Arc::downgrade(&self.0);
         let thread = std::thread::Builder::new().name("hitari-dial".into());
-        if let Err(error) = thread.spawn(move || follow(&shared, &url)) {
+        if let Err(error) = thread.spawn(move || follow::follow(&shared, &url)) {
             tracing::warn!(%error, "Boosts can't raise the level of this service");
         }
     }
-}
 
-fn follow(shared: &Weak<Shared>, url: &str) {
-    // So that a boost can show how many instances of the service it reached. Each hasher of
-    // the standard library starts from random keys.
-    let instance = format!("{:016x}", RandomState::new().build_hasher().finish());
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(2)))
-        // Engines are close by, and not behind a proxy that is meant for the internet.
-        .proxy(None)
-        .build()
-        .new_agent();
-    let mut asked: Vec<Raise> = Vec::new();
-    let mut in_force: Vec<Raise> = Vec::new();
-    let mut reached = true;
-    while let Some(shared) = shared.upgrade() {
-        let ask = agent.get(url).query("service", &shared.service);
-        let reply = ask.query("instance", &instance).call();
-        match reply.and_then(|mut reply| reply.body_mut().read_json()) {
-            Ok(raises) => {
-                asked = raises;
-                reached = true;
-            }
-            // What was asked for before stays, until its end.
-            Err(error) => {
-                if std::mem::take(&mut reached) {
-                    tracing::warn!(%error, "Can't ask the engines about boosts, trying again");
-                }
-            }
-        }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        asked.retain(|raise| raise.expires_at > now.as_secs());
-        if asked != in_force {
-            in_force.clone_from(&asked);
-            shared.raise(&in_force);
-            tracing::info!(raised = ?in_force, "Changed the level of this service's telemetry");
-        }
-        let skipped = shared.skipped.swap(0, Relaxed);
-        if skipped > 0 {
-            tracing::warn!(skipped, "A boost asked for more than the limit per second");
-        }
-        drop(shared);
-        let next_end = in_force
-            .iter()
-            .map(|raise| Duration::from_secs(raise.expires_at).saturating_sub(now))
-            .min();
-        std::thread::sleep(next_end.unwrap_or(ASK_EVERY).min(ASK_EVERY));
-    }
-}
-
-/// See [`Dial::filter`].
-pub struct DialFilter {
-    shared: Arc<Shared>,
-    /// The second it is about, in the upper half, and how much was let through in it.
-    window: AtomicU64,
-}
-
-impl DialFilter {
-    fn has_room(&self) -> bool {
-        let second = self.shared.started.elapsed().as_secs() << 32;
-        let limit = self.shared.extra_per_second;
-        let taken = self.window.fetch_update(Relaxed, Relaxed, |window| {
-            let used = match window >> 32 == second >> 32 {
-                true => window & u64::from(u32::MAX),
-                false => 0,
-            };
-            (used < limit).then_some(second | (used + 1))
-        });
-        if taken.is_err() {
-            self.shared.skipped.fetch_add(1, Relaxed);
-        }
-        taken.is_ok()
-    }
-}
-
-impl<S> Filter<S> for DialFilter {
-    fn callsite_enabled(&self, metadata: &'static Metadata<'static>) -> Interest {
-        if self.shared.is_usual(metadata) {
-            Interest::always()
-        } else if self.shared.is_raised(metadata) {
-            Interest::sometimes()
-        } else {
-            Interest::never()
-        }
-    }
-
-    fn enabled(&self, metadata: &Metadata<'_>, _: &Context<'_, S>) -> bool {
-        // Events are counted in `event_enabled`, as this is also called to only ask.
-        self.shared.is_usual(metadata)
-            || self.shared.is_raised(metadata) && (!metadata.is_span() || self.has_room())
-    }
-
-    fn event_enabled(&self, event: &Event<'_>, _: &Context<'_, S>) -> bool {
-        self.shared.is_usual(event.metadata()) || self.has_room()
-    }
-
-    fn max_level_hint(&self) -> Option<LevelFilter> {
-        let raised = self.shared.raised.load();
-        let all = raised.iter().chain([&self.shared.usual]);
-        all.flat_map(|targets| {
-            let named = targets.iter().map(|(_, level)| level);
-            named.chain(targets.default_level())
-        })
-        .max()
-    }
-}
-
-/// See [`Dial::marker`].
-pub struct Marker(Arc<Shared>);
-
-impl std::fmt::Debug for Marker {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Marker")
-    }
-}
-
-impl LogProcessor for Marker {
-    fn emit(&self, record: &mut SdkLogRecord, scope: &InstrumentationScope) {
-        let Some(severity) = record.severity_number() else {
-            return;
-        };
-        let level = match severity as i32 {
-            ..=4 => Level::TRACE,
-            5..=8 => Level::DEBUG,
-            9..=12 => Level::INFO,
-            13..=16 => Level::WARN,
-            _ => Level::ERROR,
-        };
-        let target = record.target().map_or(scope.name(), |target| target);
-        if !self.0.usual.would_enable(target, &level) {
-            record.add_attribute(EXTRA, true);
-        }
-    }
-
-    fn force_flush(&self) -> OTelSdkResult {
-        Ok(())
-    }
-
-    fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
-        Ok(())
+    /// Blocks until the control service has answered [`Dial::follow`] once, or for `at_most`
+    /// this long. A service that calls this before it starts its work shows the detail of its
+    /// start too, which helps with one that keeps crashing. Returns whether there was an answer.
+    pub fn wait(&self, at_most: Duration) -> bool {
+        let answered = self.0.answered.lock().unwrap();
+        let waited = self
+            .0
+            .answer
+            .wait_timeout_while(answered, at_most, |answered| !*answered);
+        *waited.unwrap().0
     }
 }

@@ -1,17 +1,16 @@
-images:
-  operator: hitari:latest
-  # For gateways that name no image of their own.
-  engine: hitari:latest
-  arrowEngine: hitari-arrow:latest
-  pullPolicy: IfNotPresent
+image: hitari:latest
+imagePullPolicy: IfNotPresent
 
 resources:
   requests:
     cpu: 20m
-    memory: 64Mi
+    memory: 32Mi
   limits:
-    memory: 256Mi
+    memory: 128Mi
 
-# Checks who asks for a boost and who approves it. Without it, anyone who may
-# create a SamplingBoost can use every SamplingAllowance in its namespace.
+# How long boosts stay after their end.
+retention: 3d
+
+# Checks who asks for a boost, who approves it and who ends it. Without it, anyone who may
+# create a LevelBoost can use every LevelAllowance in its namespace.
 admission: true

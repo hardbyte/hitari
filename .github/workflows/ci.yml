@@ -25,44 +25,20 @@ jobs:
       - run: cargo test --workspace --locked
       - name: The chart has the current resource definitions
         run: |
-          cargo run --locked -p hitari-operator --bin crdgen > chart/crds/hitari.yaml
-          git diff --exit-code chart/crds
-
-  arrow-engine:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-            arrow-engine/target
-          key: arrow-${{ hashFiles('arrow-engine/Cargo.lock') }}
-      - run: cargo fmt --check --manifest-path arrow-engine/Cargo.toml
-      - run: cargo build --locked --manifest-path arrow-engine/Cargo.toml
-      - run: cargo test --locked --test control
-        env:
-          ENGINE: arrow
-          ARROW_ENGINE: arrow-engine/target/debug/arrow-engine
+          cargo run --locked -p hitari-control --bin crdgen > chart/crds/hitari.yaml
+          cargo run --locked -p hitari-operator --bin gateway-crdgen > gateway/chart/crds/hitari.yaml
+          git diff --exit-code chart/crds gateway/chart/crds
 
   cluster:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t hitari:test .
-      - run: docker build -t hitari-arrow:test --build-arg MANIFEST=arrow-engine/Cargo.toml .
+      - run: docker run --rm -v "$PWD:/out" hitari:test cp /usr/local/bin/kubectl-hitari /out/
       - run: kind create cluster
-      # For the collector that the tests put in front.
-      - run: docker pull grafana/alloy:v1.23.0
-      - run: kind load docker-image hitari:test hitari-arrow:test grafana/alloy:v1.23.0
-      - run: tests/cluster.sh
+      - run: kind load docker-image hitari:test
+      - run: kubectl wait node --all --for=condition=Ready --timeout=120s
       - run: tests/cluster.sh
         env:
-          ENGINE: Arrow
-      - run: tests/chaos.sh
-      - run: tests/chaos.sh
-        env:
-          ENGINE: Arrow
+          HITARI: ./kubectl-hitari

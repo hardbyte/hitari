@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
-# Tests the operator on the cluster of the current kubectl context, which must be a kind
-# cluster with the images hitari:test and hitari-arrow:test. ENGINE is Small or Arrow.
+# Tests live levels on the cluster of the current kubectl context, which must be a kind
+# cluster with the image hitari:test. HITARI is the command line tool.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ENGINE=${ENGINE:-Small}
-ns=hitari-test-$RANDOM
+HITARI=${HITARI:-target/release/kubectl-hitari}
+ns=levels-test-$RANDOM
 case $(kubectl config current-context) in
 kind-*) ;;
 *) echo "not a kind cluster" >&2 && exit 1 ;;
 esac
 
 k() { kubectl -n "$ns" "$@"; }
+hitari() { "$HITARI" -n "$ns" "$@"; }
 step() { printf '\n== %s\n' "$*"; }
 fail() {
     echo "FAILED: $*" >&2
-    k get samplinggateways,samplingpolicies,samplingboosts -o wide >&2
-    kubectl -n hitari-system logs deploy/hitari-operator --tail=8 | cut -c1-400 >&2
+    k get levelboosts -o wide >&2
+    kubectl -n hitari-system logs deploy/hitari-control --tail=8 | cut -c1-400 >&2
     exit 1
 }
 # eventually <seconds> <expected pattern> <command...>
@@ -24,10 +25,11 @@ eventually() {
     local seconds=$1 pattern=$2 got='' end
     shift 2
     end=$((SECONDS + seconds))
-    while [ $SECONDS -lt $end ]; do
+    while :; do
         got=$("$@" 2>&1) || true
         # shellcheck disable=SC2053
-        [[ $got == $pattern ]] && echo "ok: ${got:0:150}" && return
+        [[ $got == $pattern ]] && echo "ok: ${got:0:200}" && return
+        [ $SECONDS -lt $end ] || break
         sleep 0.5
     done
     fail "$* gave '$got', not $pattern"
@@ -38,167 +40,157 @@ refused() {
     shift
     if got=$("$@" 2>&1); then fail "$* was not refused"; fi
     [[ $got == *"$text"* ]] || fail "'$got' does not say '$text'"
-    echo "ok: ${got:0:220}"
+    echo "ok: $(tail -1 <<<"$got" | cut -c1-220)"
 }
 boost() { # boost <name> <user> <spec as JSON>
     k create --as="$2" -f - <<EOF
-{"apiVersion": "hitari.dev/v1alpha1", "kind": "SamplingBoost", "metadata": {"name": "$1"},
- "spec": $(jq -c --arg by "$2" '{requestedBy: $by, reason: "a test"} + .' <<<"$3")}
+{"apiVersion": "hitari.dev/v1alpha1", "kind": "LevelBoost", "metadata": {"name": "$1"},
+ "spec": $(jq -c --arg by "$2" '{requestedBy: $by, reason: "a test", service: "shop"} + .' <<<"$3")}
 EOF
 }
-phase() { k get samplingboost "$1" -o jsonpath='{.status.phase}: {.status.message}'; }
-status() { k get samplingboost "$1" -o json | jq -r ".status.$2"; }
-applied() {
-    k get samplingpolicy "$1" \
-        -o jsonpath='{.status.conditions[0].reason}: {.status.conditions[0].message}'
-}
-in_force() {
-    k get configmap main-engines -o json | jq -c '.data["policies.json"] | fromjson
-        | .set.policies | map_values(.samplingPercentage | floor)'
-}
+phase() { k get levelboost "$1" -o jsonpath='{.status.phase}: {.status.message}'; }
+status() { k get levelboost "$1" -o json | jq -r ".status.$2"; }
 decide() { # decide <boost> <user> <approved>
-    k patch samplingboost "$1" --as="$2" --subresource=status --type=merge \
+    k patch levelboost "$1" --as="$2" --subresource=status --type=merge \
         -p "{\"status\": {\"decision\": {\"approved\": $3, \"by\": \"$2\"}}}"
 }
-arrived() { k logs load --tail=1 | grep -o '{.*}'; }
-customer='"match": {"service": "shop", "attributes": {"customer.id": "42"}}, "samplingPercentage": 100'
-plain='"match": {"service": "shop", "spanName": "step-1"}'
+order() { # order <customer> <number>
+    # The image has no curl.
+    k exec shop-client -- bash -c 'for i in $(seq 1 '"$2"'); do
+        exec 3<>/dev/tcp/shop/3000
+        printf "GET /orders/'"$1"' HTTP/1.1\r\nhost: shop\r\nx-customer-id: '"$1"'\r\nconnection: close\r\n\r\n" >&3
+        cat <&3 >/dev/null
+    done'
+}
+# written <app> <jq condition>: how many such records its instances have written
+written() { k logs -l "app=$1" --tail=-1 | jq -R 'fromjson? // empty' | jq -s "[.[] | select($2)] | length"; }
+debug='.level == "DEBUG" and .target == "shop::prices"'
 
 step "Install"
 helm upgrade --install hitari chart -n hitari-system --create-namespace --wait \
-    --set images.operator=hitari:test,images.engine=hitari:test \
-    --set images.arrowEngine=hitari-arrow:test >/dev/null
+    --set image=hitari:test >/dev/null
+kubectl -n hitari-system rollout restart deploy/hitari-control >/dev/null
+kubectl -n hitari-system rollout status deploy/hitari-control --timeout=60s | tail -1
 kubectl create namespace "$ns" >/dev/null
 trap 'kubectl delete namespace "$ns" --wait=false >/dev/null' EXIT
-k create configmap alloy --from-literal=config.alloy="$(
-    sed -e 's/hostname = "engine"/hostname = "main-engines"/' \
-        -e '0,/traces = \[/s//&\n\t\t\totelcol.exporter.otlp.look_back.input,/' config/alloy.alloy
-    cat config/look-back.alloy)"
-k apply -f tests/cluster/load.yaml -f tests/cluster/tempo.yaml -f examples/allowances.yaml
-sed "s/engine: Small/engine: $ENGINE/; s/^  replicas: 2/  trial: 8s\n&/" examples/gateway.yaml |
-    k apply -f -
+k apply -f tests/cluster.yaml -f examples/allowances.yaml >/dev/null
+k run shop-client --image=hitari:test --image-pull-policy=IfNotPresent --command -- sleep infinity >/dev/null
+k rollout status deploy/shop --timeout=60s | tail -1
+k wait pod --all --for=condition=Ready --timeout=60s >/dev/null
+pods=$(k get pods -l app=shop -o jsonpath='{.items[*].metadata.name}')
+sleep 5 # Each instance has asked.
+order 41 5
+eventually 1 0 written shop "$debug"
 
-step "The engines run and forward errors"
-eventually 90 2 k get samplinggateway main -o jsonpath='{.status.readyEngines}'
-eventually 60 'Applied: *' applied errors
-eventually 60 '*"errors":[1-9]*' arrived
+step "One customer is raised on every instance, without a restart"
+start=$SECONDS
+hitari up shop --as ana --target shop::prices --where customer.id=42 --for 40s --reason "a test" |
+    tee /tmp/up.$$
+echo "ok: took $((SECONDS - start)) s"
+[ $((SECONDS - start)) -le 15 ] || fail "too slow"
+grep -q 'raised on 2 of 2 instances' /tmp/up.$$ || fail "not confirmed"
+order 41 10
+order 42 10
+# Three items in each order.
+eventually 5 30 written shop "$debug"
+eventually 1 30 written shop "$debug and .span[\"customer.id\"] == \"42\""
+eventually 1 0 written shop '.fields.card != null'
+hitari list
+eventually 1 '*shop::prices customer.id=42*ana*raised on 2 of 2*a test*' hitari list
+name=$(k get levelboosts -o jsonpath='{.items[0].metadata.name}')
+eventually 8 30 status "$name" added
+eventually 45 'Ended: its time is over' phase "$name"
+order 42 5
+eventually 1 30 written shop "$debug"
+[ "$pods" = "$(k get pods -l app=shop -o jsonpath='{.items[*].metadata.name}')" ] ||
+    fail "the shop was restarted"
+eventually 1 'Nothing is raised.' hitari list
 
-step "A boost goes through its trial, looks back and ends by itself"
-boost look ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $customer,
-    \"duration\": \"35s\", \"lookBack\": true}"
-eventually 20 'Trial: runs*' phase look
-eventually 30 'Active: *' phase look
-eventually 15 '[1-9]*' status look recovered.traces
-eventually 20 '[1-9]*' status look matched
-eventually 40 'Ended: *' phase look
-eventually 10 '{"policy/errors":100}' in_force
+step "It says when a boost has no effect"
+refused 'only shop, stock' hitari up shpo --as ana --reason typo --wait 12s
+boost odd ana '{"targets": ["h2"]}'
+eventually 15 'Active: raised on 2 of 2 instances, but this service never raises h2' phase odd
+hitari end odd --as ana
 
 step "Limits hold"
-for spec in '"decides": "traces", "match": {"service": "stock"}, "samplingPercentage": 50' \
-    "$customer, \"duration\": \"3h\"" "$customer, \"skipTrial\": true"; do
-    k delete samplingboost over --ignore-not-found >/dev/null
-    boost over ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $spec}" >/dev/null
-    eventually 10 'Denied: *' phase over
-done
-boost much ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $plain, \"samplingPercentage\": 100}"
-eventually 20 'Failed: would keep *over the limit*' phase much
+refused 'no more detail than debug' hitari up shop --as ana --reason x --level trace
+refused 'at most 8h' hitari up shop --as ana --reason x --for 9h
+refused 'more than 7 days' hitari up shop --as ana --reason x --for 100000y
+refused 'does not allow to raise shop::cards' hitari up shop --as ana --reason x -t shop::cards
+refused 'no LevelAllowance other here' hitari up shop --reason x --allowance other
+order 42 2
+eventually 1 0 written shop '.fields.card != null'
 
-step "A boost raises the level of a service that runs"
-shop() { kubectl get --raw "/api/v1/namespaces/$ns/services/shop:3000/proxy/orders/1" 2>/dev/null; }
-extra() { shop >/dev/null; arrived | jq .extra_logs; }
-eventually 30 'order 1 is ready' shop
-sleep 8 # What it logged so far is decided, exported and counted.
-eventually 1 0 extra
-boost loud ana '{"allowanceRef": {"name": "look-closer"}, "decides": "logs",
-    "match": {"service": "shop"}, "samplingPercentage": 100, "level": "trace", "targets": ["shop"],
-    "duration": "40s"}'
-eventually 40 '[1-9]*' extra
-eventually 15 '1' status loud instances
-eventually 60 'Ended: *' phase loud
-sleep 12 # The same, and the service goes back within 5 seconds.
-before=$(extra)
-sleep 12
-[ "$(extra)" = "$before" ] || fail "the shop still sends more than usual"
-echo "ok: $before extra log records, and no more after its end"
-
-step "Only the right people ask and approve"
-allowance='"allowanceRef": {"name": "incident"}'
-refused 'dan may not use' boost x dan "{$allowance, $customer}"
-refused 'requestedBy must be ana' boost x ana "{$allowance, $customer, \"requestedBy\": \"ben\"}"
-boost asked ana "{$allowance, $customer, \"skipTrial\": true}"
+step "Only the right people ask, approve and end"
+trace='"allowanceRef": {"name": "trace"}, "level": "trace"'
+refused 'dan may not use' boost x dan '{}'
+refused 'requestedBy must be ana' boost x ana '{"requestedBy": "ben"}'
+refused 'kubectl hitari approve' hitari up shop --as ana --reason x --allowance trace --level trace --wait 4s
+k delete levelboosts --all >/dev/null
+boost asked ana "{$trace}"
 eventually 10 'PendingApproval: *' phase asked
-eventually 10 '[1-9]*' status asked preview.wouldKeep
-refused "can't be edited" k patch samplingboost asked --type=merge -p '{"spec": {"samplingPercentage": 1}}'
-refused 'someone else' decide asked ana true
+refused "can't be edited" k patch levelboost asked --type=merge -p '{"spec": {"level": "info"}}'
+refused 'someone else' k patch levelboost asked --subresource=status --type=merge \
+    --as=ana --as-group=system:masters \
+    -p '{"status": {"decision": {"approved": true, "by": "ana"}}}'
 refused 'dan may not approve' decide asked dan true
-refused 'only the operator' k patch samplingboost asked --as=ben --subresource=status \
+refused 'only the control service' k patch levelboost asked --as=ben --subresource=status \
     --type=merge -p '{"status": {"phase": "Active"}}'
-refused 'decision.by must be ben' k patch samplingboost asked --as=ben --subresource=status \
+refused 'decision.by must be ben' k patch levelboost asked --as=ben --subresource=status \
     --type=merge -p '{"status": {"decision": {"approved": true, "by": "ana"}}}'
-decide asked ben true
-# It skips the trial.
-eventually 6 'Active: *' phase asked
-boost unwanted ana "{$allowance, $customer}"
+hitari approve asked --as ben
+eventually 15 'Active: raised on 2 of 2*' phase asked
+order 41 1
+eventually 5 '[1-9]*' written shop '.level == "TRACE"'
+refused 'only ana or an approver' hitari end asked --as agent
+hitari end asked --as ben
+boost unwanted ana "{$trace}"
 eventually 10 'PendingApproval: *' phase unwanted
-decide unwanted ben false
-eventually 10 'Denied: denied by ben' phase unwanted
+hitari deny unwanted --as ben --reason "use debug"
+eventually 10 'Denied: denied by ben: use debug' phase unwanted
 
-step "Deleting a boost ends it"
-eventually 10 '*"boost/asked":100*' in_force
-k delete samplingboost asked --as=ana
-eventually 5 '{"policy/errors":100}' in_force
+step "One person can't take the places of others"
+for i in 1 2 3 4 5 6; do boost "agent-$i" agent '{"service": "stock"}' >/dev/null; done
+eventually 10 'Pending: agent has 5 boosts in force*' phase agent-6
+boost hers ana '{"service": "stock"}'
+eventually 15 'Active: raised on 1 of 1*' phase hers
+hitari end agent-1 --as agent
+eventually 15 'Active: raised on 1 of 1*' phase agent-6
+k delete levelboosts --all >/dev/null
 
-step "A lasting policy that keeps too much is not applied, and the last good one stays"
-policy() {
-    k apply -f - <<EOF
-{"apiVersion": "hitari.dev/v1alpha1", "kind": "SamplingPolicy", "metadata": {"name": "books"},
- "spec": {"gatewayRef": {"name": "main"}, "match": {"spanName": "GET /books/{id}"}, "samplingPercentage": $1}}
-EOF
-}
-policy 10
-eventually 30 'Applied: *' applied books
-policy 90
-eventually 20 'Refused: would keep*' applied books
-eventually 5 '{"policy/books":10,"policy/errors":100}' in_force
-policy 12
-eventually 30 'Applied: *' applied books
-eventually 5 '{"policy/books":12,"policy/errors":100}' in_force
+step "An instance that starts later takes it up, from its first record on"
+hitari up shop --as ana --reason "a test" --for 5m >/dev/null
+k rollout restart deploy/shop >/dev/null
+k rollout status deploy/shop --timeout=60s | tail -1
+eventually 25 2 written shop '.fields.message == "Starts"'
+eventually 20 '*raised on 2 of 2 instances*' hitari list
+k delete levelboosts --all >/dev/null
 
-step "A boost ends while the operator is down"
-boost unattended ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $customer, \"duration\": \"30s\"}"
-eventually 25 'Active: *' phase unattended
-kubectl -n hitari-system scale deploy/hitari-operator --replicas=0 >/dev/null
-kubectl -n hitari-system wait --for=delete pod -l app.kubernetes.io/name=hitari-operator \
-    --timeout=60s
-sleep 28 # The boost ends, and the engines decide on what came before.
-before=$(arrived | jq .customer)
-sleep 11
-after=$(arrived | jq .customer)
-# One customer trace each second, of which the baseline keeps 5% and `books` 12%.
-[ $((after - before)) -le 5 ] || fail "still kept $((after - before)) customer traces"
-echo "ok: kept $((after - before)) of about 10 customer traces"
-eventually 1 'Active: *' phase unattended
-kubectl -n hitari-system scale deploy/hitari-operator --replicas=1 >/dev/null
-eventually 40 'Ended: *' phase unattended
-eventually 10 '{"policy/books":12,"policy/errors":100}' in_force
+step "The control service is away"
+hitari up shop --as ana --reason "a test" --for 40s >/dev/null
+kubectl -n hitari-system scale deploy/hitari-control --replicas=0 >/dev/null
+kubectl -n hitari-system wait --for=delete pod -l app.kubernetes.io/name=hitari-control --timeout=60s
+before=$(written shop "$debug")
+order 42 1
+eventually 5 $((before + 3)) written shop "$debug"
+name=$(k get levelboosts -o jsonpath='{.items[0].metadata.name}')
+while [ "$(date +%s)" -le "$(date -d "$(status "$name" expiresAt)" +%s)" ]; do sleep 0.5; done
+sleep 1
+order 42 1
+sleep 1
+eventually 1 $((before + 3)) written shop "$debug"
+kubectl -n hitari-system scale deploy/hitari-control --replicas=1 >/dev/null
+eventually 40 'Ended: *' phase "$name"
 
-step "Nothing was cut in pieces"
-eventually 1 '*"incomplete":0,*"repeated":0*' arrived
+step "The control service can do nothing else"
+account=system:serviceaccount:hitari-system:hitari-control
+for what in 'get secrets' 'list pods' 'patch deployments' 'create levelboosts.hitari.dev'; do
+    # shellcheck disable=SC2086
+    eventually 1 'no*' kubectl auth can-i $what --as=$account -A
+done
 
-step "A boost looks back in Tempo, past what the engines remember"
-k rollout restart deploy/main-engines
-k rollout status deploy/main-engines --timeout=120s | tail -1
-k patch samplinggateway main --type=merge -p \
-    '{"spec": {"lookBack": {"tempo": {"url": "http://tempo:3200", "tenant": "recent"}}}}'
-before=$(arrived | jq .customer)
-boost older ana "{\"allowanceRef\": {\"name\": \"look-closer\"}, $customer, \"lookBack\": true}"
-eventually 40 'Active: *' phase older
-# There was one of these traces each second since the start, minutes ago.
-eventually 60 '{*"done":true,"traces":[1-9][0-9][0-9]}' status older 'fromTempo | tojson'
-eventually 1 'Active: in force on every engine' phase older
-echo "ok: from memory $(status older 'recovered | tojson')"
-sleep 3
-after=$(arrived | jq .customer)
-[ $((after - before)) -gt 80 ] || fail "only $((after - before)) old traces arrived"
-echo "ok: $((after - before)) old traces arrived"
-printf '\nAll passed with the engine %s\n' "$ENGINE"
+step "A namespace with boosts can be deleted"
+boost last ana '{}'
+trap - EXIT
+kubectl delete namespace "$ns" --timeout=60s
+printf '\nAll passed\n'

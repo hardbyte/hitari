@@ -1,48 +1,9 @@
 [workspace]
+resolver = "3"
 # The OTel Arrow crates turn on features of shared dependencies that break the other
 # binaries, such as a reqwest without a TLS provider, so they are built apart.
-exclude = ["arrow-engine"]
-members = ["operator", "tracing"]
-
-[package]
-name = "hitari"
-version = "0.1.0"
-edition = "2024"
-license = "Apache-2.0"
-publish = false
-
-[features]
-# Schemas of the policy types, for the operator's resources.
-schema = ["dep:schemars"]
-
-[dependencies]
-anyhow = "1"
-arc-swap = "1"
-axum = "0.8"
-futures = "0.3"
-hitari-tracing = { path = "tracing" }
-opentelemetry = "0.33"
-opentelemetry-appender-tracing = "0.33"
-opentelemetry-http = "0.33"
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "logs", "trace"] }
-opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "trace"] }
-opentelemetry_sdk = { version = "0.33", features = ["logs", "trace"] }
-prost = "0.14"
-rand = "0.10"
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
-schemars = { version = "1", optional = true }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["full"] }
-tonic = { version = "0.14", features = ["gzip"] }
-tracing = "0.1"
-tracing-opentelemetry = "0.34"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ureq = { version = "3", default-features = false }
-
-[dev-dependencies]
-proptest = "1"
-stateright = "0.31"
+exclude = ["gateway/arrow-engine"]
+members = ["control", "demo", "gateway", "gateway/operator", "tracing"]
 
 [profile.release]
 debug = 1

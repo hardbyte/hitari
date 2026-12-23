@@ -1,0 +1,113 @@
+# A shop with two instances, and its stock service.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: shop
+  template:
+    metadata:
+      labels:
+        app: shop
+    spec:
+      terminationGracePeriodSeconds: 0
+      containers:
+        - name: shop
+          image: hitari:test
+          command: [shop]
+          env:
+            - name: LEVELS_URL
+              value: http://hitari-control.hitari-system
+            - name: STOCK_URL
+              value: http://stock:3001
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+spec:
+  selector:
+    app: shop
+  ports:
+    - port: 3000
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: stock
+  labels:
+    app: stock
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: stock
+      image: hitari:test
+      command: [stock]
+      env:
+        - name: LEVELS_URL
+          value: http://hitari-control.hitari-system
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stock
+spec:
+  selector:
+    app: stock
+  ports:
+    - port: 3001
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: requesters
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hitari-requester
+subjects:
+  - kind: User
+    name: ana
+    apiGroup: rbac.authorization.k8s.io
+  - kind: User
+    name: agent
+    apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: approvers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hitari-approver
+subjects:
+  - kind: User
+    name: ben
+    apiGroup: rbac.authorization.k8s.io
+---
+# Dan may write the resources, but may neither use nor approve anything.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: writer
+rules:
+  - apiGroups: [hitari.dev]
+    resources: [levelboosts, levelboosts/status]
+    verbs: [get, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: writers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: writer
+subjects:
+  - kind: User
+    name: dan
+    apiGroup: rbac.authorization.k8s.io

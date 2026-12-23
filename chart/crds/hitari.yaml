@@ -3,7 +3,7 @@
   "apiVersion": "apiextensions.k8s.io/v1",
   "kind": "CustomResourceDefinition",
   "metadata": {
-    "name": "samplinggateways.hitari.dev"
+    "name": "levelallowances.hitari.dev"
   },
   "spec": {
     "group": "hitari.dev",
@@ -11,520 +11,22 @@
       "categories": [
         "hitari"
       ],
-      "kind": "SamplingGateway",
-      "plural": "samplinggateways",
-      "singular": "samplinggateway"
+      "kind": "LevelAllowance",
+      "plural": "levelallowances",
+      "singular": "levelallowance"
     },
     "scope": "Namespaced",
     "versions": [
       {
         "additionalPrinterColumns": [
           {
-            "jsonPath": ".status.readyEngines",
-            "name": "Engines",
-            "type": "integer"
-          },
-          {
-            "jsonPath": ".status.version",
-            "name": "Version",
-            "type": "integer"
-          },
-          {
-            "jsonPath": ".spec.baseline.traces",
-            "name": "Traces",
-            "type": "number"
-          },
-          {
-            "jsonPath": ".spec.baseline.logs",
-            "name": "Logs",
-            "type": "number"
-          }
-        ],
-        "name": "v1alpha1",
-        "schema": {
-          "openAPIV3Schema": {
-            "description": "Auto-generated derived type for SamplingGatewaySpec via `CustomResource`",
-            "properties": {
-              "spec": {
-                "description": "A tail sampling gateway: the engines, and what they sample when no policy matches.",
-                "properties": {
-                  "baseline": {
-                    "default": {
-                      "logs": 100.0,
-                      "traces": 5.0
-                    },
-                    "description": "Sampling percentages for what no policy matches.",
-                    "properties": {
-                      "logs": {
-                        "default": 100.0,
-                        "format": "double",
-                        "type": "number"
-                      },
-                      "traces": {
-                        "default": 5.0,
-                        "format": "double",
-                        "type": "number"
-                      }
-                    },
-                    "type": "object"
-                  },
-                  "decisionWait": {
-                    "default": "5s",
-                    "description": "How long an engine waits for a trace to finish.",
-                    "type": "string"
-                  },
-                  "engine": {
-                    "default": "Small",
-                    "enum": [
-                      "Small",
-                      "Arrow"
-                    ],
-                    "type": "string"
-                  },
-                  "forwardTo": {
-                    "description": "Where the engines export what is sampled, as an OTLP/gRPC URL.",
-                    "pattern": "^https?://[^\\s\"]+$",
-                    "type": "string"
-                  },
-                  "image": {
-                    "description": "The image with the engine. The operator has a default.",
-                    "nullable": true,
-                    "type": "string"
-                  },
-                  "lookBack": {
-                    "default": {
-                      "tempo": null
-                    },
-                    "description": "Where boosts look back. Without it, only in the engines' memory.",
-                    "properties": {
-                      "tempo": {
-                        "description": "A Tempo that holds every trace for a while. The collectors have to send them there.",
-                        "nullable": true,
-                        "properties": {
-                          "hours": {
-                            "default": 24,
-                            "description": "How far to look back, in hours. It should be what the tenant retains.",
-                            "minimum": 1.0,
-                            "type": "integer"
-                          },
-                          "maxTraces": {
-                            "default": 10000,
-                            "description": "The most traces that one policy brings back. The newest come first.",
-                            "minimum": 0.0,
-                            "type": "integer"
-                          },
-                          "tenant": {
-                            "description": "The tenant that holds everything.",
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          "url": {
-                            "description": "The HTTP address of its query frontend, such as `http://tempo:3200`.",
-                            "pattern": "^http://[^\\s\"]+$",
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "url"
-                        ],
-                        "type": "object"
-                      }
-                    },
-                    "type": "object"
-                  },
-                  "maxShare": {
-                    "default": 0.5,
-                    "description": "The largest share, from 0 to 1, that a change may keep of traces or of log records.\nA higher baseline replaces it.",
-                    "format": "double",
-                    "maximum": 1.0,
-                    "minimum": 0.0,
-                    "type": "number"
-                  },
-                  "memoryMib": {
-                    "default": 1024,
-                    "description": "Memory of each engine, in MiB. Half of it is for what waits for a decision or for the\nbackend, and a quarter for what was dropped and can be recovered.",
-                    "minimum": 256.0,
-                    "type": "integer"
-                  },
-                  "replicas": {
-                    "default": 2,
-                    "format": "int32",
-                    "minimum": 1.0,
-                    "type": "integer"
-                  },
-                  "resources": {
-                    "description": "ResourceRequirements describes the compute resource requirements.",
-                    "nullable": true,
-                    "properties": {
-                      "claims": {
-                        "description": "Claims lists the names of resources, defined in spec.resourceClaims, that are used by this container.\n\nThis field depends on the DynamicResourceAllocation feature gate.\n\nThis field is immutable. It can only be set for containers.",
-                        "items": {
-                          "description": "ResourceClaim references one entry in PodSpec.ResourceClaims.",
-                          "properties": {
-                            "name": {
-                              "description": "Name must match the name of one entry in pod.spec.resourceClaims of the Pod where this field is used. It makes that resource available inside a container.",
-                              "type": "string"
-                            },
-                            "request": {
-                              "description": "Request is the name chosen for a request in the referenced claim. If empty, everything from the claim is made available, otherwise only the result of this request.",
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "name"
-                          ],
-                          "type": "object"
-                        },
-                        "type": "array"
-                      },
-                      "limits": {
-                        "additionalProperties": {
-                          "description": "Quantity is a fixed-point representation of a number. It provides convenient marshaling/unmarshaling in JSON and YAML, in addition to String() and AsInt64() accessors.\n\nThe serialization format is:\n\n``` <quantity>        ::= <signedNumber><suffix>\n\n\t(Note that <suffix> may be empty, from the \"\" case in <decimalSI>.)\n\n<digit>           ::= 0 | 1 | ... | 9 <digits>          ::= <digit> | <digit><digits> <number>          ::= <digits> | <digits>.<digits> | <digits>. | .<digits> <sign>            ::= \"+\" | \"-\" <signedNumber>    ::= <number> | <sign><number> <suffix>          ::= <binarySI> | <decimalExponent> | <decimalSI> <binarySI>        ::= Ki | Mi | Gi | Ti | Pi | Ei\n\n\t(International System of units; See: http://physics.nist.gov/cuu/Units/binary.html)\n\n<decimalSI>       ::= m | \"\" | k | M | G | T | P | E\n\n\t(Note that 1024 = 1Ki but 1000 = 1k; I didn't choose the capitalization.)\n\n<decimalExponent> ::= \"e\" <signedNumber> | \"E\" <signedNumber> ```\n\nNo matter which of the three exponent forms is used, no quantity may represent a number greater than 2^63-1 in magnitude, nor may it have more than 3 decimal places. Numbers larger or more precise will be capped or rounded up. (E.g.: 0.1m will rounded up to 1m.) This may be extended in the future if we require larger or smaller quantities.\n\nWhen a Quantity is parsed from a string, it will remember the type of suffix it had, and will use the same type again when it is serialized.\n\nBefore serializing, Quantity will be put in \"canonical form\". This means that Exponent/suffix will be adjusted up or down (with a corresponding increase or decrease in Mantissa) such that:\n\n- No precision is lost - No fractional digits will be emitted - The exponent (or suffix) is as large as possible.\n\nThe sign will be omitted unless the number is negative.\n\nExamples:\n\n- 1.5 will be serialized as \"1500m\" - 1.5Gi will be serialized as \"1536Mi\"\n\nNote that the quantity will NEVER be internally represented by a floating point number. That is the whole point of this exercise.\n\nNon-canonical values will still parse as long as they are well formed, but will be re-emitted in their canonical form. (So always use canonical form, or don't diff.)\n\nThis format is intended to make it difficult to use these numbers without writing some sort of special handling code in the hopes that that will cause implementors to also use a fixed point implementation.",
-                          "x-kubernetes-int-or-string": true
-                        },
-                        "description": "Limits describes the maximum amount of compute resources allowed. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
-                        "type": "object"
-                      },
-                      "requests": {
-                        "additionalProperties": {
-                          "description": "Quantity is a fixed-point representation of a number. It provides convenient marshaling/unmarshaling in JSON and YAML, in addition to String() and AsInt64() accessors.\n\nThe serialization format is:\n\n``` <quantity>        ::= <signedNumber><suffix>\n\n\t(Note that <suffix> may be empty, from the \"\" case in <decimalSI>.)\n\n<digit>           ::= 0 | 1 | ... | 9 <digits>          ::= <digit> | <digit><digits> <number>          ::= <digits> | <digits>.<digits> | <digits>. | .<digits> <sign>            ::= \"+\" | \"-\" <signedNumber>    ::= <number> | <sign><number> <suffix>          ::= <binarySI> | <decimalExponent> | <decimalSI> <binarySI>        ::= Ki | Mi | Gi | Ti | Pi | Ei\n\n\t(International System of units; See: http://physics.nist.gov/cuu/Units/binary.html)\n\n<decimalSI>       ::= m | \"\" | k | M | G | T | P | E\n\n\t(Note that 1024 = 1Ki but 1000 = 1k; I didn't choose the capitalization.)\n\n<decimalExponent> ::= \"e\" <signedNumber> | \"E\" <signedNumber> ```\n\nNo matter which of the three exponent forms is used, no quantity may represent a number greater than 2^63-1 in magnitude, nor may it have more than 3 decimal places. Numbers larger or more precise will be capped or rounded up. (E.g.: 0.1m will rounded up to 1m.) This may be extended in the future if we require larger or smaller quantities.\n\nWhen a Quantity is parsed from a string, it will remember the type of suffix it had, and will use the same type again when it is serialized.\n\nBefore serializing, Quantity will be put in \"canonical form\". This means that Exponent/suffix will be adjusted up or down (with a corresponding increase or decrease in Mantissa) such that:\n\n- No precision is lost - No fractional digits will be emitted - The exponent (or suffix) is as large as possible.\n\nThe sign will be omitted unless the number is negative.\n\nExamples:\n\n- 1.5 will be serialized as \"1500m\" - 1.5Gi will be serialized as \"1536Mi\"\n\nNote that the quantity will NEVER be internally represented by a floating point number. That is the whole point of this exercise.\n\nNon-canonical values will still parse as long as they are well formed, but will be re-emitted in their canonical form. (So always use canonical form, or don't diff.)\n\nThis format is intended to make it difficult to use these numbers without writing some sort of special handling code in the hopes that that will cause implementors to also use a fixed point implementation.",
-                          "x-kubernetes-int-or-string": true
-                        },
-                        "description": "Requests describes the minimum amount of compute resources required. If Requests is omitted for a container, it defaults to Limits if that is explicitly specified, otherwise to an implementation-defined value. Requests cannot exceed Limits. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
-                        "type": "object"
-                      }
-                    },
-                    "type": "object"
-                  },
-                  "retention": {
-                    "default": "72h",
-                    "description": "How long boosts stay after their end.",
-                    "type": "string"
-                  },
-                  "trial": {
-                    "default": "10s",
-                    "description": "How long each change runs on one engine first.",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "forwardTo"
-                ],
-                "type": "object"
-              },
-              "status": {
-                "nullable": true,
-                "properties": {
-                  "conditions": {
-                    "default": [],
-                    "items": {
-                      "description": "Condition contains details for one aspect of the current state of this API Resource.",
-                      "properties": {
-                        "lastTransitionTime": {
-                          "description": "lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.",
-                          "format": "date-time",
-                          "type": "string"
-                        },
-                        "message": {
-                          "description": "message is a human readable message indicating details about the transition. This may be an empty string.",
-                          "type": "string"
-                        },
-                        "observedGeneration": {
-                          "description": "observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.",
-                          "format": "int64",
-                          "type": "integer"
-                        },
-                        "reason": {
-                          "description": "reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.",
-                          "type": "string"
-                        },
-                        "status": {
-                          "description": "status of the condition, one of True, False, Unknown.",
-                          "type": "string"
-                        },
-                        "type": {
-                          "description": "type of condition in CamelCase or in foo.example.com/CamelCase.",
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "lastTransitionTime",
-                        "message",
-                        "reason",
-                        "status",
-                        "type"
-                      ],
-                      "type": "object"
-                    },
-                    "type": "array"
-                  },
-                  "observedGeneration": {
-                    "format": "int64",
-                    "nullable": true,
-                    "type": "integer"
-                  },
-                  "readyEngines": {
-                    "format": "int32",
-                    "nullable": true,
-                    "type": "integer"
-                  },
-                  "version": {
-                    "description": "The version of the policies that all engines run, or are being brought to.",
-                    "minimum": 0.0,
-                    "nullable": true,
-                    "type": "integer"
-                  }
-                },
-                "type": "object"
-              }
-            },
-            "required": [
-              "spec"
-            ],
-            "title": "SamplingGateway",
-            "type": "object"
-          }
-        },
-        "served": true,
-        "storage": true,
-        "subresources": {
-          "status": {}
-        }
-      }
-    ]
-  }
-}
----
-{
-  "apiVersion": "apiextensions.k8s.io/v1",
-  "kind": "CustomResourceDefinition",
-  "metadata": {
-    "name": "samplingpolicies.hitari.dev"
-  },
-  "spec": {
-    "group": "hitari.dev",
-    "names": {
-      "categories": [
-        "hitari"
-      ],
-      "kind": "SamplingPolicy",
-      "plural": "samplingpolicies",
-      "singular": "samplingpolicy"
-    },
-    "scope": "Namespaced",
-    "versions": [
-      {
-        "additionalPrinterColumns": [
-          {
-            "jsonPath": ".spec.decides",
-            "name": "Decides",
-            "type": "string"
-          },
-          {
-            "jsonPath": ".spec.sampling_percentage",
-            "name": "Percentage",
-            "type": "number"
-          },
-          {
-            "jsonPath": ".status.conditions[?(@.type==\"Applied\")].status",
-            "name": "Applied",
-            "type": "string"
-          },
-          {
-            "jsonPath": ".status.conditions[?(@.type==\"Applied\")].reason",
-            "name": "Reason",
-            "type": "string"
-          }
-        ],
-        "name": "v1alpha1",
-        "schema": {
-          "openAPIV3Schema": {
-            "description": "Auto-generated derived type for SamplingPolicySpec via `CustomResource`",
-            "properties": {
-              "spec": {
-                "description": "A lasting sampling policy.",
-                "properties": {
-                  "decides": {
-                    "default": "traces",
-                    "enum": [
-                      "traces",
-                      "logs"
-                    ],
-                    "type": "string"
-                  },
-                  "gatewayRef": {
-                    "properties": {
-                      "name": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "name"
-                    ],
-                    "type": "object"
-                  },
-                  "match": {
-                    "description": "Every condition must hold. For a trace, the conditions about spans must hold on one\nsame span, and those about log records on one same record. `service` and `attributes`\nare about both, and `minDurationMs` is about the whole trace.",
-                    "properties": {
-                      "attributes": {
-                        "additionalProperties": {
-                          "type": "string"
-                        },
-                        "type": "object"
-                      },
-                      "bodyContains": {
-                        "nullable": true,
-                        "type": "string"
-                      },
-                      "error": {
-                        "nullable": true,
-                        "type": "boolean"
-                      },
-                      "minDurationMs": {
-                        "minimum": 0.0,
-                        "nullable": true,
-                        "type": "integer"
-                      },
-                      "minSeverity": {
-                        "description": "This severity or a worse one.",
-                        "enum": [
-                          "trace",
-                          "debug",
-                          "info",
-                          "warn",
-                          "error",
-                          "fatal",
-                          null
-                        ],
-                        "nullable": true,
-                        "type": "string"
-                      },
-                      "service": {
-                        "nullable": true,
-                        "type": "string"
-                      },
-                      "spanName": {
-                        "nullable": true,
-                        "type": "string"
-                      }
-                    },
-                    "type": "object"
-                  },
-                  "reason": {
-                    "default": "",
-                    "description": "Why it exists, for whoever finds it later.",
-                    "type": "string"
-                  },
-                  "samplingPercentage": {
-                    "description": "Sampling percentage for what matches.",
-                    "format": "double",
-                    "maximum": 100.0,
-                    "minimum": 0.0,
-                    "type": "number"
-                  }
-                },
-                "required": [
-                  "gatewayRef",
-                  "match",
-                  "samplingPercentage"
-                ],
-                "type": "object"
-              },
-              "status": {
-                "nullable": true,
-                "properties": {
-                  "conditions": {
-                    "default": [],
-                    "items": {
-                      "description": "Condition contains details for one aspect of the current state of this API Resource.",
-                      "properties": {
-                        "lastTransitionTime": {
-                          "description": "lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.",
-                          "format": "date-time",
-                          "type": "string"
-                        },
-                        "message": {
-                          "description": "message is a human readable message indicating details about the transition. This may be an empty string.",
-                          "type": "string"
-                        },
-                        "observedGeneration": {
-                          "description": "observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.",
-                          "format": "int64",
-                          "type": "integer"
-                        },
-                        "reason": {
-                          "description": "reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.",
-                          "type": "string"
-                        },
-                        "status": {
-                          "description": "status of the condition, one of True, False, Unknown.",
-                          "type": "string"
-                        },
-                        "type": {
-                          "description": "type of condition in CamelCase or in foo.example.com/CamelCase.",
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "lastTransitionTime",
-                        "message",
-                        "reason",
-                        "status",
-                        "type"
-                      ],
-                      "type": "object"
-                    },
-                    "type": "array"
-                  }
-                },
-                "type": "object"
-              }
-            },
-            "required": [
-              "spec"
-            ],
-            "title": "SamplingPolicy",
-            "type": "object"
-          }
-        },
-        "served": true,
-        "storage": true,
-        "subresources": {
-          "status": {}
-        }
-      }
-    ]
-  }
-}
----
-{
-  "apiVersion": "apiextensions.k8s.io/v1",
-  "kind": "CustomResourceDefinition",
-  "metadata": {
-    "name": "samplingallowances.hitari.dev"
-  },
-  "spec": {
-    "group": "hitari.dev",
-    "names": {
-      "categories": [
-        "hitari"
-      ],
-      "kind": "SamplingAllowance",
-      "plural": "samplingallowances",
-      "singular": "samplingallowance"
-    },
-    "scope": "Namespaced",
-    "versions": [
-      {
-        "additionalPrinterColumns": [
-          {
-            "jsonPath": ".spec.gatewayRef.name",
-            "name": "SamplingGateway",
+            "jsonPath": ".spec.maxLevel",
+            "name": "Max level",
             "type": "string"
           },
           {
             "jsonPath": ".spec.duration.max",
-            "name": "Max",
+            "name": "Max duration",
             "type": "string"
           },
           {
@@ -536,19 +38,19 @@
         "name": "v1alpha1",
         "schema": {
           "openAPIV3Schema": {
-            "description": "Auto-generated derived type for SamplingAllowanceSpec via `CustomResource`",
+            "description": "Auto-generated derived type for LevelAllowanceSpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "What boosts may do. Deleting it also ends the boosts that it allowed.",
+                "description": "What boosts in this namespace may do. Deleting it, or making it stricter, also ends the boosts that it allowed.",
                 "properties": {
                   "approval": {
                     "default": {
-                      "mode": "Required",
+                      "mode": "Automatic",
                       "within": "15m"
                     },
                     "properties": {
                       "mode": {
-                        "default": "Required",
+                        "default": "Automatic",
                         "enum": [
                           "Automatic",
                           "Required"
@@ -557,109 +59,74 @@
                       },
                       "within": {
                         "default": "15m",
-                        "description": "A request that nobody decided on in this time is denied.",
+                        "description": "A request that still waits after this time is denied.",
                         "type": "string"
                       }
                     },
                     "type": "object"
-                  },
-                  "decides": {
-                    "description": "What a boost may decide: `traces`, `logs` or both.",
-                    "items": {
-                      "enum": [
-                        "traces",
-                        "logs"
-                      ],
-                      "type": "string"
-                    },
-                    "type": "array"
                   },
                   "duration": {
                     "default": {
-                      "default": "1h",
-                      "max": "4h"
+                      "default": "30m",
+                      "max": "8h"
                     },
                     "properties": {
                       "default": {
-                        "default": "1h",
+                        "default": "30m",
                         "type": "string"
                       },
                       "max": {
-                        "default": "4h",
+                        "default": "8h",
+                        "description": "At most `7d`.",
                         "type": "string"
                       }
                     },
                     "type": "object"
                   },
-                  "gatewayRef": {
-                    "properties": {
-                      "name": {
-                        "type": "string"
-                      }
+                  "except": {
+                    "default": [],
+                    "description": "Modules that a boost leaves alone, such as one that logs credentials. Each is the start\nof a target.",
+                    "items": {
+                      "maxLength": 253,
+                      "minLength": 1,
+                      "type": "string"
                     },
-                    "required": [
-                      "name"
-                    ],
-                    "type": "object"
+                    "maxItems": 200,
+                    "type": "array"
                   },
-                  "lookBack": {
-                    "default": false,
-                    "description": "Whether a boost may bring back what was already dropped.",
-                    "type": "boolean"
-                  },
-                  "maxActive": {
+                  "maxActiveEach": {
                     "default": 5,
-                    "description": "Boosts of this allowance that may be in force at the same time.",
-                    "minimum": 0.0,
+                    "description": "The boosts that one person can have in force at the same time. More wait.",
+                    "minimum": 1.0,
                     "type": "integer"
                   },
                   "maxLevel": {
-                    "description": "The most detailed level that a boost may raise a service to, such as `debug`. Without\nit, a boost can't raise any.",
+                    "default": "debug",
+                    "description": "The most detailed level. `trace` often holds more secrets than `debug`, so it has to be\nasked for.",
                     "enum": [
                       "trace",
                       "debug",
                       "info",
-                      "warn",
-                      "error",
-                      "fatal",
-                      null
+                      "warn"
                     ],
-                    "nullable": true,
                     "type": "string"
-                  },
-                  "maxSamplingPercentage": {
-                    "description": "The highest sampling percentage that a boost may ask for.",
-                    "format": "double",
-                    "maximum": 100.0,
-                    "minimum": 0.0,
-                    "type": "number"
                   },
                   "services": {
                     "default": [],
-                    "description": "A boost must match one of these services. When empty, it may match any or all.",
+                    "description": "The services that a boost may raise. All in this namespace when empty.",
                     "items": {
                       "type": "string"
                     },
                     "type": "array"
-                  },
-                  "skipTrial": {
-                    "default": false,
-                    "description": "Whether a boost may go to every engine at once.",
-                    "type": "boolean"
                   }
                 },
-                "required": [
-                  "decides",
-                  "gatewayRef",
-                  "maxSamplingPercentage"
-                ],
                 "type": "object"
               }
             },
             "required": [
               "spec"
             ],
-            "title": "SamplingAllowance",
+            "title": "LevelAllowance",
             "type": "object"
           }
         },
@@ -674,7 +141,7 @@
   "apiVersion": "apiextensions.k8s.io/v1",
   "kind": "CustomResourceDefinition",
   "metadata": {
-    "name": "samplingboosts.hitari.dev"
+    "name": "levelboosts.hitari.dev"
   },
   "spec": {
     "group": "hitari.dev",
@@ -682,14 +149,24 @@
       "categories": [
         "hitari"
       ],
-      "kind": "SamplingBoost",
-      "plural": "samplingboosts",
-      "singular": "samplingboost"
+      "kind": "LevelBoost",
+      "plural": "levelboosts",
+      "singular": "levelboost"
     },
     "scope": "Namespaced",
     "versions": [
       {
         "additionalPrinterColumns": [
+          {
+            "jsonPath": ".spec.service",
+            "name": "Service",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".spec.level",
+            "name": "Level",
+            "type": "string"
+          },
           {
             "jsonPath": ".status.phase",
             "name": "Phase",
@@ -706,11 +183,6 @@
             "type": "string"
           },
           {
-            "jsonPath": ".status.matched",
-            "name": "Matched",
-            "type": "integer"
-          },
-          {
             "jsonPath": ".status.message",
             "name": "Message",
             "type": "string"
@@ -719,12 +191,16 @@
         "name": "v1alpha1",
         "schema": {
           "openAPIV3Schema": {
-            "description": "Auto-generated derived type for SamplingBoostSpec via `CustomResource`",
+            "description": "Auto-generated derived type for LevelBoostSpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "More detail for a while. It only ever raises the sampling percentage. It can't be edited. Deleting it ends it early.",
+                "description": "More detail from one service in this namespace, for a while. It only ever adds. It can't be edited. Deleting it ends it early.",
                 "properties": {
                   "allowanceRef": {
+                    "default": {
+                      "name": "default"
+                    },
+                    "description": "The LevelAllowance that permits it.",
                     "properties": {
                       "name": {
                         "type": "string"
@@ -735,119 +211,63 @@
                     ],
                     "type": "object"
                   },
-                  "decides": {
-                    "default": "traces",
-                    "enum": [
-                      "traces",
-                      "logs"
-                    ],
-                    "type": "string"
+                  "attributes": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Only what has all of these attributes, such as `customer.id`. They can be fields of an\nevent, or of a span around it that started after the boost.",
+                    "maxProperties": 8,
+                    "type": "object"
                   },
                   "duration": {
                     "description": "Such as `90m`. The allowance has a default.",
+                    "maxLength": 40,
                     "nullable": true,
                     "type": "string"
                   },
                   "level": {
-                    "description": "Also raises the service itself to this level, if it uses `hitari-tracing`. That needs\n`match.service`. Only what `match` covers is kept of what this adds.",
+                    "default": "debug",
+                    "description": "The level of a service's logs and spans, from the most detailed.",
                     "enum": [
                       "trace",
                       "debug",
                       "info",
-                      "warn",
-                      "error",
-                      "fatal",
-                      null
+                      "warn"
                     ],
-                    "nullable": true,
                     "type": "string"
                   },
-                  "lookBack": {
-                    "default": false,
-                    "description": "Also bring back what was already dropped.",
-                    "type": "boolean"
-                  },
-                  "match": {
-                    "description": "Every condition must hold. For a trace, the conditions about spans must hold on one\nsame span, and those about log records on one same record. `service` and `attributes`\nare about both, and `minDurationMs` is about the whole trace.",
-                    "properties": {
-                      "attributes": {
-                        "additionalProperties": {
-                          "type": "string"
-                        },
-                        "type": "object"
-                      },
-                      "bodyContains": {
-                        "nullable": true,
-                        "type": "string"
-                      },
-                      "error": {
-                        "nullable": true,
-                        "type": "boolean"
-                      },
-                      "minDurationMs": {
-                        "minimum": 0.0,
-                        "nullable": true,
-                        "type": "integer"
-                      },
-                      "minSeverity": {
-                        "description": "This severity or a worse one.",
-                        "enum": [
-                          "trace",
-                          "debug",
-                          "info",
-                          "warn",
-                          "error",
-                          "fatal",
-                          null
-                        ],
-                        "nullable": true,
-                        "type": "string"
-                      },
-                      "service": {
-                        "nullable": true,
-                        "type": "string"
-                      },
-                      "spanName": {
-                        "nullable": true,
-                        "type": "string"
-                      }
-                    },
-                    "type": "object"
-                  },
                   "reason": {
+                    "maxLength": 1000,
+                    "minLength": 1,
                     "type": "string"
                   },
                   "requestedBy": {
-                    "description": "Who asks. An admission policy should check it, see the chart.",
+                    "description": "Who asks. The chart's admission policy checks it.",
+                    "maxLength": 253,
+                    "minLength": 1,
                     "type": "string"
                   },
-                  "samplingPercentage": {
-                    "description": "Sampling percentage for what matches.",
-                    "format": "double",
-                    "maximum": 100.0,
-                    "minimum": 0.0,
-                    "type": "number"
-                  },
-                  "skipTrial": {
-                    "default": false,
-                    "description": "Apply it to every engine at once.",
-                    "type": "boolean"
+                  "service": {
+                    "description": "What the service calls itself, which is best its `service.name`.",
+                    "maxLength": 253,
+                    "minLength": 1,
+                    "type": "string"
                   },
                   "targets": {
-                    "default": [],
-                    "description": "Which parts of the service to raise, such as `shop::checkout`. All when empty.",
+                    "description": "Which modules to raise, such as `shop::checkout`. Each is the start of a target, as in\n`RUST_LOG`. All when empty.",
                     "items": {
+                      "maxLength": 253,
+                      "minLength": 1,
                       "type": "string"
                     },
+                    "maxItems": 50,
                     "type": "array"
                   }
                 },
                 "required": [
-                  "allowanceRef",
-                  "match",
                   "reason",
                   "requestedBy",
-                  "samplingPercentage"
+                  "service"
                 ],
                 "type": "object",
                 "x-kubernetes-validations": [
@@ -860,11 +280,11 @@
               "status": {
                 "nullable": true,
                 "properties": {
-                  "decideBy": {
-                    "description": "It is denied if nobody decided by then.",
-                    "format": "date-time",
+                  "added": {
+                    "description": "The log records that it added, over all instances. One that goes to several outputs,\nsuch as the console and OpenTelemetry, counts once.",
+                    "minimum": 0.0,
                     "nullable": true,
-                    "type": "string"
+                    "type": "integer"
                   },
                   "decision": {
                     "description": "The only part that an approver writes.",
@@ -894,43 +314,13 @@
                     "type": "string"
                   },
                   "expiresAt": {
-                    "description": "Set before it is applied, and never moved.",
+                    "description": "Set when it becomes active, and never moved.",
                     "format": "date-time",
                     "nullable": true,
                     "type": "string"
                   },
-                  "fromTempo": {
-                    "description": "What it brought back from Tempo.",
-                    "nullable": true,
-                    "properties": {
-                      "done": {
-                        "type": "boolean"
-                      },
-                      "problem": {
-                        "description": "Why it stopped before it went through everything.",
-                        "nullable": true,
-                        "type": "string"
-                      },
-                      "traces": {
-                        "description": "Traces that were found and forwarded. Some may have been kept before.",
-                        "minimum": 0.0,
-                        "type": "integer"
-                      }
-                    },
-                    "required": [
-                      "done",
-                      "traces"
-                    ],
-                    "type": "object"
-                  },
                   "instances": {
-                    "description": "With `level`, the running instances of the service that were told to raise it.",
-                    "minimum": 0.0,
-                    "nullable": true,
-                    "type": "integer"
-                  },
-                  "matched": {
-                    "description": "The traces or log records that it matched. An engine that restarts counts anew.",
+                    "description": "The running instances of the service.",
                     "minimum": 0.0,
                     "nullable": true,
                     "type": "integer"
@@ -942,87 +332,31 @@
                   "phase": {
                     "default": "Pending",
                     "enum": [
-                      "Pending",
                       "PendingApproval",
                       "Active",
                       "Ended",
                       "Denied",
-                      "Trial",
-                      "Failed"
+                      "Pending"
                     ],
                     "type": "string"
                   },
-                  "preview": {
-                    "description": "What it would have kept of what was dropped before.",
-                    "nullable": true,
-                    "properties": {
-                      "byPolicy": {
-                        "additionalProperties": {
-                          "minimum": 0.0,
-                          "type": "integer"
-                        },
-                        "type": "object"
-                      },
-                      "examined": {
-                        "description": "The dropped traces and log records examined, and the seconds they reach back.",
-                        "minimum": 0.0,
-                        "type": "integer"
-                      },
-                      "examinedLogs": {
-                        "minimum": 0.0,
-                        "type": "integer"
-                      },
-                      "reachesBackSeconds": {
-                        "minimum": 0.0,
-                        "type": "integer"
-                      },
-                      "wouldKeep": {
-                        "minimum": 0.0,
-                        "type": "integer"
-                      },
-                      "wouldKeepLogs": {
-                        "minimum": 0.0,
-                        "type": "integer"
-                      },
-                      "wouldKeepSpans": {
-                        "minimum": 0.0,
-                        "type": "integer"
-                      }
-                    },
-                    "required": [
-                      "byPolicy",
-                      "examined",
-                      "examinedLogs",
-                      "reachesBackSeconds",
-                      "wouldKeep",
-                      "wouldKeepLogs",
-                      "wouldKeepSpans"
-                    ],
-                    "type": "object"
-                  },
-                  "recovered": {
-                    "nullable": true,
-                    "properties": {
-                      "logs": {
-                        "minimum": 0.0,
-                        "type": "integer"
-                      },
-                      "traces": {
-                        "minimum": 0.0,
-                        "type": "integer"
-                      }
-                    },
-                    "required": [
-                      "logs",
-                      "traces"
-                    ],
-                    "type": "object"
-                  },
-                  "version": {
-                    "description": "The version of the policies that it is part of.",
+                  "raised": {
+                    "description": "Those that confirmed it.",
                     "minimum": 0.0,
                     "nullable": true,
                     "type": "integer"
+                  },
+                  "skipped": {
+                    "description": "The log records and spans that it did not add, because they were over the limit of their\ninstance.",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  "waitsUntil": {
+                    "description": "While it is pending: it is denied at this time.",
+                    "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
                   }
                 },
                 "type": "object"
@@ -1031,7 +365,7 @@
             "required": [
               "spec"
             ],
-            "title": "SamplingBoost",
+            "title": "LevelBoost",
             "type": "object"
           }
         },

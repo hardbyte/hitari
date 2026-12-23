@@ -1,50 +1,50 @@
 {{- if .Values.admission }}
-# Two verbs on a SamplingAllowance say who may do what with it: `use` to ask for boosts, and
+# Two verbs on a LevelAllowance say who may do what with it: `use` to ask for boosts, and
 # `approve` to decide on them.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: {{ .Release.Name }}-request
+  name: {{ .Release.Name }}-level-request
 spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
       - apiGroups: [hitari.dev]
         apiVersions: ["*"]
-        resources: [samplingboosts]
+        resources: [levelboosts]
         operations: [CREATE]
   validations:
     - expression: object.spec.requestedBy == request.userInfo.username
       messageExpression: "'requestedBy must be ' + request.userInfo.username"
       reason: Forbidden
     - expression: >-
-        authorizer.group('hitari.dev').resource('samplingallowances')
+        authorizer.group('hitari.dev').resource('levelallowances')
         .namespace(request.namespace).name(object.spec.allowanceRef.name)
         .check('use').allowed()
       messageExpression: >-
-        request.userInfo.username + ' may not use the SamplingAllowance '
+        request.userInfo.username + ' may not use the LevelAllowance '
         + object.spec.allowanceRef.name
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: {{ .Release.Name }}-request
+  name: {{ .Release.Name }}-level-request
 spec:
-  policyName: {{ .Release.Name }}-request
+  policyName: {{ .Release.Name }}-level-request
   validationActions: [Deny]
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: {{ .Release.Name }}-status
+  name: {{ .Release.Name }}-level-status
 spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
       - apiGroups: [hitari.dev]
         apiVersions: ["*"]
-        resources: [samplingboosts/status]
+        resources: [levelboosts/status]
         operations: [UPDATE]
   variables:
     - name: old
@@ -57,7 +57,7 @@ spec:
         || has(variables.new.decision) && variables.new.decision != variables.old.decision
     - name: manages
       expression: >-
-        authorizer.group('hitari.dev').resource('samplingboosts')
+        authorizer.group('hitari.dev').resource('levelboosts')
         .namespace(request.namespace).name(request.name).check('manage').allowed()
   validations:
     - expression: "!variables.decides || has(variables.new.decision)"
@@ -76,7 +76,7 @@ spec:
       reason: Forbidden
     - expression: >-
         !variables.decides
-        || authorizer.group('hitari.dev').resource('samplingallowances')
+        || authorizer.group('hitari.dev').resource('levelallowances')
         .namespace(request.namespace).name(object.spec.allowanceRef.name)
         .check('approve').allowed()
       messageExpression: >-
@@ -85,18 +85,53 @@ spec:
       reason: Forbidden
     - expression: >-
         variables.manages
-        || ['phase', 'message', 'preview', 'decideBy', 'expiresAt', 'endedAt', 'version',
-        'recovered', 'matched', 'instances', 'fromTempo'].all(key,
+        || ['phase', 'message', 'waitsUntil', 'expiresAt', 'endedAt', 'instances', 'raised',
+        'added', 'skipped'].all(key,
         (key in variables.new) == (key in variables.old)
         && (!(key in variables.new) || variables.new[key] == variables.old[key]))
-      message: only the operator writes this part of the status
+      message: only the control service writes this part of the status
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: {{ .Release.Name }}-status
+  name: {{ .Release.Name }}-level-status
 spec:
-  policyName: {{ .Release.Name }}-status
+  policyName: {{ .Release.Name }}-level-status
+  validationActions: [Deny]
+---
+# Ending someone else's boost early could hide what they look for.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-level-end
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [hitari.dev]
+        apiVersions: ["*"]
+        resources: [levelboosts]
+        operations: [DELETE]
+  validations:
+    # Kubernetes' own controllers delete a namespace with all that is in it.
+    - expression: >-
+        oldObject.spec.requestedBy == request.userInfo.username
+        || request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
+        || authorizer.group('hitari.dev').resource('levelallowances')
+        .namespace(request.namespace).name(oldObject.spec.allowanceRef.name)
+        .check('approve').allowed()
+        || authorizer.group('hitari.dev').resource('levelboosts')
+        .namespace(request.namespace).name(oldObject.metadata.name).check('manage').allowed()
+      messageExpression: >-
+        'only ' + oldObject.spec.requestedBy + ' or an approver may end this boost'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-level-end
+spec:
+  policyName: {{ .Release.Name }}-level-end
   validationActions: [Deny]
 {{- end }}

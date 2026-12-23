@@ -1,176 +1,153 @@
-//! A service with a `Dial`, and a stand-in for an engine that says what is raised.
+//! What a boost does to a service, and what it can't do.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+mod common;
 
-use hitari_tracing::{Dial, EXTRA};
-use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
-use opentelemetry_sdk::logs::{InMemoryLogExporter, SdkLoggerProvider};
-use tracing_subscriber::prelude::*;
+use std::sync::atomic::Ordering::SeqCst;
+use std::time::{Duration, Instant};
 
-struct Engine {
-    url: String,
-    says: Arc<Mutex<String>>,
-    down: Arc<AtomicBool>,
-    asked: Arc<Mutex<String>>,
-}
-
-impl Engine {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let engine = Self {
-            url: format!("http://{}", listener.local_addr().unwrap()),
-            says: Arc::new(Mutex::new("[]".into())),
-            down: Arc::default(),
-            asked: Arc::default(),
-        };
-        let (says, down) = (engine.says.clone(), engine.down.clone());
-        let asked = engine.asked.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                if down.load(SeqCst) {
-                    continue;
-                }
-                let lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let lines = lines.map_while(Result::ok);
-                let head: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
-                asked.lock().unwrap().clone_from(&head[0]);
-                let body = says.lock().unwrap().clone();
-                let reply = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(reply.as_bytes());
-            }
-        });
-        engine
-    }
-
-    fn raise(&self, level: &str, targets: &str, seconds: u64) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let end = now.as_secs() + seconds;
-        *self.says.lock().unwrap() =
-            format!(r#"[{{"level":"{level}","targets":[{targets}],"expiresAt":{end}}}]"#);
-    }
-}
-
-/// The log records of one service: their text, and whether they are marked as extra.
-struct Service {
-    logs: SdkLoggerProvider,
-    exported: InMemoryLogExporter,
-    _default: tracing::subscriber::DefaultGuard,
-}
-
-impl Service {
-    fn start(dial: &Dial) -> Self {
-        let exported = InMemoryLogExporter::default();
-        let logs = SdkLoggerProvider::builder()
-            .with_log_processor(dial.marker())
-            .with_simple_exporter(exported.clone())
-            .build();
-        let export = OpenTelemetryTracingBridge::new(&logs).with_filter(dial.filter());
-        let subscriber = tracing_subscriber::registry().with(export);
-        Self {
-            logs,
-            exported,
-            _default: subscriber.set_default(),
-        }
-    }
-
-    /// What comes out when one event of each kind goes in.
-    fn records(&self) -> Vec<(String, bool)> {
-        self.exported.reset();
-        tracing::info!(target: "shop", "info");
-        tracing::debug!(target: "shop", "debug");
-        tracing::debug!(target: "shop::prices", "prices");
-        tracing::trace!(target: "shop", "trace");
-        tracing::debug!(target: "h2::client", "transport");
-        tracing::debug!(target: "opentelemetry_sdk", "exporter");
-        self.logs.force_flush().unwrap();
-        let records = self.exported.get_emitted_logs().unwrap();
-        let records = records.iter().map(|log| {
-            let extra = log
-                .record
-                .attributes_iter()
-                .any(|(key, _)| key.as_str() == EXTRA);
-            let body = format!("{:?}", log.record.body().unwrap());
-            (body.split('"').nth(1).unwrap().to_owned(), extra)
-        });
-        records.collect()
-    }
-
-    fn until(&self, expected: &[(&str, bool)]) {
-        let expected: Vec<_> = expected.iter().map(|(b, e)| (b.to_string(), *e)).collect();
-        let start = Instant::now();
-        while self.records() != expected {
-            let took = start.elapsed();
-            assert!(took < Duration::from_secs(12), "{:?}", self.records());
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-}
-
-const USUAL: (&str, bool) = ("info", false);
+use common::{Control, Service, is_in_force, usual};
+use hitari_tracing::Dial;
+use serde_json::json;
 
 #[test]
-fn a_boost_raises_the_level_and_ends_without_the_engines() {
-    let engine = Engine::start();
-    let dial = Dial::new("the shop", "info".parse().unwrap());
-    let service = Service::start(&dial);
-    engine.raise("debug", "", 7);
+fn a_boost_raises_the_level_and_ends_on_time_without_the_control_service() {
+    let control = Control::start();
+    control.boost(json!({}), 7);
     let start = Instant::now();
-    dial.follow(&engine.url);
-    service.until(&[USUAL, ("debug", true), ("prices", true)]);
-    let asked = engine.asked.lock().unwrap().clone();
-    assert!(
-        asked.starts_with("GET /levels?service=the%20shop&instance="),
-        "{asked}"
-    );
-    engine.down.store(true, SeqCst);
-    service.until(&[USUAL]);
+    let service = Service::start(&control);
+    assert!(service.dial.wait(Duration::from_secs(2)));
+    assert_eq!(service.writes(), ["info", "debug", "prices"]);
+    // It is confirmed soon, and not with the next question after 5 seconds.
+    control.until(is_in_force);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    let asked = control.asked.lock().unwrap().clone();
+    assert_eq!(asked["service"], "the shop");
+    assert_eq!(asked["namespace"], "default");
+    assert!(!asked["instance"].as_str().unwrap().is_empty());
+
+    control.down.store(true, SeqCst);
+    while service.writes().len() > 1 {
+        assert!(start.elapsed() < Duration::from_millis(7_500));
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(start.elapsed() > Duration::from_secs(5));
 }
 
 #[test]
-fn a_boost_can_name_the_parts_to_raise() {
-    let engine = Engine::start();
-    let dial = Dial::new("shop", "info".parse().unwrap());
-    let service = Service::start(&dial);
-    engine.raise("debug", r#""shop::prices","h2","opentelemetry""#, 60);
-    dial.follow(&engine.url);
-    service.until(&[USUAL, ("prices", true), ("transport", true)]);
+fn a_boost_names_modules_and_never_raises_protected_ones() {
+    let control = Control::start();
+    let dial = Dial::new("shop", usual()).with_never(["shop::cards"]);
+    let service = Service::with(dial, &control);
+    control.boost(
+        json!({"targets": ["shop", "h2"], "except": ["shop::prices"], "level": "trace"}),
+        60,
+    );
+    let boost = control.until(is_in_force);
+    assert_eq!(boost["problem"], "this service never raises h2");
+    assert_eq!(service.writes(), ["info", "debug", "trace"]);
+    tracing::debug!(target: "shop::cards", "card");
+    assert_eq!(service.output.take(), Vec::<String>::new());
+
     // It ended early.
-    *engine.says.lock().unwrap() = "[]".into();
-    service.until(&[USUAL]);
+    *control.says.lock().unwrap() = json!([]);
+    let start = Instant::now();
+    while service.writes().len() > 1 {
+        assert!(start.elapsed() < Duration::from_secs(7));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn request(customer: u64) {
+    let span = tracing::info_span!(target: "shop", "request", customer.id = customer, route = "/");
+    let _entered = span.enter();
+    tracing::debug!(target: "shop", "wanted{customer}");
+    let inner = tracing::debug_span!(target: "shop", "inner");
+    // The work goes on elsewhere, as an async task does.
+    let subscriber = tracing::dispatcher::get_default(Clone::clone);
+    let work = move || {
+        tracing::dispatcher::with_default(&subscriber, || {
+            tracing::debug!(target: "shop", "outside{customer}");
+            inner.in_scope(|| tracing::debug!(target: "shop", "inner{customer}"));
+        });
+    };
+    std::thread::spawn(work).join().unwrap();
+    tracing::info!(target: "shop", "usual{customer}");
 }
 
 #[test]
-fn a_boost_lets_through_only_so_much_and_never_less_than_usual() {
-    let engine = Engine::start();
-    let dial = Dial::new("shop", "info".parse().unwrap()).with_extra_per_second(10);
-    let service = Service::start(&dial);
-    engine.raise("trace", "", 60);
-    dial.follow(&engine.url);
-    service.until(&[USUAL, ("debug", true), ("prices", true), ("trace", true)]);
-    std::thread::sleep(Duration::from_secs(1));
-    service.exported.reset();
+fn a_boost_for_one_customer_is_chosen_in_the_service() {
+    let control = Control::start();
+    let service = Service::start(&control);
+    control.boost(json!({"attributes": {"customer.id": "42"}}), 60);
+    assert_eq!(control.until(is_in_force).get("problem"), None);
+
+    service.output.take();
+    request(41);
+    request(42);
+    let expected = ["usual41", "wanted42", "inner42", "usual42"];
+    assert_eq!(service.output.take(), expected);
+
+    // An event's own field counts, and so does one that a span gets later.
+    tracing::debug!(target: "shop", { customer.id = "42" }, "own");
+    tracing::debug!(target: "shop", { customer.id = "41" }, "other");
+    let span = tracing::info_span!(target: "shop", "late", customer.id = tracing::field::Empty);
+    span.in_scope(|| {
+        tracing::debug!(target: "shop", "early");
+        span.record("customer.id", tracing::field::display(42));
+        tracing::debug!(target: "shop", "late");
+    });
+    tracing::debug!(target: "shop", "after");
+    assert_eq!(service.output.take(), ["own", "late"]);
+    let boost = control.until(|boost| boost["added"] == 4);
+    assert_eq!(boost["skipped"], 0);
+}
+
+#[test]
+fn all_attributes_must_be_there_on_the_event_or_around_it() {
+    let control = Control::start();
+    let service = Service::start(&control);
+    let attributes = json!({"customer.id": "42", "step": "pay"});
+    control.boost(json!({ "attributes": attributes }), 60);
+    control.until(is_in_force);
+    service.output.take();
+    // A span that is usually too detailed is followed too.
+    tracing::debug_span!(target: "quiet", "request", customer.id = %42).in_scope(|| {
+        tracing::debug!(target: "shop", "one");
+        tracing::debug!(target: "shop", step = "pay", "two");
+        tracing::info_span!(target: "shop", "step", step = "pay")
+            .in_scope(|| tracing::debug!(target: "shop", "three"));
+    });
+    tracing::debug!(target: "shop", step = "pay", "four");
+    assert_eq!(service.output.take(), ["two", "three"]);
+}
+
+/// Other customers' events must not use up the limit.
+#[test]
+fn a_limit_holds_for_what_a_boost_wants_and_never_for_the_usual() {
+    let control = Control::start();
+    let dial = Dial::new("shop", usual()).with_extra_per_second(10);
+    let service = Service::with(dial, &control);
+    control.boost(json!({"attributes": {"customer.id": "42"}}), 60);
+    control.until(is_in_force);
+    service.output.take();
+    for i in 0..5_000 {
+        tracing::debug!(target: "shop", { customer.id = i % 1000 }, "wanted");
+        if i % 10 == 0 {
+            tracing::info!(target: "shop", "usual");
+        }
+    }
+    let written = service.output.take();
+    let count = |word: &str| written.iter().filter(|w| *w == word).count();
+    assert_eq!((count("usual"), count("wanted")), (500, 5));
+
     let start = Instant::now();
     for _ in 0..500 {
-        tracing::info!(target: "shop", "info");
-        tracing::trace!(target: "shop", "trace");
+        tracing::debug!(target: "shop", { customer.id = 42 }, "wanted");
     }
-    let records = service.exported.get_emitted_logs().unwrap();
-    let extra = |log: &opentelemetry_sdk::logs::in_memory_exporter::LogDataWithResource| {
-        log.record
-            .attributes_iter()
-            .any(|(key, _)| key.as_str() == EXTRA)
-    };
-    let extra = records.iter().filter(|log| extra(log)).count();
-    assert_eq!(records.len() - extra, 500);
+    let wanted = service.output.take().len();
     let seconds = start.elapsed().as_secs() as usize + 2;
-    assert!((10..=10 * seconds).contains(&extra), "{extra}");
+    assert!((5..=10 * seconds).contains(&wanted), "{wanted}");
+    let boost = control.until(|boost| boost["skipped"] != 0);
+    assert_eq!(boost["added"], 5 + wanted);
+    assert_eq!(boost["skipped"], 500 - wanted);
 }

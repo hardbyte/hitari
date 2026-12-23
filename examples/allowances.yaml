@@ -1,50 +1,41 @@
-# For a quick look at one service. Nobody has to approve it.
+# What anyone with the role below may do in this namespace, without asking.
 apiVersion: hitari.dev/v1alpha1
-kind: SamplingAllowance
+kind: LevelAllowance
 metadata:
-  name: look-closer
+  name: default
 spec:
-  gatewayRef:
-    name: main
-  decides: [traces, logs]
-  services: [shop]
-  maxSamplingPercentage: 100
-  maxLevel: trace
+  maxLevel: debug
+  # Modules whose detail nobody should see.
+  except: ["shop::cards"]
   duration:
     default: 30m
-    max: 2h
-  lookBack: true
-  approval:
-    mode: Automatic
----
-# For anything else. Someone else has to approve it.
-apiVersion: hitari.dev/v1alpha1
-kind: SamplingAllowance
-metadata:
-  name: incident
-spec:
-  gatewayRef:
-    name: main
-  decides: [traces, logs]
-  maxSamplingPercentage: 100
-  duration:
-    default: 1h
     max: 8h
-  lookBack: true
-  skipTrial: true
+---
+# Trace level shows more, so someone else has to approve it.
+apiVersion: hitari.dev/v1alpha1
+kind: LevelAllowance
+metadata:
+  name: trace
+spec:
+  maxLevel: trace
+  except: ["shop::cards"]
+  duration:
+    default: 15m
+    max: 1h
   approval:
     mode: Required
 ---
+# For people, agents and alerts that may raise the services of this namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: hitari-requester
 rules:
   - apiGroups: [hitari.dev]
-    resources: [samplingboosts]
+    resources: [levelboosts]
     verbs: [get, list, watch, create, delete]
   - apiGroups: [hitari.dev]
-    resources: [samplingallowances]
+    resources: [levelallowances]
     verbs: [get, list, watch, use]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -53,12 +44,11 @@ metadata:
   name: hitari-approver
 rules:
   - apiGroups: [hitari.dev]
-    resources: [samplingboosts]
-    verbs: [get, list, watch]
+    resources: [levelboosts]
+    verbs: [get, list, watch, delete]
   - apiGroups: [hitari.dev]
-    resources: [samplingboosts/status]
+    resources: [levelboosts/status]
     verbs: [get, patch]
   - apiGroups: [hitari.dev]
-    resources: [samplingallowances]
-    resourceNames: [incident]
+    resources: [levelallowances]
     verbs: [approve]
