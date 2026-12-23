@@ -82,7 +82,7 @@ show() {
     hitari ui
 }
 
-# Raises something, and looks for it in Loki and Tempo.
+# Sets levels, and looks for it in Loki and Tempo.
 check() {
     local loki=3410 tempo=3420 since
     fail() { echo "FAILED: $*" >&2 && exit 1; }
@@ -115,15 +115,15 @@ check() {
             jq -e '.traces | length > 0' >/dev/null
     }
     forward "$loki:3100" "$tempo:3200"
-    [ "$(hitari list)" = 'Nothing is raised.' ] || fail "end what is raised first"
+    [ "$(hitari list)" = 'There are no overrides now.' ] || fail "end the overrides first"
 
     since=$(date +%s)
     sleep 15
-    if has_lines backend || has_lines bookapp; then fail "there is detail before anything is raised"; fi
-    echo "ok: no detail while nothing is raised"
+    if has_lines backend || has_lines bookapp; then fail "there is detail before any override"; fi
+    echo "ok: no detail without an override"
 
-    hitari up backend --target sqlx --where id=3 --for 30s --reason "a check"
-    hitari up bookapp --target bookapp_dal --for 30s --reason "a check"
+    hitari set backend --logs sqlx=debug --when 'id == 3' --for 30s
+    hitari set bookapp --traces bookapp_dal=debug --for 30s
     eventually has_lines backend || fail "no SQL in Loki"
     while read -r trace span; do
         eventually is_of_book_3 "$trace" "$span" || fail "span $span of trace $trace doesn't read book 3"
@@ -132,7 +132,7 @@ check() {
     eventually has_database_span || fail "no span of the database layer in Tempo"
     echo "ok: Tempo has spans of the database layer that are usually off"
 
-    while [ "$(hitari list)" != 'Nothing is raised.' ]; do sleep 1; done
+    while [ "$(hitari list)" != 'There are no overrides now.' ]; do sleep 1; done
     since=$(date +%s)
     sleep 15
     if has_lines backend || has_lines bookapp; then fail "there is detail after the end"; fi

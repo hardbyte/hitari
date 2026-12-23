@@ -152,7 +152,7 @@ index ad78400..123c6b1 100644
  anyhow = "1.0.104"
  axum = { workspace = true, features = ["macros", "matched-path", "tracing" ] }
 diff --git a/bookapp/src/tracing_config.rs b/bookapp/src/tracing_config.rs
-index 53a0c1e..0bd12bb 100644
+index 53a0c1e..f3ce8b8 100644
 --- a/bookapp/src/tracing_config.rs
 +++ b/bookapp/src/tracing_config.rs
 @@ -121,23 +121,18 @@ pub fn init_tracing() -> (
@@ -170,7 +170,7 @@ index 53a0c1e..0bd12bb 100644
 -        // Note an optional feature flag crate sets this most important trace from tracing to info level
 -        .with_target("otel::tracing", tracing::Level::INFO)
 -        .with_default(tracing::Level::INFO);
-+    // The level that each output has while nothing is raised. An override adds to it.
++    // The level that each output has without an override.
 +    let service_name = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "bookapp".to_string());
 +    let usual = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string());
 +    let dial = hitari_tracing::Dial::new(
@@ -183,7 +183,7 @@ index 53a0c1e..0bd12bb 100644
      let tracing_opentelemetry_layer = tracing_opentelemetry::layer()
          .with_tracer(tracer_provider.tracer(service_name))
 -        .with_filter(tracing_level_filter);
-+        .with_filter(dial.filter());
++        .with_filter(dial.traces());
  
      // Configure the stdout fmt layer
      let format = tracing_subscriber::fmt::format()
@@ -206,7 +206,7 @@ index 53a0c1e..0bd12bb 100644
 -            .add_directive("reqwest=error".parse().unwrap());
 +    // The crates that export only log errors here, because each export makes them log more.
 +    let usual_logs = format!("{usual},hyper=error,tonic=error,reqwest=error");
-+    let otel_log_filter = dial.filter_with(usual_logs.parse().expect("levels of targets"));
++    let otel_log_filter = dial.logs_with(usual_logs.parse().expect("levels of targets"));
  
      let otel_log_layer =
          opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(&log_provider)
@@ -223,7 +223,7 @@ index 53a0c1e..0bd12bb 100644
          .with(otel_log_layer)
          .with(opentelemetry_metrics_layer)
 -        .with(stdout_layer.with_filter(tracing_subscriber::EnvFilter::from_default_env()));
-+        .with(stdout_layer.with_filter(dial.filter()));
++        .with(stdout_layer.with_filter(dial.logs()));
  
      // Set the subscriber as the global default
      tracing::subscriber::set_global_default(subscriber).expect("Failed to set subscriber");
