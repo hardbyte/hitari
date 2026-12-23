@@ -85,7 +85,7 @@ eventually 1 0 written shop "$debug"
 
 step "A policy lists the services that can be raised"
 services() { k get telemetrypolicy default -o json | jq -r '.status.services[] | "\(.name) \(.instances)"' | paste -sd,; }
-eventually 20 'shop 2,stock 1' services
+eventually 20 'quotes 1,shop 2,stock 1' services
 
 step "One customer is raised on every instance, without a restart"
 start=$SECONDS

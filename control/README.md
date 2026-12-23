@@ -3,6 +3,8 @@
 The control service and the command line tool of [Hītari](https://github.com/hardbyte/hitari), which turns the logs and traces of a
 running service up for a while, without a restart. This is an early preview.
 
+It needs Rust 1.95 or later:
+
     cargo install hitari-control --bin kubectl-hitari
     kubectl hitari up shop --target shop::prices --for 20m --reason "wrong prices"
 

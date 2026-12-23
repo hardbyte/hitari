@@ -58,7 +58,7 @@ class Dial:
 
     `service` is what an override calls it, best the same as its `service.name`. The
     Kubernetes namespace comes from `POD_NAMESPACE`, or else from the service account that
-    Kubernetes mounts, unless `namespace` says it.
+    Kubernetes mounts, unless `namespace` says it. Without any of these it is `default`.
 
     `never` has modules that no override can raise, such as one that logs credentials. Each is
     the start of a logger's name. Each output gets at most `extra_per_second` records beyond

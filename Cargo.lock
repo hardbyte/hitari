@@ -1017,6 +1017,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hitari-layers"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hitari-operator"
 version = "0.1.0"
 dependencies = [
@@ -1513,6 +1521,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-timeout",
  "hyper-util",
+ "ipnet",
  "jiff",
  "jsonpath-rust",
  "k8s-openapi",
