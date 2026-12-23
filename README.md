@@ -148,6 +148,9 @@ can claim to be an instance. Limit that with a NetworkPolicy if it matters.
 `control/src/overrides.rs` decides about overrides, and `control/src/main.rs` runs that. `core/` is
 what the libraries share, `tracing/` is the one for Rust, and `python/` the one for Python.
 
+Each package is in a layer, and depends only on the layers below. [`LAYERS.md`](LAYERS.md) has the
+graph, and `cargo test` checks it. A new package needs a layer in `layers/src/lib.rs`.
+
 ## Limits
 
 - Only Rust and Python, and only Kubernetes.
