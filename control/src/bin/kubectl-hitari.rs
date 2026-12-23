@@ -331,10 +331,11 @@ async fn set(
         let is_late = start.elapsed() > asked.wait;
         if status.phase == Phase::Active && refused > 0 && (answered >= instances || is_late) {
             let problem = status.problem.unwrap_or_default();
-            bail!(
-                "{refused} of {instances} instances refused it: {problem}. It stays in force on \
-                 those that confirmed it."
-            );
+            let rest = match status.confirmed {
+                Some(1..) => " It stays in force on the others.",
+                _ => "",
+            };
+            bail!("{refused} of {instances} instances refused it: {problem}.{rest}");
         }
         if is_late {
             return Err(match status.phase {
