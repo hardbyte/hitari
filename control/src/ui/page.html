@@ -396,7 +396,7 @@ const drawPast = () => {
   $('past-list').replaceChildren(...past.map(change => {
     const { spec, status, name } = change;
     const end = status.phase === 'Denied' ? `Denied ${clock(Date.parse(status.endedAt))}: ${status.message}`
-      : `Ended ${clock(Date.parse(status.endedAt))}, ${and([[status.logsAdded, 'extra log record'], [status.logsRemoved, 'held back log record'], [status.spansAdded, 'extra span'], [status.spansRemoved, 'held back span']].filter(([n]) => n).map(([n, one]) => count(n, one))) || 'nothing changed'}`;
+      : `Ended ${spec.endedBy ? `early by ${spec.endedBy}, ` : ''}${clock(Date.parse(status.endedAt))}, ${and([[status.logsAdded, 'extra log record'], [status.logsRemoved, 'held back log record'], [status.spansAdded, 'extra span'], [status.spansRemoved, 'held back span']].filter(([n]) => n).map(([n, one]) => count(n, one))) || 'nothing changed'}`;
     return h('.past', {},
       h('p', {}, h('b', {}, spec.service), ': ', covers(spec)),
       h('p.hint', {}, `${end}. ${said(spec)}`),
