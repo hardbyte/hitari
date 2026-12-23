@@ -54,7 +54,7 @@ class HitariDataSource extends DataSourceApi<Query> {
           field('time', FieldType.time, ({ start }) => start),
           field('timeEnd', FieldType.time, ({ end }) => end),
           field('title', FieldType.string, ({ spec }) => `${spec.service} at ${spec.level}`),
-          field('text', FieldType.string, ({ spec, by }) => `${spec.reason} (${by})`),
+          field('text', FieldType.string, ({ spec, by }) => (spec.reason ? `${spec.reason} (${by})` : `Set by ${by}`)),
           field('tags', FieldType.string, ({ spec }) =>
             [...(spec.targets ?? []), ...Object.entries(spec.attributes ?? {}).map((pair) => pair.join('='))].join(',')),
           field('service', FieldType.string, ({ spec }) => spec.service),
@@ -70,7 +70,7 @@ class HitariDataSource extends DataSourceApi<Query> {
     return { data };
   }
 
-  /** The services that may be raised, for a variable of a dashboard. */
+  /** The services whose level may be set, for a variable of a dashboard. */
   async metricFindQuery() {
     const policies = (await state()).namespaces.flatMap(({ policies }) => policies ?? []);
     const names = new Set(policies.flatMap(({ services }) => services.map(({ name }) => name)));

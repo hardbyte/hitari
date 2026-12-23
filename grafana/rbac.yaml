@@ -1,4 +1,4 @@
-# What Grafana may do in a cluster whose services it raises. It acts there as the service account
+# What Grafana may do in a cluster whose services it sets the levels of. It acts there as the service account
 # hitari-grafana of hitari-system, which is in remote.yaml. A Grafana that runs in the same cluster
 # can use its own service account: put that one in the two places below instead.
 #

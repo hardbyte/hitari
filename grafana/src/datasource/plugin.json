@@ -6,7 +6,7 @@
   "metrics": true,
   "annotations": true,
   "info": {
-    "description": "What is raised, by whom and when. Marks it on dashboards.",
+    "description": "Which levels are changed, by whom and when. Marks it on dashboards.",
     "author": { "name": "Hītari" },
     "logos": { "small": "logo.svg", "large": "logo.svg" },
     "version": "0.1.0",

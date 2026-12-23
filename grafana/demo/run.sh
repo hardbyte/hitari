@@ -23,11 +23,11 @@ k create serviceaccount grafana --dry-run=client -o yaml | k apply -f -
 sed "/kind: ServiceAccount/{n;s/hitari-grafana/grafana/;n;s/hitari-system/$ns/}" rbac.yaml | kubectl --context "$context" apply -f -
 k apply -f namespace.yaml
 k create configmap hitari-grafana --from-file=demo/apps.yaml --from-file=demo/datasources.yaml --dry-run=client -o yaml | k apply -f -
-# The book app's dashboard, with a mark for each time that something is raised.
+# The book app's dashboard, with a mark for each time that a level is changed.
 jq '.annotations.list = [{
-    name: "Raised", enable: true, iconColor: "blue",
+    name: "Levels changed", enable: true, iconColor: "blue",
     datasource: {type: "hardbyte-hitari-datasource", uid: "hitari"},
-    target: {refId: "raised", service: "bookapp|backend"}
+    target: {refId: "levels", service: "bookapp|backend"}
 }]' ../examples/bookapp/dashboard.json |
     jq -Rs '{data: {"hitari.json": .}}' | k patch configmap dashboards --patch-file /dev/stdin
 k patch deploy telemetry --patch-file demo/telemetry.patch.yaml

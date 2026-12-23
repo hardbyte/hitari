@@ -22,7 +22,7 @@ type alert struct {
 	StartsAt    time.Time         `json:"startsAt"`
 }
 
-// alerts raises detail for the alerts that fire. What is raised ends by itself, and not when the
+// alerts sets the level for the alerts that fire. An override ends by itself, and not when the
 // alert does, because what follows a problem can explain it too.
 func (f fleet) alerts(as person, r *http.Request) (any, error) {
 	var received notification
@@ -46,7 +46,7 @@ func (f fleet) alerts(as person, r *http.Request) (any, error) {
 			continue
 		}
 		// Grafana sends an alert again for as long as it fires. An alert that never stops must not
-		// keep detail raised for ever.
+		// keep the level changed for ever.
 		if at.hasSince(alert.StartsAt, wanted) {
 			continue
 		}
@@ -65,7 +65,7 @@ func (f fleet) alerts(as person, r *http.Request) (any, error) {
 	return map[string]any{"made": made}, errors.Join(errs...)
 }
 
-// wants says what to raise for an alert, and where.
+// wants says which level to set for an alert, and where.
 func (a alert) wants(spaces []*space) (*space, spec, error) {
 	name := a.Labels["alertname"]
 	refuse := func(why string) (*space, spec, error) {
@@ -104,7 +104,7 @@ func (a alert) wants(spaces []*space) (*space, spec, error) {
 	return found, wanted, nil
 }
 
-// policyFor is the policy that allows to raise a running service: the default one, or the first.
+// policyFor is the policy that allows to set the level of a running service: the default one, or the first.
 func (s *space) policyFor(service string) (string, bool) {
 	var first string
 	for _, policy := range s.Policies {

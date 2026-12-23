@@ -5,7 +5,7 @@ import { decide, end, state, type Namespace, type Override } from './api';
 
 const EVERY = 3000;
 
-/** What is raised everywhere that the person may see. It stays up to date. */
+/** The overrides that the person may see, everywhere. The list stays up to date. */
 export const useNamespaces = () => {
   const [namespaces, setNamespaces] = useState<Namespace[]>();
   const [error, setError] = useState<string>();
@@ -88,7 +88,7 @@ export const OverrideCard = ({ namespace, change, reload }: {
       <Card.Heading>
         {spec.service} at {spec.level}
       </Card.Heading>
-      <Card.Meta>{[namespace, by, spec.reason]}</Card.Meta>
+      <Card.Meta>{[namespace, by, ...(spec.reason ? [spec.reason] : [])]}</Card.Meta>
       <Card.Description>
         <Stack direction="column" gap={1}>
           <Text>{says(change)}</Text>

@@ -104,7 +104,7 @@ func TestAPathStaysWithinItsNamespace(t *testing.T) {
 	}
 }
 
-func TestAFiringAlertRaisesItsServiceOnce(t *testing.T) {
+func TestAFiringAlertSetsALevelOnce(t *testing.T) {
 	spaces := func() []*space {
 		running := []runningService{{Name: "shop", Instances: 2}}
 		return []*space{
@@ -124,10 +124,10 @@ func TestAFiringAlertRaisesItsServiceOnce(t *testing.T) {
 	}
 	at.Overrides = []shownOverride{{Spec: wanted, Mine: true, Created: start.Add(time.Minute), Status: json.RawMessage(`{"phase": "Ended"}`)}}
 	if !at.hasSince(start, wanted) {
-		t.Error("an alert that goes on would raise it again and again")
+		t.Error("an alert that goes on would set the level again and again")
 	}
 	if at.hasSince(start.Add(time.Hour), wanted) {
-		t.Error("an alert that fires again raises nothing")
+		t.Error("an alert that fires again sets no level")
 	}
 	for _, labels := range []map[string]string{
 		{}, {"service_name": "shop"}, {"service_name": "other"},

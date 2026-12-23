@@ -45,7 +45,7 @@ func isPlain(login string, i int) bool {
 }
 
 // accountName writes a login with only what the name of a service account may have. Two logins
-// never get the same name, or one person could end what another raised.
+// never get the same name, or one person could end what another set.
 func accountName(login string) string {
 	var name strings.Builder
 	for i := range len(login) {

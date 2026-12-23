@@ -48,7 +48,7 @@ type spec struct {
 		Name string `json:"name"`
 	} `json:"policyRef"`
 	RequestedBy string            `json:"requestedBy"`
-	Reason      string            `json:"reason"`
+	Reason      string            `json:"reason,omitempty"`
 	Service     string            `json:"service"`
 	Level       string            `json:"level"`
 	Targets     []string          `json:"targets,omitempty"`
@@ -78,7 +78,7 @@ type shownOverride struct {
 type space struct {
 	Cluster string `json:"cluster"`
 	Name    string `json:"name"`
-	// Null for who may not raise anything there.
+	// Null for who may not set a level there.
 	Policies  []shownPolicy   `json:"policies"`
 	Overrides []shownOverride `json:"overrides"`
 }
@@ -129,7 +129,7 @@ func routes(clusters fleet) http.Handler {
 	}
 	handle("GET /state", clusters.state)
 	handle("POST /alerts", clusters.alerts)
-	handle("POST /{cluster}/{namespace}/overrides", in((*cluster).raise))
+	handle("POST /{cluster}/{namespace}/overrides", in((*cluster).set))
 	handle("DELETE /{cluster}/{namespace}/overrides/{name}", in((*cluster).end))
 	handle("POST /{cluster}/{namespace}/overrides/{name}/decision", in((*cluster).decide))
 	return mux
@@ -212,7 +212,7 @@ func (c *cluster) spaces(ctx context.Context, as person) ([]*space, error) {
 	return slices.DeleteFunc(spaces, func(s *space) bool { return s == nil }), nil
 }
 
-// space is nil for who may not see what is raised there.
+// space is nil for who may not see which levels are changed there.
 func (c *cluster) space(ctx context.Context, as person, name string) (*space, error) {
 	var overrides list[override]
 	err := c.call(ctx, &as, "GET", resources(name, "telemetryoverrides"), nil, &overrides)
@@ -255,7 +255,7 @@ func decode(r *http.Request, into any) error {
 	return nil
 }
 
-func (c *cluster) raise(as person, r *http.Request) (any, error) {
+func (c *cluster) set(as person, r *http.Request) (any, error) {
 	namespace := r.PathValue("namespace")
 	var wanted spec
 	if err := decode(r, &wanted); err != nil {
@@ -276,7 +276,7 @@ func (c *cluster) create(ctx context.Context, as person, namespace string, wante
 	if err := c.call(ctx, &as, "POST", resources(namespace, "telemetryoverrides"), change, &made); err != nil {
 		return "", err
 	}
-	log.DefaultLogger.Info("Raised", "as", as.username, "cluster", c.name, "namespace", namespace, "name", made.Metadata.Name)
+	log.DefaultLogger.Info("Set a level", "as", as.username, "cluster", c.name, "namespace", namespace, "name", made.Metadata.Name)
 	return made.Metadata.Name, nil
 }
 

@@ -1,17 +1,18 @@
 # Hītari in Grafana
 
-This is a Grafana app plugin. You raise a service's logs and traces from where you look at them,
-and the extra detail arrives in the same place. It is an early prototype, tried with Grafana 13.4.
+This is a Grafana app plugin. You set a service's log and trace level from where you look at
+its logs and traces, and the extra detail arrives in the same place. It is an early prototype,
+tried with Grafana 13.4.
 
 | In Grafana | What it adds |
 | --- | --- |
 | A log line's details | links beside the service and the module |
 | A span's details | the same, and links beside its attributes, such as `customer.id` |
 | Explore's Add menu and a panel's menu | a link, if the queries name one service |
-| The command palette | Raise detail of a service |
-| Alerting | a contact point that raises detail when an alert fires |
-| Dashboards | a data source that marks when something was raised, and lists the services for a variable |
-| Its own page | what is raised, by whom and for how long, with buttons to end, approve and deny |
+| The command palette | Set level of a service |
+| Alerting | a contact point that sets a level when an alert fires |
+| Dashboards | a data source that marks when a level was changed, and lists the services for a variable |
+| Its own page | which levels are changed, by whom and for how long, with buttons to end, approve and deny |
 
 The links open a form in place that is filled in already. The form then shows how many instances
 confirmed.
@@ -25,13 +26,13 @@ The plugin has no rules of its own. Its backend creates the same `TelemetryOverr
   after their login, in the namespace `hitari-grafana-people`. These accounts exist only as names.
   So the limits, approvals and audit log of Hītari work for each person.
 - **Each role in Grafana is a group in Kubernetes:** `hitari:grafana:viewer`, `hitari:grafana:editor`
-  and `hitari:grafana:admin`. `namespace.yaml` lets viewers look, editors raise and admins approve.
+  and `hitari:grafana:admin`. `namespace.yaml` lets viewers look, editors set levels and admins approve.
 - **Grafana can't become anyone else.** `rbac.yaml` lets it impersonate only these names and groups.
   Whoever controls Grafana can still act as any of its people, but only in Hītari.
-- **Everyone has to sign in.** An anonymous visitor sees and raises nothing.
+- **Everyone has to sign in.** An anonymous visitor sees and changes nothing.
 
 The role is the one in the current organisation of Grafana. So don't enable the plugin in an
-organisation whose admins should not raise anything.
+organisation whose admins should not set levels.
 
 ## Install
 
@@ -43,13 +44,13 @@ Do the first two steps where Grafana runs:
 2. It is not signed, so set `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` to
    `hardbyte-hitari-app,hardbyte-hitari-datasource`.
 
-Do the next two in each cluster that has services to raise. They can be other clusters than
+Do the next two in each cluster whose services you set levels of. They can be other clusters than
 Grafana's, and Hītari is only needed there:
 
 3. Apply `rbac.yaml` and `remote.yaml`. They make a service account that Grafana acts as, and a
    token for it. If Grafana runs in this cluster, put its own service account in `rbac.yaml`
    instead, and leave out `remote.yaml`.
-4. Apply `namespace.yaml` in each namespace with services to raise, with `examples/policies.yaml`.
+4. Apply `namespace.yaml` in each namespace with such services, with `examples/policies.yaml`.
 
 Then enable the app, and add the data source, as `demo/apps.yaml` and `demo/datasources.yaml` do.
 Without more settings the plugin uses the cluster that Grafana runs in. Otherwise name the clusters
@@ -84,23 +85,23 @@ The files are the two values of the Secret that `remote.yaml` makes:
 - **The same name helps.** If telemetry has the attribute `k8s.cluster.name`, use its value as the
   name here. Links then pick the right cluster when a service runs in several.
 
-## Raise detail when an alert fires
+## Set a level when an alert fires
 
 Make a service account in Grafana with the role Editor, and a token for it. Add a webhook contact
 point with the URL `<Grafana>/api/plugins/hardbyte-hitari-app/resources/alerts` and that token as
-the Bearer credentials. Send only the alerts there that should raise something. They need these:
+the Bearer credentials. Send only the alerts there that should set a level. They need these:
 
 | Label or annotation | Says | Without it |
 | --- | --- | --- |
-| label `service_name` or `service` | which service | nothing is raised |
+| label `service_name` or `service` | which service | no level is set |
 | label `k8s_namespace_name` or `namespace` | where it runs | the one namespace that has it |
 | label `k8s_cluster_name` or `cluster` | which cluster, as named in the settings | the one cluster that has it |
 | annotation `hitari_level` | the level | `debug` |
 | annotation `hitari_targets` | which modules, separated by commas | all |
 | annotation `hitari_for` | how long | the default of the policy |
 
-An alert raises detail once each time that it starts, however long it fires. If someone ends that
-early, the next reminder of the same alert raises it again.
+An alert sets the level once each time that it starts, however long it fires. If someone ends that
+early, the next reminder of the same alert sets it again.
 
 An alert can also only link to the filled-in form, for example as its runbook URL:
 

@@ -4,7 +4,7 @@ import { config, locationService, PluginPage } from '@grafana/runtime';
 import { Alert, Button, LoadingPlaceholder, Modal, Stack, Text } from '@grafana/ui';
 import { attributesOf, moduleOf, serviceOf, serviceOfQueries, wantedOf, type Wanted } from './links';
 import { isOver, OverrideCard, useNamespaces } from './Overrides';
-import { RaiseForm, RaiseModal } from './Raise';
+import { LevelForm, LevelModal } from './SetLevel';
 
 const mayAsk = () => ['Editor', 'Admin'].includes(config.bootData.user.orgRole);
 
@@ -19,28 +19,28 @@ const Page = () => {
     .filter(({ change }) => isOver(change))
     .sort((a, b) => Date.parse(b.change.status!.endedAt!) - Date.parse(a.change.status!.endedAt!))
     .slice(0, 10);
-  const mayRaise = namespaces?.some(({ policies }) => policies);
+  const maySet = namespaces?.some(({ policies }) => policies);
   const cards = (some: typeof all) =>
     some.map(({ namespace, change }) => (
       <OverrideCard key={`${namespace}/${change.name}`} namespace={namespace} change={change} reload={load} />
     ));
   return (
     <PluginPage
-      subTitle="Turn the logs and traces of a running service up for a while."
-      actions={mayRaise && <Button icon="plus" onClick={() => setAsking(true)}>Raise detail</Button>}
+      subTitle="Set the log and trace levels of a running service for a while."
+      actions={maySet && <Button icon="plus" onClick={() => setAsking(true)}>Set level</Button>}
     >
       <Stack direction="column" gap={2}>
         {error && <Alert title={error} severity="error" />}
         {problems.map((problem) => <Alert key={problem} title={problem} severity="warning" />)}
         {!namespaces && !error && <LoadingPlaceholder text="Loading" />}
-        {namespaces && !now.length && <Text color="secondary">Nothing is raised.</Text>}
+        {namespaces && !now.length && <Text color="secondary">No level is changed.</Text>}
         {cards(now)}
         {!!past.length && <Text element="h3">Before</Text>}
         {cards(past)}
       </Stack>
       {namespaces && (
-        <Modal title="Raise detail" isOpen={asking} onDismiss={() => setAsking(false)}>
-          <RaiseForm namespaces={namespaces} wanted={wanted} onRaised={() => {
+        <Modal title="Set level" isOpen={asking} onDismiss={() => setAsking(false)}>
+          <LevelForm namespaces={namespaces} wanted={wanted} onSet={() => {
             setAsking(false);
             load();
           }} />
@@ -70,15 +70,15 @@ const addLink = <Context extends object>({ of, ...link }: Link<Context>) =>
     onClick: (_, { context, openModal }) => {
       const wanted = of(context ?? ({} as Context))?.wanted;
       openModal({
-        title: 'Raise detail',
-        body: ({ onDismiss }) => <RaiseModal wanted={wanted} onDismiss={onDismiss} />,
+        title: 'Set level',
+        body: ({ onDismiss }) => <LevelModal wanted={wanted} onDismiss={onDismiss} />,
       });
     },
   });
 
 addLink<PluginExtensionPanelContext>({
-  title: 'Raise detail',
-  description: 'Turn the logs and traces of this service up for a while',
+  title: 'Set level',
+  description: 'Set the log and trace level of this service for a while',
   targets: [PluginExtensionPoints.ExploreToolbarAction, PluginExtensionPoints.DashboardPanelMenu],
   of: ({ targets }) => {
     const service = serviceOfQueries(targets);
@@ -87,8 +87,8 @@ addLink<PluginExtensionPanelContext>({
 });
 
 addLink({
-  title: 'Raise detail of a service',
-  description: 'Turn the logs and traces of a service up for a while',
+  title: 'Set level of a service',
+  description: 'Set the log and trace level of a service for a while',
   targets: PluginExtensionPoints.CommandPalette,
   of: () => ({}),
 });
@@ -97,25 +97,25 @@ addLink({
 const beside = [PluginExtensionPoints.LogsViewResourceAttributes, PluginExtensionPoints.TraceViewResourceAttributes];
 
 addLink<PluginExtensionResourceAttributesContext>({
-  title: 'Raise detail of this service',
-  description: 'Turn the logs and traces of this service up for a while',
+  title: 'Set level of this service',
+  description: 'Set the log and trace level of this service for a while',
   targets: beside,
   of: ({ attributes }) => {
     const found = serviceOf(attributes);
-    return found && { wanted: found, title: `Raise detail of ${found.service}`, category: found.beside };
+    return found && { wanted: found, title: `Set level of ${found.service}`, category: found.beside };
   },
 });
 
 addLink<PluginExtensionResourceAttributesContext>({
-  title: 'Raise detail of this module',
-  description: 'Turn the logs and traces of this module up for a while',
+  title: 'Set level of this module',
+  description: 'Set the log and trace level of this module for a while',
   targets: beside,
   of: ({ attributes, spanAttributes }) => {
     const service = serviceOf(attributes);
     const module = moduleOf(attributes, spanAttributes);
     return service && module && {
       wanted: { ...service, targets: [module.target] },
-      title: `Raise detail of ${module.target}`,
+      title: `Set level of ${module.target}`,
       category: module.beside,
     };
   },
@@ -124,15 +124,15 @@ addLink<PluginExtensionResourceAttributesContext>({
 // A link is beside one attribute, so each of the first few of a span needs its own.
 for (let i = 0; i < 8; i++) {
   addLink<PluginExtensionResourceAttributesContext>({
-    title: 'Raise detail where this is so',
-    description: 'Turn the logs and traces with this attribute up for a while',
+    title: 'Set level where this is so',
+    description: 'Set the level of logs and traces with this attribute for a while',
     targets: PluginExtensionPoints.TraceViewResourceAttributes,
     of: ({ attributes, spanAttributes }) => {
       const service = serviceOf(attributes);
       const attribute = attributesOf(spanAttributes)[i];
       return service && attribute && {
         wanted: { ...service, attributes: Object.fromEntries([attribute]) },
-        title: `Raise detail where ${attribute.join('=')}`,
+        title: `Set level where ${attribute.join('=')}`,
         category: attribute[0],
       };
     },

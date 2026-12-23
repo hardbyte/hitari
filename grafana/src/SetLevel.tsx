@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Alert, Button, Combobox, Field, Input, LoadingPlaceholder, RadioButtonGroup, Stack, TagsInput } from '@grafana/ui';
-import { raise, type Level, type Namespace } from './api';
+import { setLevel as send, type Level, type Namespace } from './api';
 import type { Wanted } from './links';
 import { OverrideCard, useNamespaces } from './Overrides';
 
@@ -25,10 +25,10 @@ const servicesOf = (namespaces: Namespace[]) => {
   return [...found.values()].sort((a, b) => a.value.localeCompare(b.value));
 };
 
-export const RaiseForm = ({ namespaces, wanted, onRaised }: {
+export const LevelForm = ({ namespaces, wanted, onSet }: {
   namespaces: Namespace[];
   wanted?: Wanted;
-  onRaised: (namespace: string, name: string) => void;
+  onSet: (namespace: string, name: string) => void;
 }) => {
   const services = servicesOf(namespaces);
   const fits = services.filter(
@@ -40,7 +40,7 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
   const fitting = inCluster.length ? inCluster : fits;
   // With the same service in several namespaces, the person has to choose.
   const [value, setValue] = useState(fitting.length === 1 ? fitting[0].value : undefined);
-  const [level, setLevel] = useState<Level>('debug');
+  const [level, choose] = useState<Level>('debug');
   const [targets, setTargets] = useState(wanted?.targets ?? []);
   const [where, setWhere] = useState(
     Object.entries(wanted?.attributes ?? {}).map(([name, value]) => `${name}=${value}`)
@@ -59,9 +59,9 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
   const badWhere = where.find((pair) => !/^[^=]+=.+$/.test(pair));
 
   if (!services.length) {
-    return <Alert severity="info" title="There is no service that you may raise" />;
+    return <Alert severity="info" title="There is no service whose level you may set" />;
   }
-  const send = async (event: React.FormEvent) => {
+  const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!chosen || !policy) {
       return;
@@ -69,7 +69,7 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
     setSending(true);
     setError(undefined);
     try {
-      const { name } = await raise(chosen.namespace.id, {
+      const { name } = await send(chosen.namespace.id, {
         policyRef: { name: policy.name },
         service: chosen.service,
         level: allowed,
@@ -78,19 +78,19 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
           where.map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)])
         ),
         duration: duration ?? usual,
-        reason: reason.trim(),
+        reason: reason.trim() || undefined,
       });
-      onRaised(chosen.namespace.id, name);
+      onSet(chosen.namespace.id, name);
     } catch (error) {
       setError((error as Error).message);
     }
     setSending(false);
   };
   return (
-    <form onSubmit={send}>
+    <form onSubmit={submit}>
       <Stack direction="column" gap={2}>
         {wanted?.service && !fitting.length && (
-          <Alert severity="warning" title={`No running ${wanted.service} asks Hītari what to raise`}>
+          <Alert severity="warning" title={`No running ${wanted.service} asks Hītari for its level`}>
             It needs the Hītari library, and a policy that you may use.
           </Alert>
         )}
@@ -99,7 +99,7 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
             onChange={(option) => setValue(option.value)} />
         </Field>
         <Field label="Level" noMargin>
-          <RadioButtonGroup value={allowed} onChange={setLevel}
+          <RadioButtonGroup value={allowed} onChange={choose}
             options={LEVELS.map((level) => ({ label: level, value: level }))} disabledOptions={LEVELS.slice(most + 1)} />
         </Field>
         <Field label="Modules" description="Such as shop::prices. All of them when empty." noMargin>
@@ -113,14 +113,14 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
           <RadioButtonGroup value={duration ?? usual} onChange={setDuration}
             options={(DURATIONS.includes(usual) ? DURATIONS : [usual, ...DURATIONS]).map((value) => ({ label: value, value }))} />
         </Field>
-        <Field label="Reason" noMargin>
-          <Input id="hitari-reason" value={reason} maxLength={1000} placeholder="Customer 42 sees wrong prices"
+        <Field label="Reason (optional)" noMargin>
+          <Input id="hitari-reason" value={reason} maxLength={1000}
             onChange={(event) => setReason(event.currentTarget.value)} />
         </Field>
         {error && <Alert title={error} severity="error" />}
         <div>
-          <Button type="submit" disabled={sending || !policy || !reason.trim() || !!badWhere}>
-            {needsApproval ? 'Ask to raise' : 'Raise'} {chosen?.service}
+          <Button type="submit" disabled={sending || !policy || !!badWhere}>
+            {needsApproval ? 'Ask to set level' : 'Set level'}
           </Button>
         </div>
       </Stack>
@@ -129,7 +129,7 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
 };
 
 /** What a link in Explore, on a panel, a log line or a span opens, without leaving it. */
-export const RaiseModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?: () => void }) => {
+export const LevelModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?: () => void }) => {
   const { namespaces, error, problems, load } = useNamespaces();
   const [made, setMade] = useState<{ namespace: string; name: string }>();
   if (error) {
@@ -142,7 +142,7 @@ export const RaiseModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?:
     return (
       <Stack direction="column" gap={2}>
         {problems.map((problem) => <Alert key={problem} title={problem} severity="warning" />)}
-        <RaiseForm namespaces={namespaces} wanted={wanted} onRaised={(namespace, name) => {
+        <LevelForm namespaces={namespaces} wanted={wanted} onSet={(namespace, name) => {
           setMade({ namespace, name });
           load();
         }} />

@@ -6,7 +6,7 @@
   "backend": true,
   "executable": "gpx_hitari",
   "info": {
-    "description": "Turn the logs and traces of a running service up for a while.",
+    "description": "Set the log and trace levels of a running service for a while.",
     "author": { "name": "Hītari" },
     "keywords": ["logs", "traces", "kubernetes"],
     "logos": { "small": "logo.svg", "large": "logo.svg" },
@@ -22,28 +22,28 @@
     "addedLinks": [
       {
         "targets": ["grafana/commandpalette/action"],
-        "title": "Raise detail of a service",
-        "description": "Turn the logs and traces of a service up for a while"
+        "title": "Set level of a service",
+        "description": "Set the log and trace level of a service for a while"
       },
       {
         "targets": ["grafana/explore/toolbar/action", "grafana/dashboard/panel/menu"],
-        "title": "Raise detail",
-        "description": "Turn the logs and traces of this service up for a while"
+        "title": "Set level",
+        "description": "Set the log and trace level of this service for a while"
       },
       {
         "targets": ["grafana/logsview/resource-attributes", "grafana/traceview/resource-attributes"],
-        "title": "Raise detail of this service",
-        "description": "Turn the logs and traces of this service up for a while"
+        "title": "Set level of this service",
+        "description": "Set the log and trace level of this service for a while"
       },
       {
         "targets": ["grafana/logsview/resource-attributes", "grafana/traceview/resource-attributes"],
-        "title": "Raise detail of this module",
-        "description": "Turn the logs and traces of this module up for a while"
+        "title": "Set level of this module",
+        "description": "Set the log and trace level of this module for a while"
       },
       {
         "targets": ["grafana/traceview/resource-attributes"],
-        "title": "Raise detail where this is so",
-        "description": "Turn the logs and traces with this attribute up for a while"
+        "title": "Set level where this is so",
+        "description": "Set the level of logs and traces with this attribute for a while"
       }
     ]
   }

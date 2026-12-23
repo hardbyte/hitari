@@ -5,7 +5,7 @@ export type Level = 'warn' | 'info' | 'debug' | 'trace';
 
 export interface Spec {
   policyRef: { name: string };
-  reason: string;
+  reason?: string;
   service: string;
   level: Level;
   targets?: string[];
@@ -48,7 +48,7 @@ export interface Namespace {
   id: string;
   cluster: string;
   name: string;
-  /** Null for who may not raise anything there. */
+  /** Null for who may not set a level there. */
   policies: Policy[] | null;
   overrides: Override[];
 }
@@ -69,7 +69,7 @@ export const state = async () => {
   const { namespaces, problems } = await call<Answer>('GET', 'state');
   return { namespaces: namespaces.map((namespace) => ({ ...namespace, id: `${namespace.cluster}/${namespace.name}` })), problems };
 };
-export const raise = (id: string, spec: Spec) =>
+export const setLevel = (id: string, spec: Spec) =>
   call<{ name: string }>('POST', `${id}/overrides`, spec);
 export const end = (id: string, name: string) => call('DELETE', `${id}/overrides/${name}`);
 export const decide = (id: string, name: string, approved: boolean) =>
