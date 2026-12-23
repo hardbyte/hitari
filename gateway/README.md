@@ -2,7 +2,7 @@
 
 This is a tail sampling gateway for traces and logs, whose sampling policies change while
 everything is running. It is an experiment, and **work on it is paused**. To get more detail from
-a service, use a [`LevelBoost`](../README.md), which needs no gateway.
+a service, use a [`TelemetryOverride`](../README.md), which needs no gateway.
 
 ## Known problems
 
