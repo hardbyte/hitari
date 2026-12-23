@@ -52,7 +52,7 @@ func ask(t *testing.T, user *backend.User, method, path, body string) (int, []*h
 		w.Write([]byte(`{"metadata": {"name": "shop-1"}}`))
 	}))
 	defer server.Close()
-	c := &cluster{server.URL, server.Client(), func() (string, error) { return "secret", nil }}
+	c := &cluster{"apps", server.URL, server.Client(), func() (string, error) { return "secret", nil }}
 
 	var code int
 	sender := backend.CallResourceResponseSenderFunc(func(r *backend.CallResourceResponse) error {
@@ -61,7 +61,7 @@ func ask(t *testing.T, user *backend.User, method, path, body string) (int, []*h
 		}
 		return nil
 	})
-	err := httpadapter.New(routes(c)).CallResource(t.Context(), &backend.CallResourceRequest{
+	err := httpadapter.New(routes(fleet{c})).CallResource(t.Context(), &backend.CallResourceRequest{
 		PluginContext: backend.PluginContext{User: user}, Method: method, Path: path, URL: path, Body: []byte(body),
 	}, sender)
 	if err != nil {
@@ -73,7 +73,7 @@ func ask(t *testing.T, user *backend.User, method, path, body string) (int, []*h
 func TestAPersonAsksAsThemselves(t *testing.T) {
 	user := &backend.User{Login: "ana@example.com", Role: "Editor"}
 	body := `{"service": "shop", "level": "debug", "reason": "slow", "requestedBy": "ben", "policyRef": {"name": "default"}}`
-	code, asked, sent := ask(t, user, "POST", "shop/overrides", body)
+	code, asked, sent := ask(t, user, "POST", "apps/shop/overrides", body)
 	if code != 200 || len(asked) != 1 {
 		t.Fatalf("%d after %d requests", code, len(asked))
 	}
@@ -97,7 +97,7 @@ func TestNobodyElseGetsThrough(t *testing.T) {
 
 func TestAPathStaysWithinItsNamespace(t *testing.T) {
 	user := &backend.User{Login: "ana", Role: "Admin"}
-	for _, path := range []string{"shop/overrides/a%2F..%2Fb", "shop/overrides/%2e%2e", "a%2Fb/overrides/c"} {
+	for _, path := range []string{"apps/shop/overrides/a%2F..%2Fb", "apps/shop/overrides/%2e%2e", "apps/a%2Fb/overrides/c", "other/shop/overrides/c"} {
 		if code, asked, _ := ask(t, user, "DELETE", path, ""); code == 200 || len(asked) != 0 {
 			t.Errorf("%s: %d after %d requests", path, code, len(asked))
 		}
@@ -108,8 +108,8 @@ func TestAFiringAlertRaisesItsServiceOnce(t *testing.T) {
 	spaces := func() []*space {
 		running := []runningService{{Name: "shop", Instances: 2}}
 		return []*space{
-			{Name: "eu", Policies: []shownPolicy{{Name: "strict", Services: running}, {Name: "default", Services: running}}},
-			{Name: "us", Policies: []shownPolicy{{Name: "strict", Services: running}}},
+			{Cluster: "apps", Name: "eu", Policies: []shownPolicy{{Name: "strict", Services: running}, {Name: "default", Services: running}}},
+			{Cluster: "apps", Name: "us", Policies: []shownPolicy{{Name: "strict", Services: running}}},
 		}
 	}
 	fires := alert{Status: "firing", Labels: map[string]string{"alertname": "Errors", "service_name": "shop", "namespace": "eu"},
@@ -129,9 +129,53 @@ func TestAFiringAlertRaisesItsServiceOnce(t *testing.T) {
 	if at.hasSince(start.Add(time.Hour), wanted) {
 		t.Error("an alert that fires again raises nothing")
 	}
-	for _, labels := range []map[string]string{{}, {"service_name": "shop"}, {"service_name": "other"}} {
+	for _, labels := range []map[string]string{
+		{}, {"service_name": "shop"}, {"service_name": "other"},
+		{"service_name": "shop", "namespace": "eu", "cluster": "other"},
+	} {
 		if _, _, err := (alert{Status: "firing", Labels: labels}).wants(spaces()); err == nil {
 			t.Errorf("%v is enough", labels)
+		}
+	}
+}
+
+func TestAClusterThatDoesNotAnswerHidesNoOther(t *testing.T) {
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"items": [{"metadata": {"name": "default", "namespace": "shop"}}]}`))
+	}))
+	defer good.Close()
+	bad := httptest.NewServer(http.NotFoundHandler())
+	bad.Close()
+	token := func() (string, error) { return "secret", nil }
+	both := fleet{{"bad", bad.URL, http.DefaultClient, token}, {"good", good.URL, http.DefaultClient, token}}
+	spaces, problems := both.spaces(t.Context(), person{"ana", "hitari:grafana:editor"})
+	if len(spaces) != 1 || spaces[0].Cluster != "good" || len(problems) != 1 || problems[0].Cluster != "bad" {
+		t.Errorf("%v %v", spaces, problems)
+	}
+}
+
+func TestSettingsNameTheClusters(t *testing.T) {
+	read := func(clusters string, secrets map[string]string) ([]*cluster, error) {
+		data := []byte(`{"clusters": [` + clusters + `]}`)
+		return clustersOf(backend.AppInstanceSettings{JSONData: data, DecryptedSecureJSONData: secrets})
+	}
+	secrets := map[string]string{"token.apps": "secret"}
+	clusters, err := read(`{"name": "apps", "url": "https://apps.example.com/"}`, secrets)
+	if err != nil || len(clusters) != 1 || clusters[0].url != "https://apps.example.com" {
+		t.Fatalf("%v %v", clusters, err)
+	}
+	if token, err := clusters[0].token(); token != "secret" || err != nil {
+		t.Errorf("%q %v", token, err)
+	}
+	for _, wrong := range []string{
+		`{"name": "apps", "url": "http://apps.example.com"}`,
+		`{"name": "a/b", "url": "https://apps.example.com", "tokenFile": "/token"}`,
+		`{"name": "other", "url": "https://apps.example.com"}`,
+		`{"name": "apps", "url": "https://apps.example.com", "ca": "none"}`,
+		`{"name": "apps", "url": "https://a.example.com"}, {"name": "apps", "url": "https://b.example.com"}`,
+	} {
+		if _, err := read(wrong, secrets); err == nil {
+			t.Errorf("%s is accepted", wrong)
 		}
 	}
 }

@@ -1,5 +1,5 @@
-// The backend of Hītari's Grafana plugin. It reads and writes Hītari's resources in the cluster
-// that Grafana runs in, as whoever is signed in to Grafana.
+// The backend of Hītari's Grafana plugin. It reads and writes Hītari's resources, in the cluster
+// that Grafana runs in or in others, as whoever is signed in to Grafana.
 package main
 
 import (
@@ -15,12 +15,13 @@ import (
 
 type plugin struct{ backend.CallResourceHandler }
 
-func start(context.Context, backend.AppInstanceSettings) (instancemgmt.Instance, error) {
-	cluster, err := inCluster()
+func start(_ context.Context, settings backend.AppInstanceSettings) (instancemgmt.Instance, error) {
+	clusters, err := clustersOf(settings)
 	if err != nil {
+		log.DefaultLogger.Error("Can't use the settings", "error", err)
 		return nil, err
 	}
-	return &plugin{httpadapter.New(routes(cluster))}, nil
+	return &plugin{httpadapter.New(routes(clusters))}, nil
 }
 
 func main() {

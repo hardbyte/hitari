@@ -24,17 +24,18 @@ type alert struct {
 
 // alerts raises detail for the alerts that fire. What is raised ends by itself, and not when the
 // alert does, because what follows a problem can explain it too.
-func (c *cluster) alerts(as person, r *http.Request) (any, error) {
+func (f fleet) alerts(as person, r *http.Request) (any, error) {
 	var received notification
 	if err := decode(r, &received); err != nil {
 		return nil, err
 	}
-	spaces, err := c.spaces(r.Context(), as)
-	if err != nil {
-		return nil, err
-	}
+	spaces, problems := f.spaces(r.Context(), as)
 	made := []string{}
 	var errs []error
+	// Grafana only shows that a contact point fails if it hears of it.
+	for _, problem := range problems {
+		errs = append(errs, errors.New(problem.Message))
+	}
 	for _, alert := range received.Alerts {
 		if alert.Status != "firing" {
 			continue
@@ -48,6 +49,10 @@ func (c *cluster) alerts(as person, r *http.Request) (any, error) {
 		// keep detail raised for ever.
 		if at.hasSince(alert.StartsAt, wanted) {
 			continue
+		}
+		c, err := f.named(at.Cluster)
+		if err != nil {
+			return nil, err
 		}
 		name, err := c.create(r.Context(), as, at.Name, wanted)
 		if err != nil {
@@ -76,10 +81,11 @@ func (a alert) wants(spaces []*space) (*space, spec, error) {
 	if wanted.Service == "" {
 		return refuse("has no label service_name")
 	}
+	cluster := cmp.Or(a.Labels["k8s_cluster_name"], a.Labels["cluster"])
 	namespace := cmp.Or(a.Labels["k8s_namespace_name"], a.Labels["namespace"])
 	var found *space
 	for _, space := range spaces {
-		if namespace != "" && space.Name != namespace {
+		if namespace != "" && space.Name != namespace || cluster != "" && space.Cluster != cluster {
 			continue
 		}
 		policy, runs := space.policyFor(wanted.Service)
@@ -87,7 +93,7 @@ func (a alert) wants(spaces []*space) (*space, spec, error) {
 			continue
 		}
 		if found != nil {
-			return refuse("needs a label namespace, because " + wanted.Service + " runs in several")
+			return refuse("needs the labels namespace and cluster, because " + wanted.Service + " runs in several places")
 		}
 		found = space
 		wanted.PolicyRef.Name = policy

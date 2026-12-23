@@ -1,0 +1,16 @@
+# The service account that a Grafana in another cluster acts as, and its token. The token doesn't
+# expire. Whoever has it can only do what rbac.yaml allows. Delete the Secret to revoke it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hitari-grafana
+  namespace: hitari-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: hitari-grafana
+  namespace: hitari-system
+  annotations:
+    kubernetes.io/service-account.name: hitari-grafana
+type: kubernetes.io/service-account-token

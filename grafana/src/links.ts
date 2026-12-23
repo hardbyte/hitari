@@ -2,6 +2,7 @@
 export interface Wanted {
   service: string;
   namespace?: string;
+  cluster?: string;
   targets?: string[];
   attributes?: Record<string, string>;
 }
@@ -11,6 +12,7 @@ type Values = Record<string, string[]>;
 // Loki writes the dots of OpenTelemetry's names as underscores.
 const SERVICE = ['service.name', 'service_name'];
 const NAMESPACE = ['k8s.namespace.name', 'k8s_namespace_name'];
+const CLUSTER = ['k8s.cluster.name', 'k8s_cluster_name'];
 const MODULE = ['code.module.name', 'code_module_name', 'code.namespace', 'code_namespace', 'target', 'scope_name'];
 
 const first = (values: Values, names: string[]) => names.find((name) => values[name]?.[0]);
@@ -20,8 +22,8 @@ export const serviceOf = (attributes: Values): (Wanted & { beside: string }) | u
   if (!beside) {
     return undefined;
   }
-  const namespace = first(attributes, NAMESPACE);
-  return { beside, service: attributes[beside][0], namespace: namespace && attributes[namespace][0] };
+  const value = (names: string[]) => attributes[first(attributes, names) ?? '']?.[0];
+  return { beside, service: attributes[beside][0], namespace: value(NAMESPACE), cluster: value(CLUSTER) };
 };
 
 export const moduleOf = (attributes: Values, spanAttributes: Values = {}) => {
@@ -71,6 +73,7 @@ export const wantedOf = (search: string): Wanted | undefined => {
   return {
     service,
     namespace: params.get('namespace') ?? undefined,
+    cluster: params.get('cluster') ?? undefined,
     targets: params.getAll('target'),
     attributes: Object.fromEntries(pairs.map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)])),
   };

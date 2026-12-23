@@ -44,6 +44,9 @@ export interface Policy {
 }
 
 export interface Namespace {
+  /** Its cluster and name, which are also its path. */
+  id: string;
+  cluster: string;
   name: string;
   /** Null for who may not raise anything there. */
   policies: Policy[] | null;
@@ -61,9 +64,13 @@ const call = async <T>(method: string, path: string, data?: unknown): Promise<T>
   }
 };
 
-export const state = async () => (await call<{ namespaces: Namespace[] }>('GET', 'state')).namespaces;
-export const raise = (namespace: string, spec: Spec) =>
-  call<{ name: string }>('POST', `${namespace}/overrides`, spec);
-export const end = (namespace: string, name: string) => call('DELETE', `${namespace}/overrides/${name}`);
-export const decide = (namespace: string, name: string, approved: boolean) =>
-  call('POST', `${namespace}/overrides/${name}/decision`, { approved });
+export const state = async () => {
+  type Answer = { namespaces: Namespace[]; problems: Array<{ cluster: string; message: string }> };
+  const { namespaces, problems } = await call<Answer>('GET', 'state');
+  return { namespaces: namespaces.map((namespace) => ({ ...namespace, id: `${namespace.cluster}/${namespace.name}` })), problems };
+};
+export const raise = (id: string, spec: Spec) =>
+  call<{ name: string }>('POST', `${id}/overrides`, spec);
+export const end = (id: string, name: string) => call('DELETE', `${id}/overrides/${name}`);
+export const decide = (id: string, name: string, approved: boolean) =>
+  call('POST', `${id}/overrides/${name}/decision`, { approved });

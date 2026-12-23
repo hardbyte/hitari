@@ -20,7 +20,7 @@ fi
 case $context in kind-*) kind load docker-image hitari-grafana:dev --name "${context#kind-}" ;; esac
 
 k create serviceaccount grafana --dry-run=client -o yaml | k apply -f -
-sed "s/namespace: grafana$/namespace: $ns/" rbac.yaml | kubectl --context "$context" apply -f -
+sed "/kind: ServiceAccount/{n;s/hitari-grafana/grafana/;n;s/hitari-system/$ns/}" rbac.yaml | kubectl --context "$context" apply -f -
 k apply -f namespace.yaml
 k create configmap hitari-grafana --from-file=demo/apps.yaml --from-file=demo/datasources.yaml --dry-run=client -o yaml | k apply -f -
 # The book app's dashboard, with a mark for each time that something is raised.

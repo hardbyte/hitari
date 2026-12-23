@@ -22,7 +22,7 @@ interface Query extends DataQuery {
 const rows = (namespaces: Namespace[], from: number, to: number, wanted: string) => {
   const isWanted = new RegExp(`^(?:${wanted || '.*'})$`);
   return namespaces
-    .flatMap(({ name, overrides }) => overrides.map((override) => ({ namespace: name, ...override })))
+    .flatMap(({ cluster, name, overrides }) => overrides.map((override) => ({ cluster, namespace: name, ...override })))
     .map((override) => {
       const { status = {}, created } = override;
       const end = status.endedAt ?? status.expiresAt;
@@ -42,7 +42,7 @@ class HitariDataSource extends DataSourceApi<Query> {
   }
 
   async query({ targets, range, scopedVars }: DataQueryRequest<Query>) {
-    const namespaces = await state();
+    const { namespaces } = await state();
     const data = targets.filter(({ hide }) => !hide).map(({ refId, service }) => {
       const wanted = getTemplateSrv().replace(service, scopedVars, 'regex');
       const found = rows(namespaces, range.from.valueOf(), range.to.valueOf(), wanted);
@@ -59,6 +59,7 @@ class HitariDataSource extends DataSourceApi<Query> {
             [...(spec.targets ?? []), ...Object.entries(spec.attributes ?? {}).map((pair) => pair.join('='))].join(',')),
           field('service', FieldType.string, ({ spec }) => spec.service),
           field('namespace', FieldType.string, ({ namespace }) => namespace),
+          field('cluster', FieldType.string, ({ cluster }) => cluster),
           field('level', FieldType.string, ({ spec }) => spec.level),
           field('by', FieldType.string, ({ by }) => by),
           field('phase', FieldType.string, ({ status }) => status?.phase ?? 'Pending'),
@@ -71,13 +72,16 @@ class HitariDataSource extends DataSourceApi<Query> {
 
   /** The services that may be raised, for a variable of a dashboard. */
   async metricFindQuery() {
-    const policies = (await state()).flatMap(({ policies }) => policies ?? []);
+    const policies = (await state()).namespaces.flatMap(({ policies }) => policies ?? []);
     const names = new Set(policies.flatMap(({ services }) => services.map(({ name }) => name)));
     return [...names].sort().map((text) => ({ text }));
   }
 
   async testDatasource() {
-    const { length } = await state();
+    const { namespaces: { length }, problems } = await state();
+    if (problems.length) {
+      return { status: 'error', message: problems.map(({ message }) => message).join('. ') };
+    }
     return { status: 'success', message: `You see ${length} ${length === 1 ? 'namespace' : 'namespaces'}` };
   }
 }

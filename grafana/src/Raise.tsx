@@ -17,8 +17,8 @@ const servicesOf = (namespaces: Namespace[]) => {
   const found = new Map<string, { value: string; label: string; description: string; service: string; namespace: Namespace }>();
   for (const namespace of namespaces) {
     for (const { name, instances } of (namespace.policies ?? []).flatMap(({ services }) => services)) {
-      const value = `${namespace.name}/${name}`;
-      const description = `${instances} running in ${namespace.name}`;
+      const value = `${namespace.id}/${name}`;
+      const description = `${instances} running in ${namespace.id}`;
       found.set(value, { value, label: name, description, service: name, namespace });
     }
   }
@@ -31,10 +31,13 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
   onRaised: (namespace: string, name: string) => void;
 }) => {
   const services = servicesOf(namespaces);
-  const fitting = services.filter(
+  const fits = services.filter(
     ({ service, namespace }) =>
       service === wanted?.service && (!wanted.namespace || namespace.name === wanted.namespace)
   );
+  // Telemetry may have another name for a cluster than the settings here.
+  const inCluster = fits.filter(({ namespace }) => namespace.cluster === wanted?.cluster);
+  const fitting = inCluster.length ? inCluster : fits;
   // With the same service in several namespaces, the person has to choose.
   const [value, setValue] = useState(fitting.length === 1 ? fitting[0].value : undefined);
   const [level, setLevel] = useState<Level>('debug');
@@ -66,7 +69,7 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
     setSending(true);
     setError(undefined);
     try {
-      const { name } = await raise(chosen.namespace.name, {
+      const { name } = await raise(chosen.namespace.id, {
         policyRef: { name: policy.name },
         service: chosen.service,
         level: allowed,
@@ -77,7 +80,7 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
         duration: duration ?? usual,
         reason: reason.trim(),
       });
-      onRaised(chosen.namespace.name, name);
+      onRaised(chosen.namespace.id, name);
     } catch (error) {
       setError((error as Error).message);
     }
@@ -127,7 +130,7 @@ export const RaiseForm = ({ namespaces, wanted, onRaised }: {
 
 /** What a link in Explore, on a panel, a log line or a span opens, without leaving it. */
 export const RaiseModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?: () => void }) => {
-  const { namespaces, error, load } = useNamespaces();
+  const { namespaces, error, problems, load } = useNamespaces();
   const [made, setMade] = useState<{ namespace: string; name: string }>();
   if (error) {
     return <Alert title={error} severity="error" />;
@@ -136,13 +139,18 @@ export const RaiseModal = ({ wanted, onDismiss }: { wanted?: Wanted; onDismiss?:
     return <LoadingPlaceholder text="Looking for services" />;
   }
   if (!made) {
-    return <RaiseForm namespaces={namespaces} wanted={wanted} onRaised={(namespace, name) => {
-      setMade({ namespace, name });
-      load();
-    }} />;
+    return (
+      <Stack direction="column" gap={2}>
+        {problems.map((problem) => <Alert key={problem} title={problem} severity="warning" />)}
+        <RaiseForm namespaces={namespaces} wanted={wanted} onRaised={(namespace, name) => {
+          setMade({ namespace, name });
+          load();
+        }} />
+      </Stack>
+    );
   }
   const change = namespaces
-    .find(({ name }) => name === made.namespace)
+    .find(({ id }) => id === made.namespace)
     ?.overrides.find(({ name }) => name === made.name);
   return (
     <Stack direction="column" gap={2}>

@@ -9,11 +9,11 @@ import { RaiseForm, RaiseModal } from './Raise';
 const mayAsk = () => ['Editor', 'Admin'].includes(config.bootData.user.orgRole);
 
 const Page = () => {
-  const { namespaces, error, load } = useNamespaces();
+  const { namespaces, error, problems, load } = useNamespaces();
   // Alerts, dashboards and people can link to a form that is filled in.
   const [wanted] = useState(() => wantedOf(locationService.getLocation().search));
   const [asking, setAsking] = useState(!!wanted && mayAsk());
-  const all = (namespaces ?? []).flatMap(({ name, overrides }) => overrides.map((change) => ({ namespace: name, change })));
+  const all = (namespaces ?? []).flatMap(({ id, overrides }) => overrides.map((change) => ({ namespace: id, change })));
   const now = all.filter(({ change }) => !isOver(change));
   const past = all
     .filter(({ change }) => isOver(change))
@@ -31,6 +31,7 @@ const Page = () => {
     >
       <Stack direction="column" gap={2}>
         {error && <Alert title={error} severity="error" />}
+        {problems.map((problem) => <Alert key={problem} title={problem} severity="warning" />)}
         {!namespaces && !error && <LoadingPlaceholder text="Loading" />}
         {namespaces && !now.length && <Text color="secondary">Nothing is raised.</Text>}
         {cards(now)}

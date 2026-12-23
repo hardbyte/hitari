@@ -19,8 +19,8 @@ test('a query that names several services, or none, chooses none', () => {
 });
 
 test('a log line and a span name their service and module', () => {
-  assert.deepEqual(serviceOf({ service_name: ['shop'], k8s_namespace_name: ['eu'] }), {
-    beside: 'service_name', service: 'shop', namespace: 'eu',
+  assert.deepEqual(serviceOf({ service_name: ['shop'], k8s_namespace_name: ['eu'], k8s_cluster_name: ['apps'] }), {
+    beside: 'service_name', service: 'shop', namespace: 'eu', cluster: 'apps',
   });
   assert.equal(serviceOf({ app: ['shop'] }), undefined);
   assert.deepEqual(moduleOf({ scope_name: ['shop::prices'] }), { beside: 'scope_name', target: 'shop::prices' });
@@ -35,7 +35,7 @@ test('only attributes of the request itself are offered', () => {
 
 test('an address fills the form in', () => {
   assert.deepEqual(wantedOf('?service=shop&target=shop::prices&where=customer.id%3D42&where=q%3Da%3Db'), {
-    service: 'shop', namespace: undefined, targets: ['shop::prices'], attributes: { 'customer.id': '42', q: 'a=b' },
+    service: 'shop', namespace: undefined, cluster: undefined, targets: ['shop::prices'], attributes: { 'customer.id': '42', q: 'a=b' },
   });
   assert.equal(wantedOf(''), undefined);
 });

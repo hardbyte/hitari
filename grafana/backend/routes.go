@@ -76,7 +76,8 @@ type shownOverride struct {
 }
 
 type space struct {
-	Name string `json:"name"`
+	Cluster string `json:"cluster"`
+	Name    string `json:"name"`
 	// Null for who may not raise anything there.
 	Policies  []shownPolicy   `json:"policies"`
 	Overrides []shownOverride `json:"overrides"`
@@ -87,7 +88,7 @@ var isName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`).MatchS
 
 type handler func(as person, r *http.Request) (any, error)
 
-func routes(c *cluster) http.Handler {
+func routes(clusters fleet) http.Handler {
 	mux := http.NewServeMux()
 	handle := func(pattern string, do handler) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +97,7 @@ func routes(c *cluster) http.Handler {
 				answer(w, http.StatusForbidden, map[string]string{"message": err.Error()})
 				return
 			}
-			for _, part := range []string{"namespace", "name"} {
+			for _, part := range []string{"cluster", "namespace", "name"} {
 				if value := r.PathValue(part); value != "" && !isName(value) {
 					answer(w, http.StatusBadRequest, map[string]string{"message": value + " is not a name"})
 					return
@@ -117,11 +118,20 @@ func routes(c *cluster) http.Handler {
 			answer(w, http.StatusOK, result)
 		})
 	}
-	handle("GET /state", c.state)
-	handle("POST /alerts", c.alerts)
-	handle("POST /{namespace}/overrides", c.raise)
-	handle("DELETE /{namespace}/overrides/{name}", c.end)
-	handle("POST /{namespace}/overrides/{name}/decision", c.decide)
+	in := func(do func(*cluster, person, *http.Request) (any, error)) handler {
+		return func(as person, r *http.Request) (any, error) {
+			c, err := clusters.named(r.PathValue("cluster"))
+			if err != nil {
+				return nil, err
+			}
+			return do(c, as, r)
+		}
+	}
+	handle("GET /state", clusters.state)
+	handle("POST /alerts", clusters.alerts)
+	handle("POST /{cluster}/{namespace}/overrides", in((*cluster).raise))
+	handle("DELETE /{cluster}/{namespace}/overrides/{name}", in((*cluster).end))
+	handle("POST /{cluster}/{namespace}/overrides/{name}/decision", in((*cluster).decide))
 	return mux
 }
 
@@ -133,10 +143,47 @@ func answer(w http.ResponseWriter, code int, body any) {
 	}
 }
 
+// fleet is all the clusters that Grafana knows.
+type fleet []*cluster
+
+func (f fleet) named(name string) (*cluster, error) {
+	for _, c := range f {
+		if c.name == name {
+			return c, nil
+		}
+	}
+	return nil, &refusal{http.StatusNotFound, "Grafana knows no cluster " + name}
+}
+
+type problem struct {
+	Cluster string `json:"cluster"`
+	Message string `json:"message"`
+}
+
+// spaces also has what went wrong, as the other clusters still count when one can't be reached.
+func (f fleet) spaces(ctx context.Context, as person) ([]*space, []problem) {
+	found := make([][]*space, len(f))
+	errs := make([]error, len(f))
+	var group sync.WaitGroup
+	for i, c := range f {
+		group.Go(func() { found[i], errs[i] = c.spaces(ctx, as) })
+	}
+	group.Wait()
+	spaces, problems := []*space{}, []problem{}
+	for i, c := range f {
+		spaces = append(spaces, found[i]...)
+		if errs[i] != nil {
+			log.DefaultLogger.Warn("Can't read a cluster", "cluster", c.name, "error", errs[i])
+			problems = append(problems, problem{c.name, errs[i].Error()})
+		}
+	}
+	return spaces, problems
+}
+
 // state is what a person may see, in all namespaces that have a policy.
-func (c *cluster) state(as person, r *http.Request) (any, error) {
-	spaces, err := c.spaces(r.Context(), as)
-	return map[string]any{"namespaces": spaces}, err
+func (f fleet) state(as person, r *http.Request) (any, error) {
+	spaces, problems := f.spaces(r.Context(), as)
+	return map[string]any{"namespaces": spaces, "problems": problems}, nil
 }
 
 func (c *cluster) spaces(ctx context.Context, as person) ([]*space, error) {
@@ -175,7 +222,7 @@ func (c *cluster) space(ctx context.Context, as person, name string) (*space, er
 	if err != nil {
 		return nil, err
 	}
-	found := space{Name: name, Overrides: []shownOverride{}}
+	found := space{Cluster: c.name, Name: name, Overrides: []shownOverride{}}
 	for _, o := range overrides.Items {
 		found.Overrides = append(found.Overrides, shownOverride{
 			Name: o.Metadata.Name, Created: o.Metadata.Created, Spec: o.Spec, Status: o.Status,
@@ -229,7 +276,7 @@ func (c *cluster) create(ctx context.Context, as person, namespace string, wante
 	if err := c.call(ctx, &as, "POST", resources(namespace, "telemetryoverrides"), change, &made); err != nil {
 		return "", err
 	}
-	log.DefaultLogger.Info("Raised", "as", as.username, "namespace", namespace, "name", made.Metadata.Name)
+	log.DefaultLogger.Info("Raised", "as", as.username, "cluster", c.name, "namespace", namespace, "name", made.Metadata.Name)
 	return made.Metadata.Name, nil
 }
 
@@ -253,7 +300,7 @@ func (c *cluster) end(as person, r *http.Request) (any, error) {
 	if err := c.call(r.Context(), &as, "DELETE", path, nil, nil); err != nil {
 		return nil, err
 	}
-	log.DefaultLogger.Info("Ended", "as", as.username, "path", path)
+	log.DefaultLogger.Info("Ended", "as", as.username, "cluster", c.name, "path", path)
 	return map[string]string{}, nil
 }
 
@@ -272,6 +319,6 @@ func (c *cluster) decide(as person, r *http.Request) (any, error) {
 	if err := c.call(r.Context(), &as, "PATCH", path, patch, nil); err != nil {
 		return nil, err
 	}
-	log.DefaultLogger.Info("Decided", "as", as.username, "path", path, "approved", decision.Approved)
+	log.DefaultLogger.Info("Decided", "as", as.username, "cluster", c.name, "path", path, "approved", decision.Approved)
 	return map[string]string{}, nil
 }

@@ -35,16 +35,54 @@ organisation whose admins should not raise anything.
 
 ## Install
 
-Grafana has to run in the same cluster as Hītari, with a service account.
+Do the first two steps where Grafana runs:
 
 1. Build the plugin with `docker build -t hitari-grafana .`, and copy `/plugin` from that image to
    `hardbyte-hitari-app` in Grafana's plugins. `demo/telemetry.patch.yaml` does that with an init
    container.
 2. It is not signed, so set `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` to
    `hardbyte-hitari-app,hardbyte-hitari-datasource`.
-3. Put the name of Grafana's service account in `rbac.yaml`, and apply it.
+
+Do the next two in each cluster that has services to raise. They can be other clusters than
+Grafana's, and Hītari is only needed there:
+
+3. Apply `rbac.yaml` and `remote.yaml`. They make a service account that Grafana acts as, and a
+   token for it. If Grafana runs in this cluster, put its own service account in `rbac.yaml`
+   instead, and leave out `remote.yaml`.
 4. Apply `namespace.yaml` in each namespace with services to raise, with `examples/policies.yaml`.
-5. Enable the app, and add the data source, as `demo/apps.yaml` and `demo/datasources.yaml` do.
+
+Then enable the app, and add the data source, as `demo/apps.yaml` and `demo/datasources.yaml` do.
+Without more settings the plugin uses the cluster that Grafana runs in. Otherwise name the clusters
+where the app is enabled:
+
+```yaml
+apiVersion: 1
+apps:
+  - type: hardbyte-hitari-app
+    disabled: false
+    jsonData:
+      clusters:
+        - name: apps
+          url: https://apps.example.com:6443
+          ca: $__file{/etc/hitari/ca.crt}
+    secureJsonData:
+      token.apps: $__file{/etc/hitari/token}
+```
+
+The files are the two values of the Secret that `remote.yaml` makes:
+
+    kubectl -n hitari-system get secret hitari-grafana -o jsonpath='{.data.token}' | base64 -d
+    kubectl -n hitari-system get secret hitari-grafana -o jsonpath='{.data.ca\.crt}' | base64 -d
+
+- **Grafana's backend must reach the Kubernetes API of each cluster.** Browsers and the services
+  need no new connection.
+- **The token can only do what `rbac.yaml` allows,** but it doesn't expire. For a cluster that
+  accepts short-lived tokens of Grafana's, set `tokenFile` to a file that something keeps fresh,
+  instead of `token.apps`. The plugin reads it again for each request.
+- **Leave out `ca`** if the API has a certificate that the usual authorities signed.
+- **A cluster that can't be reached** shows a warning, and the others go on working.
+- **The same name helps.** If telemetry has the attribute `k8s.cluster.name`, use its value as the
+  name here. Links then pick the right cluster when a service runs in several.
 
 ## Raise detail when an alert fires
 
@@ -56,6 +94,7 @@ the Bearer credentials. Send only the alerts there that should raise something. 
 | --- | --- | --- |
 | label `service_name` or `service` | which service | nothing is raised |
 | label `k8s_namespace_name` or `namespace` | where it runs | the one namespace that has it |
+| label `k8s_cluster_name` or `cluster` | which cluster, as named in the settings | the one cluster that has it |
 | annotation `hitari_level` | the level | `debug` |
 | annotation `hitari_targets` | which modules, separated by commas | all |
 | annotation `hitari_for` | how long | the default of the policy |

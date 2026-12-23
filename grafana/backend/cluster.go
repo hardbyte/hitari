@@ -12,39 +12,108 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
 )
 
 const accountDir = "/var/run/secrets/kubernetes.io/serviceaccount/"
 
 type cluster struct {
+	name   string
 	url    string
 	client *http.Client
-	// Kubernetes replaces the token from time to time.
-	token func() (string, error)
+	token  func() (string, error)
 }
 
-func inCluster() (*cluster, error) {
-	ca, err := os.ReadFile(accountDir + "ca.crt")
-	if err != nil {
-		return nil, fmt.Errorf("Grafana must run in the cluster, with a service account: %w", err)
+// settings are those of the app in Grafana. Its secure settings have the token of each cluster, as
+// `token.<name>`.
+type settings struct {
+	Clusters []struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+		// The certificates that the API server is trusted by, or the usual ones.
+		CA string `json:"ca"`
+		// Read for each request instead of the secure setting, so that something can replace it.
+		TokenFile string `json:"tokenFile"`
+	} `json:"clusters"`
+}
+
+// clustersOf are the clusters of the settings, or the one that Grafana runs in if they name none.
+func clustersOf(app backend.AppInstanceSettings) ([]*cluster, error) {
+	var set settings
+	if len(app.JSONData) > 0 {
+		if err := json.Unmarshal(app.JSONData, &set); err != nil {
+			return nil, err
+		}
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(ca) {
-		return nil, errors.New("the service account has no usable certificate")
+	if len(set.Clusters) == 0 {
+		ca, err := os.ReadFile(accountDir + "ca.crt")
+		if err != nil {
+			return nil, fmt.Errorf("the settings name no cluster, and Grafana has no service account in one: %w", err)
+		}
+		// Grafana doesn't pass its environment on, so KUBERNETES_SERVICE_HOST is not there.
+		here, err := newCluster("local", "https://kubernetes.default.svc", string(ca), tokenIn(accountDir+"token"))
+		return []*cluster{here}, err
 	}
-	// Grafana doesn't pass its environment on, so KUBERNETES_SERVICE_HOST is not there.
+	var clusters []*cluster
+	for _, wanted := range set.Clusters {
+		if !isName(wanted.Name) {
+			return nil, fmt.Errorf("the cluster name %q may only have small letters, digits, dots and hyphens", wanted.Name)
+		}
+		if slices.ContainsFunc(clusters, func(c *cluster) bool { return c.name == wanted.Name }) {
+			return nil, fmt.Errorf("two clusters are named %s", wanted.Name)
+		}
+		// The token must not travel in the open.
+		if address, err := url.Parse(wanted.URL); err != nil || address.Scheme != "https" || address.Host == "" {
+			return nil, fmt.Errorf("the url of the cluster %s must start with https://", wanted.Name)
+		}
+		token := tokenIn(wanted.TokenFile)
+		if wanted.TokenFile == "" {
+			secret := strings.TrimSpace(app.DecryptedSecureJSONData["token."+wanted.Name])
+			if secret == "" {
+				return nil, fmt.Errorf("the cluster %s has neither a tokenFile nor the secure setting token.%s", wanted.Name, wanted.Name)
+			}
+			token = func() (string, error) { return secret, nil }
+		}
+		made, err := newCluster(wanted.Name, wanted.URL, wanted.CA, token)
+		if err != nil {
+			return nil, err
+		}
+		clusters = append(clusters, made)
+	}
+	return clusters, nil
+}
+
+func tokenIn(file string) func() (string, error) {
+	return func() (string, error) {
+		token, err := os.ReadFile(file)
+		return strings.TrimSpace(string(token)), err
+	}
+}
+
+func newCluster(name, address, ca string, token func() (string, error)) (*cluster, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if ca != "" {
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM([]byte(ca)) {
+			return nil, fmt.Errorf("the ca of the cluster %s is no certificate", name)
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	}
 	return &cluster{
-		url: "https://kubernetes.default.svc",
+		name: name,
+		url:  strings.TrimSuffix(address, "/"),
 		client: &http.Client{
-			Timeout:   10 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}},
+			// A cluster that doesn't answer must not hold up what the others say for long.
+			Timeout:   5 * time.Second,
+			Transport: transport,
+			// The API server doesn't redirect, and nothing else should get the token.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		token: func() (string, error) {
-			token, err := os.ReadFile(accountDir + "token")
-			return strings.TrimSpace(string(token)), err
-		},
+		token: token,
 	}, nil
 }
 
@@ -93,14 +162,14 @@ func (c *cluster) call(ctx context.Context, as *person, method, path string, bod
 	}
 	response, err := c.client.Do(request)
 	if err != nil {
-		return fmt.Errorf("can't reach the Kubernetes API: %w", err)
+		return fmt.Errorf("can't reach the Kubernetes API of the cluster %s: %w", c.name, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= 300 {
 		refused := refusal{}
 		text, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 		if json.Unmarshal(text, &refused) != nil || refused.Message == "" {
-			refused.Message = "the Kubernetes API says " + response.Status
+			refused.Message = "the Kubernetes API of the cluster " + c.name + " says " + response.Status
 		}
 		refused.Code = response.StatusCode
 		return &refused

@@ -9,9 +9,12 @@ const EVERY = 3000;
 export const useNamespaces = () => {
   const [namespaces, setNamespaces] = useState<Namespace[]>();
   const [error, setError] = useState<string>();
+  const [problems, setProblems] = useState<string[]>([]);
   const load = useCallback(async () => {
     try {
-      setNamespaces(await state());
+      const { namespaces, problems } = await state();
+      setNamespaces(namespaces);
+      setProblems(problems.map(({ message }) => message));
       setError(undefined);
     } catch (error) {
       setError((error as Error).message);
@@ -22,7 +25,7 @@ export const useNamespaces = () => {
     const timer = setInterval(() => document.hidden || load(), EVERY);
     return () => clearInterval(timer);
   }, [load]);
-  return { namespaces, error, load };
+  return { namespaces, error, problems, load };
 };
 
 export const isOver = ({ status }: Override) => status?.phase === 'Ended' || status?.phase === 'Denied';
