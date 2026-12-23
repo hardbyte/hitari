@@ -7,8 +7,8 @@ cd "$(dirname "$0")/.."
 HITARI=${HITARI:-target/release/kubectl-hitari}
 ns=overrides-test-$RANDOM
 case $(kubectl config current-context) in
-kind-*) ;;
-*) echo "not a kind cluster" >&2 && exit 1 ;;
+kind-* | orbstack) ;;
+*) echo "not a local cluster" >&2 && exit 1 ;;
 esac
 
 k() { kubectl -n "$ns" "$@"; }
