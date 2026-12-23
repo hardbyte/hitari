@@ -89,7 +89,7 @@ rules:
     resources: [telemetrypolicies, telemetryoverrides]
     verbs: [get, list, watch]
   - apiGroups: [hitari.dev]
-    resources: [telemetryoverrides/status]
+    resources: [telemetryoverrides/status, telemetrypolicies/status]
     verbs: [update]
   - apiGroups: [hitari.dev]
     resources: [telemetryoverrides]

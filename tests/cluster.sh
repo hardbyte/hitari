@@ -82,6 +82,10 @@ sleep 5 # Each instance has asked.
 order 41 5
 eventually 1 0 written shop "$debug"
 
+step "A policy lists the services that can be raised"
+services() { k get telemetrypolicy default -o json | jq -r '.status.services[] | "\(.name) \(.instances)"' | paste -sd,; }
+eventually 20 'shop 2,stock 1' services
+
 step "One customer is raised on every instance, without a restart"
 start=$SECONDS
 hitari up shop --as ana --target shop::prices --where customer.id=42 --for 40s --reason "a test" |
@@ -192,7 +196,8 @@ eventually 40 'Ended: *' phase "$name"
 
 step "The control service can do nothing else"
 account=system:serviceaccount:hitari-system:hitari-control
-for what in 'get secrets' 'list pods' 'patch deployments' 'create telemetryoverrides.hitari.dev'; do
+for what in 'get secrets' 'list pods' 'patch deployments' 'create telemetryoverrides.hitari.dev' \
+    'update telemetrypolicies.hitari.dev'; do
     # shellcheck disable=SC2086
     eventually 1 'no*' kubectl auth can-i $what --as=$account -A
 done

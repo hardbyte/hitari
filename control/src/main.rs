@@ -13,7 +13,9 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
-use hitari_control::crd::{TelemetryOverride, TelemetryOverrideStatus, TelemetryPolicy};
+use hitari_control::crd::{
+    TelemetryOverride, TelemetryOverrideStatus, TelemetryPolicy, TelemetryPolicyStatus,
+};
 use hitari_control::instances::{Answer, Instances, Question, Raise};
 use hitari_control::overrides::{self, Situation, is_in_force, is_over};
 use k8s_openapi::NamespaceResourceScope;
@@ -72,7 +74,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::select! {
         served = async { axum::serve(listener, app).await } => served?,
         () = async { loop {
-            control.tick().await;
+            tokio::join!(control.tick(), control.list_services());
             tokio::time::sleep(TICK).await;
         } } => {}
         _ = stop.recv() => {}
@@ -143,6 +145,38 @@ impl Control {
         let name = &change.spec.policy_ref.name;
         let key = ObjectRef::new(name).within(&change.namespace()?);
         self.policies.get(&key)
+    }
+
+    /// Writes down which services can be raised, for whoever has to choose one.
+    async fn list_services(&self) {
+        if self.started.elapsed() <= FIRST_ROUND {
+            return;
+        }
+        let running = self.instances.running();
+        let writes = self.policies.state().into_iter().filter_map(|policy| {
+            let services = running.allowed(&policy.namespace()?, &policy.spec.services);
+            let next = TelemetryPolicyStatus { services };
+            (policy.status.clone().unwrap_or_default() != next).then_some((policy, next))
+        });
+        futures::stream::iter(writes)
+            .for_each_concurrent(10, |(policy, next)| async move {
+                let namespace = policy.namespace().unwrap_or_default();
+                let api: Api<TelemetryPolicy> = Api::namespaced(self.client.clone(), &namespace);
+                let mut policy = TelemetryPolicy::clone(&policy);
+                policy.status = Some(next);
+                let (name, params) = (policy.name_any(), PostParams::default());
+                let written = api.replace_status(&name, &params, &policy);
+                let error = match tokio::time::timeout(WRITE_TIMEOUT, written).await {
+                    Ok(Ok(_)) => return,
+                    // The copy here is old, and a newer one is on its way.
+                    Ok(Err(kube::Error::Api(e))) if [404, 409].contains(&e.code) => return,
+                    Ok(Err(error)) => error.to_string(),
+                    Err(_) => "no answer".into(),
+                };
+                let policy = ObjectRef::from_obj(&policy);
+                tracing::warn!(%policy, error, "Can't write, trying again");
+            })
+            .await;
     }
 
     async fn tick(&self) {

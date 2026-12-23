@@ -121,6 +121,34 @@
                   }
                 },
                 "type": "object"
+              },
+              "status": {
+                "nullable": true,
+                "properties": {
+                  "services": {
+                    "default": [],
+                    "description": "The services that ask what to raise, of those that this policy allows. At most 200.",
+                    "items": {
+                      "properties": {
+                        "instances": {
+                          "description": "Those that are running.",
+                          "minimum": 0.0,
+                          "type": "integer"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "instances",
+                        "name"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
               }
             },
             "required": [
@@ -131,7 +159,10 @@
           }
         },
         "served": true,
-        "storage": true
+        "storage": true,
+        "subresources": {
+          "status": {}
+        }
       }
     ]
   }

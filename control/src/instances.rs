@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::crd::Service;
+
 /// Services ask every 5 seconds. One that was not heard of for longer than this stopped.
 const HEARD_OF_FOR: Duration = Duration::from_secs(16);
 const MOST_INSTANCES: usize = 50_000;
@@ -14,6 +16,8 @@ const LONGEST_NAME: usize = 253;
 const LONGEST_PROBLEM: usize = 200;
 /// How many names of other services a message offers.
 const MOST_OTHERS: usize = 10;
+/// How many services the status of a policy lists.
+const MOST_SERVICES: usize = 200;
 
 #[derive(Debug, Deserialize)]
 pub struct Question {
@@ -67,6 +71,31 @@ pub struct Seen {
 /// Its namespace, service and name.
 type Instance = [String; 3];
 
+/// Names of services are shown to people and agents, so they can't be any text.
+fn is_plain(name: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    name.len() <= 63 && name.chars().all(is_plain)
+}
+
+/// Which services run in each namespace, and how many instances of each.
+#[derive(Debug, Default)]
+pub struct Running(HashMap<String, BTreeMap<String, u32>>);
+
+impl Running {
+    /// Those in a namespace that a policy allows. It allows all when it names none.
+    pub fn allowed(&self, namespace: &str, by_policy: &[String]) -> Vec<Service> {
+        let services = self.0.get(namespace).into_iter().flatten();
+        services
+            .filter(|(name, _)| by_policy.is_empty() || by_policy.contains(name))
+            .take(MOST_SERVICES)
+            .map(|(name, instances)| Service {
+                name: name.clone(),
+                instances: *instances,
+            })
+            .collect()
+    }
+}
+
 /// The last that each instance said, and when.
 #[derive(Default)]
 pub struct Instances(Mutex<HashMap<Instance, (Instant, Vec<Report>)>>);
@@ -105,14 +134,23 @@ impl Instances {
         all.retain(|_, (at, _)| at.elapsed() < HEARD_OF_FOR);
     }
 
+    pub fn running(&self) -> Running {
+        let mut running = Running::default();
+        for [namespace, service, _] in self.0.lock().unwrap().keys() {
+            if is_plain(service) {
+                let services = running.0.entry(namespace.clone()).or_default();
+                *services.entry(service.clone()).or_default() += 1;
+            }
+        }
+        running
+    }
+
     pub fn seen(&self, namespace: &str, service: &str, change: &str) -> Seen {
         let mut seen = Seen::default();
         let all = self.0.lock().unwrap();
         for ([_, name, _], (_, reports)) in all.iter().filter(|([n, ..], _)| n == namespace) {
             if name != service {
-                // It is shown to people and agents, so it can't be any text.
-                let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-                if name.len() <= 63 && name.chars().all(is_plain) && !seen.others.contains(name) {
+                if is_plain(name) && !seen.others.contains(name) {
                     seen.others.push(name.clone());
                 }
                 continue;
@@ -179,5 +217,15 @@ mod tests {
         };
         assert_eq!(seen, expected);
         assert_eq!(instances.seen("a", "store", "x").others, ["shop", "stock"]);
+
+        let running = instances.running();
+        let allowed = |policy: &[&str]| {
+            let policy: Vec<_> = policy.iter().map(|&name| name.into()).collect();
+            let services = running.allowed("a", &policy).into_iter();
+            services.map(|s| (s.name, s.instances)).collect::<Vec<_>>()
+        };
+        assert_eq!(allowed(&[]), [("shop".into(), 3), ("stock".into(), 1)]);
+        assert_eq!(allowed(&["stock", "gone"]), [("stock".into(), 1)]);
+        assert!(running.allowed("c", &[]).is_empty());
     }
 }

@@ -154,6 +154,7 @@ pub struct Decision {
     version = "v1alpha1",
     kind = "TelemetryPolicy",
     namespaced,
+    status = "TelemetryPolicyStatus",
     category = "hitari",
     printcolumn = r#"{"name":"Max level","type":"string","jsonPath":".spec.maxLevel"}"#,
     printcolumn = r#"{"name":"Max duration","type":"string","jsonPath":".spec.duration.max"}"#,
@@ -180,6 +181,20 @@ pub struct TelemetryPolicySpec {
     pub max_active_each: u32,
     #[serde(default)]
     pub approval: Approval,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, JsonSchema, Serialize, Deserialize)]
+pub struct TelemetryPolicyStatus {
+    /// The services that ask what to raise, of those that this policy allows. At most 200.
+    #[serde(default)]
+    pub services: Vec<Service>,
+}
+
+#[derive(Clone, Debug, PartialEq, JsonSchema, Serialize, Deserialize)]
+pub struct Service {
+    pub name: String,
+    /// Those that are running.
+    pub instances: u32,
 }
 
 fn trace() -> Level {
