@@ -34,10 +34,6 @@ Open Grafana, and raise something on the page or here:
 Logs take about 10 seconds to arrive, because the Collector sends them in batches. New traces can
 take a minute to be found.
 
-Give a module with `--level trace`. Without one, the example floods itself: it is built for
-tokio-console, so Tokio writes an event for each step of each task. Those use up the limit of
-1,000 a second.
-
 ## What differs from the example
 
 `run.sh` clones the example at a fixed commit into `target/bookapp` and applies `bookapp.patch`:
