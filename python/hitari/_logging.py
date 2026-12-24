@@ -8,7 +8,7 @@ asks for less only needs the gates.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from weakref import WeakKeyDictionary
 
 from hitari._attributes import event_of, finder
@@ -49,6 +49,7 @@ class _Gate(logging.Filter):
         self.output = output
         self.number = handler.level
         self.lowered: int | None = None
+        self.added = raised.added.get(handler)
 
     def filter(self, record: logging.LogRecord) -> bool:
         logger = logging.root.manager.loggerDict.get(record.name)
@@ -57,7 +58,12 @@ class _Gate(logging.Filter):
         is_usual = record.levelno >= max(self.raised.usual_level(logger), self.number)
         if self.output is None:
             return is_usual
-        return self._lets(record, self.output, is_usual)
+        is_written = self._lets(record, self.output, is_usual)
+        if is_written and not is_usual and self.added is not None:
+            # It has a queue of its own, so that it takes no room of the usual records.
+            self.added.handle(record)
+            return False
+        return is_written
 
     def _lets(self, record: logging.LogRecord, output: Output, is_usual: bool) -> bool:
         find = finder(record.__dict__, message=record.getMessage)
@@ -100,8 +106,14 @@ class _Extra(logging.Handler):
 
 
 class RaisedLogging:
-    def __init__(self, state: State, handlers: tuple[logging.Handler, ...]) -> None:
+    def __init__(
+        self,
+        state: State,
+        handlers: tuple[logging.Handler, ...],
+        added: Mapping[logging.Handler, logging.Handler] | None = None,
+    ) -> None:
         self._state = state
+        self.added = dict(added or {})
         self._given = handlers
         self._outputs: WeakKeyDictionary[logging.Handler, Output] = WeakKeyDictionary()
         self._gates: dict[logging.Handler, _Gate] = {}

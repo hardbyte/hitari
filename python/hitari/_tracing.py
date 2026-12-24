@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextvars import ContextVar
 from typing import Any
+from weakref import WeakValueDictionary
 
 from opentelemetry import context as otel
 from opentelemetry import trace
 from opentelemetry.util._decorator import _agnosticcontextmanager
 
-from hitari._attributes import finder, put_in
+from hitari._attributes import _numbers, finder, put_in
 from hitari._core import Output, State
 
 USUAL = 20
@@ -18,6 +19,36 @@ USUAL = 20
 
 _is_decided: ContextVar[bool] = ContextVar("hitari_is_decided", default=False)
 """Whether an override has already let through the span that is being made."""
+
+
+_added: WeakValueDictionary[tuple[int, int], trace.Span] = WeakValueDictionary()
+"""The spans that overrides added and that have not ended, by the numbers of their trace and their
+own."""
+
+
+def span_queues(usual: Any, added: Any) -> Any:
+    from opentelemetry.sdk.trace import SpanProcessor
+
+    class Queues(SpanProcessor):
+        def on_start(self, span: Any, parent_context: Any = None) -> None:
+            usual.on_start(span, parent_context)
+            added.on_start(span, parent_context)
+
+        def on_end(self, span: Any) -> None:
+            context = span.get_span_context()
+            is_added = _added.pop((context.trace_id, context.span_id), None) is not None
+            (added if is_added else usual).on_end(span)
+
+        def shutdown(self) -> None:
+            # The usual ones first, as a service that stops may not have the time for both.
+            usual.shutdown()
+            added.shutdown()
+
+        def force_flush(self, timeout_millis: int = 30_000) -> bool:
+            is_done = usual.force_flush(timeout_millis)
+            return bool(added.force_flush(timeout_millis) and is_done)
+
+    return Queues()
 
 
 def hold_back(state: State, provider: Any) -> bool:
@@ -107,9 +138,11 @@ class _Tracer(trace.Tracer):
     def _make(self, *args: Any, **kwargs: Any) -> trace.Span:
         token = _is_decided.set(True)
         try:
-            return self._tracer.start_span(*args, **kwargs)
+            span = self._tracer.start_span(*args, **kwargs)
         finally:
             _is_decided.reset(token)
+        _added[_numbers(span)] = span
+        return span
 
     @_agnosticcontextmanager
     def start_as_current_span(  # type: ignore[override]
