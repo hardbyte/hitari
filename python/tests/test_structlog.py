@@ -11,17 +11,17 @@ from hitari import Dial
 
 @pytest.fixture
 def make():
-    """Makes a dial. The classes that it changes are there for all tests."""
+    """Makes a dial, and closes it, as the classes that it changes are there for all tests."""
     dials = []
 
     def make(**options):
         dials.append(Dial("shop", **options))
-        dials[-1].structlog()
+        dials[-1].attach_structlog()
         return dials[-1]
 
     yield make
     for dial in dials:
-        dial._raised[0]._put_back()
+        dial.close()
     structlog.reset_defaults()
     structlog.contextvars.clear_contextvars()
 
@@ -205,7 +205,7 @@ def test_events_that_go_through_logging(
         processors=[structlog.stdlib.filter_by_level, last],
     )
     dial = make()
-    dial.logging()
+    dial.attach_logging()
     # Of its own, as the loggers are there for all tests.
     shop = f"s1.{wrapper.__name__}.{is_text}"
     both = [equal("customer", "42"), equal("message", "sold")]
@@ -241,7 +241,7 @@ def test_what_logs_while_an_event_is_written_is_not_the_event(
         processors=[also_logs, structlog.stdlib.render_to_log_kwargs],
     )
     dial = make()
-    dial.logging()
+    dial.attach_logging()
     control.ask(logs="s2=debug", when=equal("customer", "42"))
     follow(dial)
     kept.kept.clear()
@@ -252,4 +252,4 @@ def test_what_logs_while_an_event_is_written_is_not_the_event(
 def test_a_class_without_levels_is_refused():
     structlog.configure(wrapper_class=structlog.BoundLogger)
     with pytest.raises(TypeError, match="make_filtering_bound_logger"):
-        Dial("shop").structlog()
+        Dial("shop").attach_structlog()

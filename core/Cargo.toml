@@ -1,7 +1,7 @@
 [package]
 name = "hitari-core"
 description = "What Hītari's libraries share: which overrides are in force, and what they cover"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/hardbyte/hitari"

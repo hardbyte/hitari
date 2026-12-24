@@ -25,8 +25,8 @@ def provider(exporter):
 def test_an_attribute_of_any_span_around(fresh_logging, kept, provider, control, follow):
     fresh_logging.addHandler(kept)
     dial = Dial("shop")
-    dial.logging()
-    provider.add_span_processor(dial.spans())
+    dial.attach_logging()
+    provider.add_span_processor(dial.span_processor())
     control.ask(logs="o1=debug", when=equal("customer.id", "42"))
     follow(dial)
     kept.kept.clear()
@@ -42,7 +42,7 @@ def test_an_attribute_of_any_span_around(fresh_logging, kept, provider, control,
 
 def test_detailed_spans_are_made_only_while_raised(provider, exporter, control, follow):
     dial = Dial("shop")
-    provider.add_span_processor(dial.spans())
+    provider.add_span_processor(dial.span_processor())
     usual = provider.get_tracer("shop")
     sql = dial.tracer_provider(provider).get_tracer("sql")
 
@@ -84,7 +84,7 @@ def parents(exporter):
 
 def test_usual_spans_are_held_back(provider, exporter, control, follow):
     dial = Dial("shop")
-    dial.tracing(provider)
+    dial.attach_tracing(provider)
     shop, sql = provider.get_tracer("shop"), provider.get_tracer("sql")
 
     def request(customer):
@@ -121,9 +121,9 @@ def test_held_back_spans_do_not_change_logs(
 ):
     fresh_logging.addHandler(kept)
     dial = Dial("shop")
-    dial.logging()
-    provider.add_span_processor(dial.spans())
-    dial.tracing(provider)
+    dial.attach_logging()
+    provider.add_span_processor(dial.span_processor())
+    dial.attach_tracing(provider)
     control.ask(logs="o4=debug", traces="sql=off", when=equal("customer", "42"))
     follow(dial)
     kept.kept.clear()
@@ -139,7 +139,7 @@ def test_held_back_spans_do_not_change_logs(
 
 def test_an_added_span_is_not_held_back_by_another_override(provider, exporter, control, follow):
     dial = Dial("shop")
-    dial.tracing(provider)
+    dial.attach_tracing(provider)
     sql = dial.tracer_provider(provider).get_tracer("sql")
     control.ask(traces="sql=debug", when=equal("table", "stock"))
     added = control.overrides
@@ -163,7 +163,7 @@ def test_a_tracer_that_the_service_turned_off_stays_off(exporter, control, follo
     provider = TracerProvider(_tracer_configurator=lambda _: Off())
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     dial = Dial("shop")
-    dial.tracing(provider)
+    dial.attach_tracing(provider)
     control.ask(traces="debug")
     follow(dial)
     provider.get_tracer("shop").start_span("request").end()
@@ -173,7 +173,7 @@ def test_a_tracer_that_the_service_turned_off_stays_off(exporter, control, follo
 def test_a_provider_that_can_not_hold_back_spans(fresh_logging, kept, control, follow):
     fresh_logging.addHandler(kept)
     dial = Dial("shop")
-    dial.tracing(NoOpTracerProvider())
+    dial.attach_tracing(NoOpTracerProvider())
     assert kept.kept[0].startswith("Overrides can't hold back spans")
     control.ask(traces="off")
     follow(dial)
@@ -199,7 +199,7 @@ def test_levels_for_logs_and_for_traces_never_change_the_other(
     fresh_logging.addHandler(kept)
     fresh_logging.setLevel(logging.INFO)
     dial = Dial("shop")
-    dial.logging()
+    dial.attach_logging()
     log = logging.getLogger("o3")
     spans = dial.tracer_provider(provider).get_tracer("o3")
 
@@ -222,7 +222,7 @@ def test_levels_for_logs_and_for_traces_never_change_the_other(
 def test_a_service_without_spans_that_can_be_added_says_so(fresh_logging, kept, control, follow):
     fresh_logging.addHandler(kept)
     dial = Dial("shop")
-    dial.logging()
+    dial.attach_logging()
     control.ask(traces="debug")
     follow(dial)
     until(lambda: control.report().get("problem") == {"cause": "noTraces"})

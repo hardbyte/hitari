@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from weakref import WeakKeyDictionary
 
 from hitari._attributes import event_of, finder
 from hitari._core import Output, State
+
+_log = logging.getLogger("hitari")
 
 MOST_NAMED = 50
 """Of the loggers that have a level of their own, how many are told to the control service."""
@@ -20,6 +23,12 @@ MOST_NAMED = 50
 def _loggers() -> list[logging.Logger]:
     known = list(logging.root.manager.loggerDict.values())
     return [logging.root, *(log for log in known if isinstance(log, logging.Logger))]
+
+
+def _used() -> dict[logging.Handler, None]:
+    """All handlers that a logger has, each once and in order."""
+    handlers = (handler for log in _loggers() for handler in log.handlers)
+    return {handler: None for handler in handlers if not isinstance(handler, _Extra)}
 
 
 def _above(logger: logging.Logger | None) -> Iterator[logging.Logger]:
@@ -40,31 +49,49 @@ class _Gate(logging.Filter):
         self.output = output
         self.number = handler.level
         self.lowered: int | None = None
-        self.is_only_for_extra = False
 
     def filter(self, record: logging.LogRecord) -> bool:
         logger = logging.root.manager.loggerDict.get(record.name)
         if not isinstance(logger, logging.Logger):
             logger = logging.root
-        is_usual = record.levelno >= self.raised.usual_level(logger)
-        if is_usual and self.is_only_for_extra:
-            self._last_resort(logger, record)
-            return False
-        is_usual = is_usual and record.levelno >= self.number
+        is_usual = record.levelno >= max(self.raised.usual_level(logger), self.number)
         if self.output is None:
             return is_usual
+        return self._lets(record, self.output, is_usual)
+
+    def _lets(self, record: logging.LogRecord, output: Output, is_usual: bool) -> bool:
         find = finder(record.__dict__, message=record.getMessage)
         event = event_of.get()
         if event is not None and event[0] == record.name:
             in_event, in_record = event[1], find
             find = lambda name: in_event(name) or in_record(name)  # noqa: E731
-        return self.output.lets(record.name, record.levelno, is_usual, False, find)
+        return output.lets(record.name, record.levelno, is_usual, False, find)
+
+
+class _Extra(logging.Handler):
+    """Gives what an override adds to a handler that no logger has.
+
+    Such a handler can still get the usual records, from the listener of a queue. So it is not
+    itself that the root logger gets while an override is in force.
+    """
+
+    def __init__(self, raised: RaisedLogging, handler: logging.Handler, output: Output) -> None:
+        super().__init__()
+        self.gate = _Gate(raised, handler, output)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        gate = self.gate
+        logger = logging.getLogger(record.name)
+        if record.levelno >= gate.raised.usual_level(logger):
+            self._last_resort(logger, record)
+        elif gate.output is not None and gate._lets(record, gate.output, False):
+            gate.handler.handle(record)
 
     def _last_resort(self, logger: logging.Logger, record: logging.LogRecord) -> None:
         """Does what `logging` does when there are no handlers, as now there is this one."""
         last = logging.lastResort
         for log in _above(logger):
-            if any(handler is not self.handler for handler in log.handlers):
+            if any(not isinstance(handler, _Extra) for handler in log.handlers):
                 return
             if not log.propagate:
                 break
@@ -74,16 +101,31 @@ class _Gate(logging.Filter):
 
 class RaisedLogging:
     def __init__(self, state: State, handlers: tuple[logging.Handler, ...]) -> None:
-        if not handlers:
-            raise ValueError(
-                "there is no handler to change: call logging.basicConfig() before dial.logging(), "
-                "or give it a handler"
-            )
         self._state = state
-        self._outputs = {handler: state.output("logs") for handler in handlers}
+        self._given = handlers
+        self._outputs: WeakKeyDictionary[logging.Handler, Output] = WeakKeyDictionary()
         self._gates: dict[logging.Handler, _Gate] = {}
+        self._extras: dict[logging.Handler, _Extra] = {}
         self._levels: dict[logging.Logger, tuple[int, int]] = {}
         """The level that a logger had, and the one it has instead."""
+        self._is_told = False
+
+    def _handlers(self) -> list[logging.Handler]:
+        """Those that this is for. Services and web servers can configure theirs at any time."""
+        if self._given:
+            return list(self._given)
+        gates, found = self._gates, _used()
+        usual = {h: gates[h].number if h in gates else h.level for h in found}
+        return [
+            handler
+            for handler, level in usual.items()
+            if level < logging.ERROR and not isinstance(handler, logging.NullHandler)
+        ]
+
+    def _output(self, handler: logging.Handler) -> Output:
+        if handler not in self._outputs:
+            self._outputs[handler] = self._state.output("logs")
+        return self._outputs[handler]
 
     def usual_level(self, logger: logging.Logger) -> int:
         """The effective level that the logger has at other times."""
@@ -96,8 +138,10 @@ class RaisedLogging:
 
     def usual_levels(self) -> list[tuple[str, int]]:
         """The lowest usual level: for all loggers, and for those with one of their own."""
-        gates = self._gates
-        lowest = min(gates[h].number if h in gates else h.level for h in self._outputs)
+        gates, handlers = self._gates, self._handlers()
+        if not handlers:
+            return []
+        lowest = min(gates[h].number if h in gates else h.level for h in handlers)
         own = [log for log in _loggers()[1:] if self._levels.get(log, (log.level,))[0]]
         levels = [("", self.usual_level(logging.root))]
         levels += [(log.name, self.usual_level(log)) for log in own[:MOST_NAMED]]
@@ -138,16 +182,21 @@ class RaisedLogging:
             del self._levels[logger]
 
     def _add_gates(self, lowest: int) -> None:
-        used = {handler for log in _loggers() for handler in log.handlers}
-        for handler in used | set(self._outputs):
+        used, wanted = _used(), self._handlers()
+        if not wanted and not self._is_told:
+            self._is_told = True
+            _log.warning("No logger has a handler, so overrides can't change what is logged")
+        for handler in wanted:
+            if handler not in used and handler not in self._extras:
+                self._extras[handler] = _Extra(self, handler, self._output(handler))
+                logging.root.addHandler(self._extras[handler])
+        for handler in used:
             gate = self._gates.get(handler)
             if gate is None:
-                gate = _Gate(self, handler, self._outputs.get(handler))
-                gate.is_only_for_extra = handler not in used
+                output = self._output(handler) if handler in wanted else None
+                gate = _Gate(self, handler, output)
                 self._gates[handler] = gate
                 handler.addFilter(gate)
-                if gate.is_only_for_extra:
-                    logging.root.addHandler(handler)
             if gate.output is not None and lowest < gate.number:
                 gate.lowered = lowest
                 handler.setLevel(lowest)
@@ -156,9 +205,10 @@ class RaisedLogging:
         for logger in list(self._levels):
             self._restore(logger)
         for handler, gate in self._gates.items():
-            if gate.is_only_for_extra:
-                logging.root.removeHandler(handler)
             if gate.lowered is not None and handler.level == gate.lowered:
                 handler.setLevel(gate.number)
             handler.removeFilter(gate)
         self._gates.clear()
+        for extra in self._extras.values():
+            logging.root.removeHandler(extra)
+        self._extras.clear()

@@ -84,7 +84,7 @@ index f38e070..f31e33b 100644
  
 +[[package]]
 +name = "hitari-core"
-+version = "0.3.0"
++version = "0.3.1"
 +dependencies = [
 + "arc-swap",
 + "serde",
@@ -94,7 +94,7 @@ index f38e070..f31e33b 100644
 +
 +[[package]]
 +name = "hitari-tracing"
-+version = "0.3.0"
++version = "0.3.1"
 +dependencies = [
 + "hitari-core",
 + "log",

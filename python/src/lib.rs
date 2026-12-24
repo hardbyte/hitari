@@ -112,6 +112,10 @@ impl State {
         Ok(names.map(str::to_owned).collect())
     }
 
+    fn end_all(&self) {
+        self.0.end_all();
+    }
+
     /// The names of what is in force.
     fn names(&self) -> Vec<String> {
         let overrides = self.0.overrides();

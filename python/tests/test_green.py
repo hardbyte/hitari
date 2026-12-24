@@ -28,7 +28,7 @@ logging.basicConfig(level=logging.INFO)
 from hitari import Dial
 
 dial = Dial("shop", namespace="a")
-dial.logging()
+dial.attach_logging()
 start = time.monotonic()
 dial.follow(sys.argv[1])
 longest = time.monotonic() - start

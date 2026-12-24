@@ -22,15 +22,22 @@ What is published stays: a version can be yanked, but not replaced or used again
    changes without notice.
 2. Merge that to `main`. Run the tests, and the "Release" workflow by hand, which builds and checks
    everything but publishes nothing.
-3. Tag that commit, and push the tag: `git tag v0.3.0 && git push origin v0.3.0`. The same workflow
-   then publishes, the GitHub release last. It can be run again: what is already out is skipped.
+3. Tag that commit, and push the tag: `git tag v<version> && git push origin v<version>`. The same
+   workflow then publishes, the GitHub release last. It can be run again: what is already out is skipped.
+
+The workflow signs a record of the commit and the run that built the Python packages, the image and the
+command line tool. To check it:
+
+    gh attestation verify kubectl-hitari-x86_64-unknown-linux-musl.tar.gz --repo hardbyte/hitari
+    gh attestation verify oci://ghcr.io/hardbyte/hitari:<version> --repo hardbyte/hitari
 
 ## Before the first release
 
 No tokens are kept in this repository. Both registries trust the workflow `release.yml` instead.
 
 1. The repository must be public, so that the links on both registries work.
-2. On GitHub, make the environments `crates-io` and `pypi`, with yourself as the required reviewer.
+2. On GitHub, make the environments `crates-io` and `pypi`, with yourself as the required reviewer, and
+   only for tags that match `v*`. A tag then publishes nothing to either registry until you approve it.
 3. On PyPI, add a [pending publisher](https://pypi.org/manage/account/publishing/) for the project
    `hitari`: owner `hardbyte`, repository `hitari`, workflow `release.yml`, environment `pypi`. This
    doesn't reserve the name.
@@ -46,4 +53,4 @@ No tokens are kept in this repository. Both registries trust the workflow `relea
    under [Packages](https://github.com/hardbyte?tab=packages). Then check it without a login:
 
        helm show chart oci://ghcr.io/hardbyte/charts/hitari
-       docker logout ghcr.io && docker pull ghcr.io/hardbyte/hitari:0.3.0
+       docker logout ghcr.io && docker pull ghcr.io/hardbyte/hitari:<version>
