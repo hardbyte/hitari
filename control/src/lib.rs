@@ -7,3 +7,4 @@ pub mod crd;
 pub mod expression;
 pub mod instances;
 pub mod overrides;
+pub mod trial;
