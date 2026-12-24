@@ -41,8 +41,6 @@ jobs:
         include:
           - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl, arch: amd64 }
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, arch: arm64 }
-          - { runner: macos-latest, target: aarch64-apple-darwin }
-          - { runner: macos-latest, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -51,12 +49,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: matrix.arch
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked -p hitari-control --target ${{ matrix.target }}
       - name: The tool starts
-        if: matrix.target != 'x86_64-apple-darwin'
         run: target/${{ matrix.target }}/release/kubectl-hitari --help
       - run: |
           mkdir dist
@@ -68,10 +64,53 @@ jobs:
           path: dist
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.arch
         with:
           name: image-${{ matrix.arch }}
           path: target/${{ matrix.target }}/release/hitari-control
+          if-no-files-found: error
+
+  # GitHub often has no free macOS machine, so everything for macOS is in one job.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked -p hitari-control --target aarch64-apple-darwin --target x86_64-apple-darwin
+          target/aarch64-apple-darwin/release/kubectl-hitari --help
+          mkdir dist
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            tar czf "dist/kubectl-hitari-$target.tar.gz" \
+              -C "$PWD" LICENSE -C "target/$target/release" kubectl-hitari
+          done
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: universal2-apple-darwin
+          working-directory: python
+          args: --release --locked --out dist
+      - name: The Python tests pass with the built package
+        run: |
+          uv venv --python 3.14 "$RUNNER_TEMP/venv"
+          export VIRTUAL_ENV="$RUNNER_TEMP/venv"
+          uv pip install --no-index --find-links python/dist hitari
+          uv pip install --group python/pyproject.toml:dev
+          cp -r python/tests "$RUNNER_TEMP/tests" && cd "$RUNNER_TEMP"
+          venv/bin/python -m pytest -p no:logging tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tool-macos
+          path: dist
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-macos
+          path: python/dist
           if-no-files-found: error
 
   image-and-chart:
@@ -103,8 +142,6 @@ jobs:
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, manylinux: "2014" }
           - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl, manylinux: musllinux_1_2 }
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, manylinux: musllinux_1_2 }
-          - { runner: macos-latest, target: aarch64-apple-darwin }
-          - { runner: macos-latest, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -150,7 +187,6 @@ jobs:
           - { runner: ubuntu-latest, python: "3.14", from: --no-index --find-links dist hitari }
           - { runner: ubuntu-latest, python: "3.14", from: dist/hitari-*.tar.gz }
           - { runner: ubuntu-24.04-arm, python: "3.14", from: --no-index --find-links dist hitari }
-          - { runner: macos-latest, python: "3.14", from: --no-index --find-links dist hitari }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -175,7 +211,7 @@ jobs:
 
   publish-crates:
     if: github.event_name == 'push'
-    needs: [crates, test-python]
+    needs: [crates, macos, test-python]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: crates-io
@@ -213,7 +249,7 @@ jobs:
 
   publish-pypi:
     if: github.event_name == 'push'
-    needs: [crates, test-python]
+    needs: [crates, macos, test-python]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: pypi
