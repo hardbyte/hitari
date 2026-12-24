@@ -170,6 +170,7 @@ k delete telemetryoverrides --all >/dev/null
 override odd ana '{"logs": "shop::nothing=debug"}'
 eventually 15 'Active: in force on 2 of 2 instances, but it changed nothing yet' phase odd
 hitari end odd --as ana
+eventually 5 'Ended: ended early by ana' phase odd
 
 step "A trial says how much a level adds, and never lowers one"
 refused 'a trial would lose some' hitari set shop --as ana --logs debug,shop::prices=warn --try
