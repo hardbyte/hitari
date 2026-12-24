@@ -1,5 +1,8 @@
 import logging
+import logging.config
+import logging.handlers
 import os
+import queue
 import time
 
 import pytest
@@ -17,7 +20,7 @@ def root(fresh_logging, kept):
 
 def dial(**options):
     made = Dial("shop", namespace="a", **options)
-    made.logging()
+    made.attach_logging()
     return made
 
 
@@ -88,13 +91,15 @@ def test_levels_that_the_service_set_stay_the_usual(root, kept, control, follow)
 
 
 def test_other_handlers_get_no_more_than_usual(root, kept, control, follow):
-    mail = Kept(logging.DEBUG)
-    logging.getLogger("t4").addHandler(mail)
+    other = Kept(logging.DEBUG)
+    logging.getLogger("t4").addHandler(other)
     control.ask(logs="t4=debug")
-    follow(dial())
+    shop = Dial("shop", namespace="a")
+    shop.attach_logging(kept)
+    follow(shop)
     logging.getLogger("t4").debug("added")
     logging.getLogger("t4").info("usual")
-    assert mail.kept == ["usual"]
+    assert other.kept == ["usual"]
     assert kept.kept[-2:] == ["added", "usual"]
 
 
@@ -166,11 +171,13 @@ def test_a_forked_process_follows_too(root, kept, control, follow):
 
 
 def test_less_than_usual(root, kept, control, follow):
-    mail = Kept()
-    logging.getLogger("t11").addHandler(mail)
+    other = Kept()
+    logging.getLogger("t11").addHandler(other)
     noisy = {"attribute": {"name": "message", "is": "startsWith", "value": "tick"}}
     control.ask(logs="t11=warn", seconds=4, when=noisy)
-    follow(dial())
+    shop = Dial("shop", namespace="a")
+    shop.attach_logging(kept)
+    follow(shop)
     log = logging.getLogger("t11")
     kept.kept.clear()
     log.info("tick %d", 1)
@@ -182,7 +189,7 @@ def test_less_than_usual(root, kept, control, follow):
         logging.makeLogRecord({"name": "t11", "levelno": 20, "msg": "%d", "args": "x"})
     )
     assert kept.kept == ["tick 2", "a price"]
-    assert mail.kept[0] == "tick 1"
+    assert other.kept[0] == "tick 1"
     until(lambda: control.report().get("logsRemoved") == 1)
     until(lambda: not kept.filters)
     log.info("tick %d", 3)
@@ -194,7 +201,7 @@ def test_a_handler_that_no_logger_has_gets_only_what_is_added(root, kept, contro
     log = logging.getLogger("t9")
     # Not the root's, which the dial of an earlier test may still hold.
     log.setLevel(logging.INFO)
-    shop.logging(extra)
+    shop.attach_logging(extra)
     control.ask(logs="debug")
     follow(shop)
     kept.kept.clear()
@@ -204,7 +211,97 @@ def test_a_handler_that_no_logger_has_gets_only_what_is_added(root, kept, contro
     assert (kept.kept, extra.kept) == (["usual"], ["detail"])
 
 
-def test_without_a_handler_it_says_what_to_do(root):
+def web_server():
+    """Configures logging as uvicorn does, whose loggers don't pass on to the root logger."""
+    config = {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "handlers": {"default": {"()": Kept}, "mail": {"()": Kept, "level": "ERROR"}},
+        "loggers": {
+            "t12": {"handlers": ["default", "mail"], "level": "INFO", "propagate": False},
+        },
+    }
+    logging.config.dictConfig(config)
+    return logging.getLogger("t12").handlers
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_handlers_of_a_web_server(when, root, control, follow):
+    shop = Dial("shop", namespace="a")
+    if when == "before":
+        written, mail = web_server()
+    shop.attach_logging()
+    if when == "after":
+        written, mail = web_server()
+    control.ask(logs="t12=debug")
+    follow(shop)
+    logging.getLogger("t12.access").debug("added")
+    logging.getLogger("t12.access").info("usual")
+    assert written.kept == ["added", "usual"]
+    assert (mail.kept, mail.level) == ([], logging.ERROR)
+    shop.close()
+    assert not logging.getLogger("t12.access").isEnabledFor(logging.DEBUG)
+    assert not written.filters
+
+
+def test_without_a_handler_it_says_so(root, control, follow, capfd):
     root.handlers = []
-    with pytest.raises(ValueError, match="basicConfig"):
-        dial().logging()
+    for name in ["t4", "t11", "t12"]:
+        logging.getLogger(name).handlers = []
+    control.ask(logs="t13=debug")
+    follow(dial())
+    assert "No logger has a handler" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("respects_level", [True, False])
+def test_the_handler_of_a_queue_listener(respects_level, root, control, follow):
+    """The usual way to log from asyncio: only the listener has the handler that writes."""
+    writes, lines = Kept(logging.INFO), queue.SimpleQueue()
+    root.handlers = [logging.handlers.QueueHandler(lines)]
+    listener = logging.handlers.QueueListener(lines, writes, respect_handler_level=respects_level)
+    listener.start()
+    shop = Dial("shop", namespace="a")
+    shop.attach_logging(writes)
+    control.ask(logs="t14=debug")
+    follow(shop)
+    logging.getLogger("t14").debug("added")
+    logging.getLogger("t14").info("usual")
+    listener.stop()
+    assert sorted(line for line in writes.kept if "level" not in line) == ["added", "usual"]
+
+
+def test_close_goes_back_at_once(root, control, follow):
+    log = logging.getLogger("t15")
+    with dial() as shop:
+        control.ask(logs="t15=debug")
+        follow(shop)
+        assert log.isEnabledFor(logging.DEBUG)
+        assert repr(shop) == f"<Dial 'shop' following {control.url}, in force: ['x']>"
+    assert not log.isEnabledFor(logging.DEBUG)
+    asked = len(control.questions)
+    time.sleep(1.5)
+    assert len(control.questions) <= asked + 1
+    assert not log.isEnabledFor(logging.DEBUG)
+
+
+def test_the_address_can_come_from_the_environment(monkeypatch, control):
+    monkeypatch.delenv("HITARI_URL", raising=False)
+    with Dial("shop") as shop:
+        shop.follow()
+        assert not shop.wait()
+        monkeypatch.setenv("HITARI_URL", control.url)
+        shop.follow()
+        assert shop.wait(5)
+
+
+def test_mistakes_are_said_at_once():
+    with pytest.raises(ValueError, match="starts with http://"):
+        Dial("shop").follow("https://hitari-control")
+    with pytest.raises(ValueError, match="starts with http://"):
+        Dial("shop").follow("hitari-control:80")
+    with pytest.raises(TypeError, match="list of modules"):
+        Dial("shop", never="shop.cards")
+    with pytest.raises(ValueError, match="name"):
+        Dial("")
+    with pytest.raises(ValueError, match="LOUD.*use one of"):
+        Dial("shop").tracer_provider(level="LOUD")

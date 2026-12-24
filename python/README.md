@@ -6,6 +6,9 @@ the control service that this needs in the cluster.
 
     pip install hitari
 
+For another library than `logging`, name it: `hitari[loguru]`, `hitari[structlog]` or
+`hitari[opentelemetry]`. Then you get a version that works.
+
 It needs Python 3.10 or later, on Linux or macOS. This is an early preview. It is a thin layer over
 [`core/`](https://github.com/hardbyte/hitari/tree/main/core), the Rust crate that the Rust library
 uses too, and is built with [maturin](https://www.maturin.rs): `uv build --wheel python`.
@@ -17,17 +20,32 @@ uses too, and is built with [maturin](https://www.maturin.rs): `uv build --wheel
 
     logging.basicConfig(level=logging.INFO)
     dial = Dial("shop")
-    dial.logging()
+    dial.attach_logging()
     dial.follow("http://hitari-control.hitari-system")
 
 `shop` is the name to change it by, best the same as its `service.name`.
 
-It is for the handlers that the root logger has, or those that you give to `dial.logging`. Other
-handlers, such as one that sends mail, get what they usually do.
+This works the same with Django, uvicorn and gunicorn, which give handlers to loggers of their own. It
+is for the handlers of all loggers, and it doesn't matter whether they are configured before or after.
+
+- **Handlers with a level of `ERROR` or above are left as they are,** such as one that sends mail. To
+  choose handlers yourself, give them to `dial.attach_logging`.
+- **With a `QueueHandler`, give it the handler that the listener has:** `dial.attach_logging(writes)`. An
+  override then adds to it directly, and can't hold back what comes through the queue.
+
+## Following
+
+- **`dial.follow()` without an address uses the environment variable `HITARI_URL`.** Where that isn't
+  set, it does nothing. So the same code runs on a developer's machine.
+- **`dial.close()` goes back to the usual levels at once.** A script or a test can use
+  `with Dial("shop") as dial:` instead.
+- **`dial.wait(timeout=1)` waits up to a second for the first answer** of the control service. After
+  `dial.follow()`, it lets an override show how the service starts. In asyncio, use
+  `await asyncio.to_thread(dial.wait, 1)`.
 
 ## With loguru
 
-Call `dial.loguru` where you call `logger.add`, with the same options:
+Call `dial.add_loguru` where you call `logger.add`, with the same options:
 
     import sys
     from hitari import Dial
@@ -35,16 +53,16 @@ Call `dial.loguru` where you call `logger.add`, with the same options:
 
     logger.remove()
     dial = Dial("shop")
-    dial.loguru(sys.stdout, level="INFO", filter={"sqlalchemy": "WARNING"})
-    dial.logging_to_loguru()
+    dial.add_loguru(sys.stdout, level="INFO", filter={"sqlalchemy": "WARNING"})
+    dial.attach_logging_to_loguru()
     dial.follow("http://hitari-control.hitari-system")
 
-`dial.logging_to_loguru` is for libraries that use `logging`. What an override adds from them
+`dial.attach_logging_to_loguru` is for libraries that use `logging`. What an override adds from them
 goes to loguru too. What they usually write stays where it goes now, and isn't held back.
 
 ## With structlog
 
-Call `dial.structlog` after `structlog.configure`, which stays as it is:
+Call `dial.attach_structlog` after `structlog.configure`, which stays as it is:
 
     import logging
     import structlog
@@ -52,10 +70,10 @@ Call `dial.structlog` after `structlog.configure`, which stays as it is:
 
     structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.INFO))
     dial = Dial("shop")
-    dial.structlog()
+    dial.attach_structlog()
     dial.follow("http://hitari-control.hitari-system")
 
-- **If structlog passes its events on to `logging`, call `dial.logging()` too,** after
+- **If structlog passes its events on to `logging`, call `dial.attach_logging()` too,** after
   `logging.basicConfig`. This is the case with `structlog.stdlib.LoggerFactory`.
 - **The `wrapper_class` must have levels.** So it is one of `make_filtering_bound_logger`, or
   `structlog.stdlib.BoundLogger`, or a class of your own on top of either.
@@ -64,20 +82,17 @@ Call `dial.structlog` after `structlog.configure`, which stays as it is:
 
 ## With OpenTelemetry
 
-`dial.spans()` lets an override ask for an attribute of any span around a record. Without it, only
-the innermost span is looked at:
-
-    provider.add_span_processor(dial.spans())
-
 OpenTelemetry's spans have no level, so Hītari gives them one, and goes by the name of their tracer.
 
-**`dial.tracing(provider)` lets an override hold back the spans that are usually made.** They count as
-`info`, so `warn`, `error` and `off` all hold them back:
+**`dial.attach_tracing(provider)` lets an override hold back the spans that are usually made.** They
+count as `info`, so `warn`, `error` and `off` all hold them back:
 
-    dial.tracing(provider)
+    dial.attach_tracing(provider)
 
     kubectl hitari set shop --traces opentelemetry.instrumentation.redis=off --for 10m
 
+- **It also lets an override ask for an attribute of any span around a record.** Otherwise only the
+  innermost span is looked at. `provider.add_span_processor(dial.span_processor())` does this alone.
 - **Name OpenTelemetry's instrumentation in full,** as here. `--traces off` alone leaves it as it is,
   like all libraries that carry telemetry.
 - **A condition only looks at the spans around,** and not at the attributes of the span itself.
@@ -100,8 +115,8 @@ instrumentation:
 - **`--logs` is for what `logging`, loguru and structlog write,** and never changes which spans are
   made.
 - **`--traces` is for spans,** and never changes what is logged. It adds those of
-  `dial.tracer_provider()`, and holds back others after `dial.tracing()`. A service that uses neither
-  says that it has no traces to change.
+  `dial.tracer_provider()`, and holds back others after `dial.attach_tracing(provider)`. A service that
+  uses neither says that it has no traces to change.
 - **A module is the start of a logger's name,** such as `shop.prices`. With loguru it is the module
   that logs. With structlog it is the logger's name if it has one, as those of `logging` do, and
   else the module that logs.
@@ -118,12 +133,10 @@ instrumentation:
   can log passwords, tokens and personal data, so also redact them in your pipeline.
 - **`Dial("shop", extra_per_second=200)` changes the limit.** Each output gets at most 1,000 records
   a second beyond the usual, unless this says otherwise.
-- **`dial.logging(handler)` with a handler that no logger has** writes only what an override adds. An
-  exporter drops records when its queue is full, so with a slow collector the extra ones can push
+- **`dial.attach_logging(handler)` with a handler that no logger has** writes only what an override
+  adds. An exporter drops records when its queue is full, so with a slow collector the extra ones can push
   out usual ones. A second handler with its own exporter prevents that. Then an override can't hold
   back what the usual handler writes.
-- **`dial.wait(1)` waits up to a second for the first answer** of the control service. After
-  `dial.follow`, it lets an override show how the service starts.
 
 ## Good to know
 

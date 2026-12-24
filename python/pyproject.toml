@@ -24,11 +24,17 @@ dynamic = ["version"]
 [project.urls]
 Repository = "https://github.com/hardbyte/hitari"
 
+[project.optional-dependencies]
+loguru = ["loguru>=0.7"]
+opentelemetry = ["opentelemetry-sdk>=1.40"]
+structlog = ["structlog>=25.1"]
+
 [dependency-groups]
 dev = [
     "eventlet>=0.40; python_version >= '3.11'",
     "gevent>=25",
     "loguru>=0.7",
+    "mypy>=1.18",
     "opentelemetry-sdk>=1.40",
     "pytest>=8",
     "ruff",
@@ -43,6 +49,10 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "UP"]
+
+[tool.mypy]
+strict = true
+packages = ["hitari"]
 
 [tool.pytest.ini_options]
 # It adds handlers of its own to the root logger.

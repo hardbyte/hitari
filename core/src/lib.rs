@@ -78,6 +78,11 @@ impl State {
         self.overrides.load()
     }
 
+    /// Ends all overrides at once, as when a service stops following.
+    pub fn end_all(&self) {
+        self.overrides.store(Arc::default());
+    }
+
     /// Tells the usual levels, in the syntax of `RUST_LOG`, for whoever wants to change them.
     pub fn set_usual(&self, signal: Signal, levels: String) {
         self.usual[signal as usize].store(Some(Arc::new(levels)));

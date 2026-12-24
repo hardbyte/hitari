@@ -78,7 +78,7 @@ def follow(control):
     yield follow
     control.overrides = []
     for dial in dials:
-        dial.stop()
+        dial.close()
 
 
 @pytest.fixture
