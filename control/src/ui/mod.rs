@@ -79,7 +79,7 @@ async fn listen(port: u16) -> anyhow::Result<tokio::net::TcpListener> {
 /// Serves the page with made-up services, which needs no cluster.
 pub async fn demo(options: &Options) -> anyhow::Result<()> {
     let listener = listen(options.port).await?;
-    println!("Open http://{}/", listener.local_addr()?);
+    say!("Open http://{}/", listener.local_addr()?);
     let app = Router::new().route("/", get(async || show(true).await));
     Ok(axum::serve(listener, app).await?)
 }
@@ -96,9 +96,9 @@ pub async fn serve(client: Client, place: crate::Place, options: &Options) -> an
         token: random()?,
     });
     let listener = listen(options.port).await?;
-    println!("Open http://{}/#{}", listener.local_addr()?, ui.token);
-    println!("It acts as {}. {}.", ui.user, ui.place);
-    println!("Stop it with Ctrl+C.");
+    say!("Open http://{}/#{}", listener.local_addr()?, ui.token);
+    say!("It acts as {}. {}.", ui.user, ui.place);
+    say!("Stop it with Ctrl+C.");
     Ok(axum::serve(listener, app(ui)).await?)
 }
 

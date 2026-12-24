@@ -27,13 +27,14 @@ pub fn condition(text: &str) -> Result<Condition> {
         .map_err(|errors| {
             let error = &errors.errors[0];
             // `=` and `and` are what people try first.
-            let hint = match text
-                .split_whitespace()
-                .find(|word| ["=", "and", "or", "not"].contains(word))
-            {
-                Some("=") => ". Write == to compare",
-                Some(_) => ". Write &&, || and !",
-                None => "",
+            let code = without_texts(text);
+            let is_word = |word: &str| ["and", "or", "not"].contains(&word);
+            let hint = if has_single_equals(&code) {
+                ". Write == to compare"
+            } else if code.split_whitespace().any(is_word) {
+                ". Write &&, || and !"
+            } else {
+                ""
             };
             format!("{}{hint}", what_is_wrong(text, error.pos, &error.msg))
         })?;
@@ -57,6 +58,33 @@ fn what_is_wrong(text: &str, (line, column): (isize, isize), error: &str) -> Str
         line => format!(" of line {line}"),
     };
     format!("it can't be read from character {column}{line} on, which is {rest}")
+}
+
+/// The expression with a space for each text in quotes, as what is in one is no mistake.
+fn without_texts(expression: &str) -> String {
+    let (mut code, mut quote, mut is_escaped) = (String::new(), None, false);
+    for c in expression.chars() {
+        match quote {
+            Some(_) if is_escaped => is_escaped = false,
+            Some(_) if c == '\\' => is_escaped = true,
+            Some(end) if c == end => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                code.push(' ');
+            }
+            None => code.push(c),
+        }
+    }
+    code
+}
+
+/// Whether it has a `=` that is not part of `==`, `!=`, `<=` or `>=`.
+fn has_single_equals(code: &str) -> bool {
+    ["==", "!=", "<=", ">="]
+        .iter()
+        .fold(code.to_owned(), |code, sign| code.replace(sign, " "))
+        .contains('=')
 }
 
 fn read(expr: &Expr, depth: usize) -> Result<Condition> {
@@ -315,6 +343,9 @@ mod tests {
             (r#"a > "5""#, "without quotes"),
             ("a.startsWith(5)", "text in quotes"),
             ("target == 5", "which is text"),
+            ("customer.id=42", "Write == to compare"),
+            (r#"a == "x=y" and b == 1"#, "Write &&"),
+            (r#"a == "x\"=" + "#, "missing at the end"),
             ("a in b", "with a list"),
             ("attributes == 1", "which attribute"),
             ("true", "can use"),

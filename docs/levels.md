@@ -27,7 +27,8 @@ These are the fields `logs`, `traces` and `when` of a `TelemetryOverride` too.
   service sets apart as too detailed count as `debug`. [`python/README.md`](../python/README.md) says how to
   set up both.
 - **A service can have only one of the two,** such as logs but no traces. Then the command and the status
-  say so. The status of the `TelemetryOverridePolicy` has the usual levels of both for each service.
+  say so. `kubectl hitari services` shows the usual levels of both for each service, from the status of
+  the `TelemetryOverridePolicy`.
 
 ## Levels
 
@@ -77,4 +78,8 @@ A name is the start of a target, and the longest one that fits decides.
   `kubectl patch telemetryoverride shop-dkn57 --type=merge -p '{"spec": {"endedBy": "ana"}}'`
 - **Whoever may use its policy can end it early,** also when someone else made it.
 - **`kubectl hitari list --ended` has it for 3 days after its end,** with who ended it early.
+- **`set` waits up to 15 seconds for a first effect,** once every instance has confirmed. Then it says
+  what the override did so far. `--watch 0s` doesn't wait, such as in a script.
+- **`set` ends the override again if no instance of the service runs** within `--wait`, which is 30
+  seconds by default. To set a level for a service that starts later, use a longer one.
 - **A reason is optional.** `--reason` keeps one for whoever finds the override later.

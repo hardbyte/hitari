@@ -97,7 +97,8 @@
     check: async () => ({}),
     end: async (space, name) => {
       const change = find(space, name);
-      spaces[space].overrides = spaces[space].overrides.filter(other => other !== change);
+      change.spec.endedBy = 'ana';
+      Object.assign(change.status, { phase: 'Ended', message: 'ended early by ana', endedAt: iso(now()) });
     },
   };
 }

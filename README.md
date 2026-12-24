@@ -8,8 +8,9 @@ back to its usual levels by itself. Nothing is restarted or redeployed. Its name
     In shop on staging (https://staging.example.com:6443/)
     Made shop-dkn57. End it early with: kubectl hitari end shop-dkn57 --context staging -n shop
     Active: tells the service
-    Active: in force on 2 of 2 instances, but it changed nothing yet
-    It ends in 19m 55s.
+    Active: in force on 2 of 2 instances
+    So far it added 12 log records.
+    It ends in 19m 48s.
 
 - **One module, one customer, or all of a service.** What to write is chosen inside the service,
   so a busy one doesn't write everyone's detail.
@@ -113,10 +114,12 @@ overrides early. `examples/policies.yaml` has a role for that. Bind it to whoeve
 
 ## Set a level
 
+    kubectl hitari services
     kubectl hitari set shop --logs shop::prices=debug,sqlx=warn --when 'customer.id == "42"' --for 20m
     kubectl hitari list
     kubectl hitari end shop-dkn57
 
+- **`services` shows what can be set,** and the usual levels of each service.
 - **`--logs` and `--traces` say what to change,** in the syntax of `RUST_LOG`. Use one of them, or both.
   Neither changes the other.
 - **`--when` says for which records and spans,** in [CEL](https://cel.dev). A name is an attribute of the

@@ -122,8 +122,8 @@ check() {
     if has_lines backend || has_lines bookapp; then fail "there is detail before any override"; fi
     echo "ok: no detail without an override"
 
-    hitari set backend --logs sqlx=debug --when 'id == 3' --for 30s
-    hitari set bookapp --traces bookapp_dal=debug --for 30s
+    hitari set backend --logs sqlx=debug --when 'id == 3' --for 30s --watch 0s
+    hitari set bookapp --traces bookapp_dal=debug --for 30s --watch 0s
     eventually has_lines backend || fail "no SQL in Loki"
     while read -r trace span; do
         eventually is_of_book_3 "$trace" "$span" || fail "span $span of trace $trace doesn't read book 3"
