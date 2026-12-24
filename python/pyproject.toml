@@ -9,7 +9,7 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-keywords = ["kubernetes", "logging", "loguru", "observability", "opentelemetry"]
+keywords = ["kubernetes", "logging", "loguru", "observability", "opentelemetry", "structlog"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Operating System :: MacOS",
@@ -25,7 +25,15 @@ dynamic = ["version"]
 Repository = "https://github.com/hardbyte/hitari"
 
 [dependency-groups]
-dev = ["eventlet>=0.40; python_version >= '3.11'", "gevent>=25", "loguru>=0.7", "opentelemetry-sdk>=1.40", "pytest>=8", "ruff"]
+dev = [
+    "eventlet>=0.40; python_version >= '3.11'",
+    "gevent>=25",
+    "loguru>=0.7",
+    "opentelemetry-sdk>=1.40",
+    "pytest>=8",
+    "ruff",
+    "structlog>=25.1",
+]
 
 [tool.maturin]
 module-name = "hitari._core"

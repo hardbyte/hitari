@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from typing import Any
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
@@ -16,6 +17,12 @@ _parents: WeakKeyDictionary[Any, Any] = WeakKeyDictionary()
 
 _recorded: WeakValueDictionary[tuple[int, int], Any] = WeakValueDictionary()
 """Spans by the numbers of their trace and their own."""
+
+event_of: ContextVar[tuple[str, Callable[[str], list[str]]] | None] = ContextVar(
+    "hitari_event", default=None
+)
+"""What structlog is passing on to `logging` now: the logger's name, and what finds the attributes.
+A record of `logging` often has them only as text."""
 
 
 def _numbers(span: Any) -> tuple[int, int]:

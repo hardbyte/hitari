@@ -134,6 +134,15 @@ class Dial:
 
         self.logging(LoguruHandler())
 
+    def structlog(self) -> None:
+        """Lets overrides change the level of structlog. Call it after `structlog.configure`.
+
+        If structlog passes its events on to `logging`, call `logging` as well.
+        """
+        from hitari._structlog import RaisedStructlog
+
+        self._add(RaisedStructlog(self._state))
+
     def spans(self) -> SpanProcessor:
         """Keeps track of which span is in which, so that an override can ask for an attribute
         of any span around a record. Without it, only the innermost one is looked at. It
@@ -215,7 +224,7 @@ class Dial:
         with self._lock:
             self._raised.append(raised)
             raised.update()
-            self._state.set_usual("logs", self._raised[0].usual_levels())
+            self._tell_usual_logs()
 
     def _update(self) -> None:
         with self._lock:
@@ -224,9 +233,15 @@ class Dial:
                     raised.update()
                 except Exception:
                     _log.warning("Can't change a level", exc_info=True)
-            if self._raised:
-                # The first is what the service itself writes with.
-                self._state.set_usual("logs", self._raised[0].usual_levels())
+            self._tell_usual_logs()
+
+    def _tell_usual_logs(self) -> None:
+        # The first is what the service itself writes with. Some only pass on to another.
+        for raised in self._raised:
+            levels = raised.usual_levels()
+            if levels:
+                self._state.set_usual("logs", levels)
+                return
 
     def _forked(self) -> None:
         # Threads don't survive a fork, and the lock may have been held.

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 
-from hitari._attributes import finder
+from hitari._attributes import event_of, finder
 from hitari._core import Output, State
 
 MOST_NAMED = 50
@@ -54,6 +54,10 @@ class _Gate(logging.Filter):
         if self.output is None:
             return is_usual
         find = finder(record.__dict__, message=record.getMessage)
+        event = event_of.get()
+        if event is not None and event[0] == record.name:
+            in_event, in_record = event[1], find
+            find = lambda name: in_event(name) or in_record(name)  # noqa: E731
         return self.output.lets(record.name, record.levelno, is_usual, False, find)
 
     def _last_resort(self, logger: logging.Logger, record: logging.LogRecord) -> None:
