@@ -26,14 +26,14 @@ jobs:
         if: github.event_name == 'push'
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-          for file in core/Cargo.toml tracing/Cargo.toml control/Cargo.toml python/Cargo.toml; do
+          for file in core/Cargo.toml tracing/Cargo.toml opentelemetry/Cargo.toml control/Cargo.toml python/Cargo.toml; do
             grep -qx "version = \"${GITHUB_REF_NAME#v}\"" "$file" || { echo "::error::$file has another version"; exit 1; }
           done
           for field in version appVersion; do
             grep -qx "$field: ${GITHUB_REF_NAME#v}" chart/Chart.yaml || { echo "::error::chart/Chart.yaml has another $field"; exit 1; }
           done
-      - run: cargo test --locked -p hitari-core -p hitari-tracing -p hitari-control
-      - run: cargo publish --dry-run --locked -p hitari-core -p hitari-tracing -p hitari-control
+      - run: cargo test --locked -p hitari-core -p hitari-tracing -p hitari-opentelemetry -p hitari-control
+      - run: cargo publish --dry-run --locked -p hitari-core -p hitari-tracing -p hitari-opentelemetry -p hitari-control
 
   binaries:
     strategy:
@@ -227,7 +227,7 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           missing=
-          for crate in hitari-core hitari-tracing hitari-control; do
+          for crate in hitari-core hitari-tracing hitari-opentelemetry hitari-control; do
             # A crate that doesn't exist yet answers 404.
             found=$(curl -sS --retry 3 -w '\n%{http_code}' "https://index.crates.io/hi/ta/$crate")
             case ${found##*$'\n'} in

@@ -146,6 +146,7 @@ impl Output {
             level: level(number),
             is_usual,
             is_span,
+            is_full: false,
         };
         let failed = std::cell::RefCell::new(None);
         let values = |name: &str| {

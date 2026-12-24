@@ -1,0 +1,14 @@
+// It keeps nothing itself, so that a service waits as long as what is behind it takes.
+otelcol.receiver.otlp "in" {
+  grpc { endpoint = "127.0.0.1:" + sys.env("PORT") }
+  output { traces = [otelcol.exporter.otlphttp.out.input] }
+}
+
+otelcol.exporter.otlphttp "out" {
+  client {
+    endpoint    = "http://127.0.0.1:" + sys.env("BEHIND")
+    compression = "none"
+    timeout     = "30s"
+  }
+  sending_queue { enabled = false }
+}

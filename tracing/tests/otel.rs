@@ -290,3 +290,39 @@ fn a_span_can_be_held_back_alone() {
     assert_eq!(names, ["send", "request"]);
     assert_eq!(spans[0].parent_span_id, spans[1].span_context.span_id());
 }
+
+/// OpenTelemetry keeps the first 128 events of a span.
+#[test]
+fn added_events_take_no_place_of_the_usual_ones_on_a_span() {
+    let service = Both::start();
+    service.set(json!({"logs": null, "traces": levels("shop=debug")}));
+    service.traces.reset();
+    tracing::info_span!(target: "shop", "request").in_scope(|| {
+        // A span that isn't made. Its events are put on the one around it.
+        tracing::debug_span!(target: "other", "quiet").in_scope(|| {
+            for _ in 0..200 {
+                tracing::debug!(target: "shop", "detail");
+            }
+        });
+        tracing::error!(target: "shop", "failed");
+        // The next one has room of its own.
+        tracing::info_span!(target: "shop", "inner").in_scope(|| {
+            tracing::debug!(target: "shop", "detail");
+        });
+    });
+    let spans = service.traces.get_finished_spans().unwrap();
+    let events = |name| {
+        let span = spans.iter().find(|span| span.name == name).unwrap();
+        span.events
+            .iter()
+            .map(|e| e.name.as_ref())
+            .collect::<Vec<_>>()
+    };
+    let request = events("request");
+    assert_eq!(request.len(), 65);
+    assert_eq!(request.last(), Some(&"failed"));
+    assert_eq!(events("inner"), ["detail"]);
+    service
+        .control
+        .until(|change| change["skipped"] == 200 - 64);
+}

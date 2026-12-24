@@ -6,6 +6,7 @@ One version covers everything that is published:
 | --- | --- | --- |
 | crates.io | `hitari-core` | `core/` |
 | crates.io | `hitari-tracing`, which needs `hitari-core` | `tracing/` |
+| crates.io | `hitari-opentelemetry`, which needs `hitari-tracing` | `opentelemetry/` |
 | crates.io | `hitari-control`, with the tool `kubectl-hitari` | `control/` |
 | PyPI | `hitari`, which has `hitari-core` built in | `python/` |
 | ghcr.io | the image `hardbyte/hitari`, with the control service only | `control/Dockerfile` |
@@ -16,10 +17,12 @@ What is published stays: a version can be yanked, but not replaced or used again
 
 ## A release
 
-1. Set the version in the `Cargo.toml` of `core/`, `tracing/` (twice), `control/` (twice) and `python/`, and
-   in `chart/Chart.yaml` (twice). Run `cargo check` here and in `python/`, which updates both `Cargo.lock`.
+1. Set the version in the `Cargo.toml` of `core/`, `tracing/` (twice), `opentelemetry/` (twice),
+   `control/` (twice) and `python/`, and in `chart/Chart.yaml` (twice). Run `cargo check` here and in `python/`, which updates both `Cargo.lock`.
    `hitari-tracing` and `hitari-control` need exactly this version of `hitari-core`, whose interface
    changes without notice.
+   If a crate isn't on crates.io yet, do steps 4 and 5 below before step 3 here. They publish all crates
+   of this version by hand, as the new one needs the others.
 2. Merge that to `main`. Run the tests, and the "Release" workflow by hand, which builds and checks
    everything but publishes nothing.
 3. Tag that commit, and push the tag: `git tag v<version> && git push origin v<version>`. The same
@@ -44,9 +47,9 @@ No tokens are kept in this repository. Both registries trust the workflow `relea
 4. crates.io only trusts a workflow for a crate that exists. So publish the first version by hand,
    from a clean checkout of the commit to tag, with a token that may only publish new crates:
 
-       cargo publish -p hitari-core -p hitari-tracing -p hitari-control
+       cargo publish -p hitari-core -p hitari-tracing -p hitari-opentelemetry -p hitari-control
 
-5. In the settings of each of the three crates, add a trusted publisher with the same values and the
+5. In the settings of each of the crates, add a trusted publisher with the same values and the
    environment `crates-io`. Revoke the token.
 6. Push the tag. The workflow skips the crates, as they are out, and publishes the rest.
 7. GitHub keeps a new package private. So make the image and the chart public, each in its settings

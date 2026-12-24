@@ -129,11 +129,18 @@ pub struct Record<'a> {
     /// A span, and not an event. An output for logs has spans too, for what they say about its
     /// records.
     pub is_span: bool,
+    /// What it would be put on has no room for more beyond the usual.
+    pub is_full: bool,
 }
 
 impl Output {
     pub fn signal(&self) -> Signal {
         self.signal
+    }
+
+    /// Each output of a process has another one.
+    pub fn index(&self) -> usize {
+        self.index
     }
 
     /// Whether to write a record. `find` looks for an override's attributes.
@@ -152,6 +159,7 @@ impl Output {
             level,
             is_usual,
             is_span,
+            is_full,
         } = record;
         // The spans of an output for logs are written with the records in them, and not by
         // themselves. So nobody asks to be rid of them, and only records are counted.
@@ -187,7 +195,7 @@ impl Output {
             if is_usual {
                 return true;
             }
-            let has_room = self.has_room(state);
+            let has_room = !is_full && self.has_room(state);
             if !has_room {
                 change.count(self, &Count::Skipped);
             } else if is_counted {
@@ -241,6 +249,7 @@ mod tests {
                 level,
                 is_usual,
                 is_span: false,
+                is_full: false,
             };
             output.lets(&state, record, |_| Found { met: 0, open: 0 })
         };

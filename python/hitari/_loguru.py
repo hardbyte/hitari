@@ -1,8 +1,8 @@
 """Changes the level of loguru.
 
 loguru skips a call early when no handler wants its level. So the usual handler keeps its level,
-and a second one for the same sink exists only while an override asks for more. It gets what the
-usual one doesn't.
+and a second one exists only while an override asks for more. It gets what the usual one doesn't,
+and writes to the same sink unless another is given.
 """
 
 from __future__ import annotations
@@ -85,8 +85,8 @@ class LoguruHandler(logging.Handler):
 
 
 class RaisedLoguru:
-    def __init__(self, state: State, sink: Any, options: dict[str, Any]) -> None:
-        if isinstance(sink, (str, os.PathLike)):
+    def __init__(self, state: State, sink: Any, options: dict[str, Any], added: Any = None) -> None:
+        if isinstance(sink, (str, os.PathLike)) or isinstance(added, (str, os.PathLike)):
             raise TypeError("open the file yourself, as two handlers write to it")
         options = dict(options)
         level = options.pop("level", "DEBUG")
@@ -96,7 +96,7 @@ class RaisedLoguru:
         self._named = _numbers(wanted) if isinstance(wanted, dict) else {}
         self._state = state
         self._output = state.output("logs")
-        self._sink = sink
+        self._added = sink if added is None else added
         self._options = options
         self._lowest: int | None = None
         self._extra: int | None = None
@@ -117,7 +117,7 @@ class RaisedLoguru:
         self._extra = None
         if lowest is not None:
             self._extra = logger.add(
-                self._sink, level=lowest, filter=self._is_added, **self._options
+                self._added, level=lowest, filter=self._is_added, **self._options
             )
         self._lowest = lowest
         if before is not None:

@@ -19,7 +19,7 @@ import threading
 import time
 import traceback
 import weakref
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
@@ -125,7 +125,11 @@ class Dial:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def attach_logging(self, *handlers: logging.Handler) -> None:
+    def attach_logging(
+        self,
+        *handlers: logging.Handler,
+        added: Mapping[logging.Handler, logging.Handler] | None = None,
+    ) -> None:
         """Lets overrides change the loggers of the standard library, for these handlers.
 
         Without any, it is for those that any logger has, also ones that are added later. Left
@@ -133,20 +137,28 @@ class Dial:
 
         A handler that no logger has gets only what an override adds. Handlers that this is not
         for get what they usually do.
+
+        `added` names another handler for what overrides add to one, such as one that has an
+        exporter of its own. Then what they add takes no room of the usual records in a queue. No
+        logger should have that other handler, as it would get the usual records too.
         """
         from hitari._logging import RaisedLogging
 
-        self._add(RaisedLogging(self._state, handlers))
+        if handlers and not set(added or {}) <= set(handlers):
+            raise ValueError("added is for handlers that this is for, and one isn't")
+        self._add(RaisedLogging(self._state, handlers, added))
 
-    def add_loguru(self, sink: Any, **options: Any) -> int:
+    def add_loguru(self, sink: Any, *, added: Any = None, **options: Any) -> int:
         """`loguru.logger.add` for a sink that overrides can change.
 
         It takes the same options, and returns the same. For a file, open it yourself: two
         writers can't share a file that loguru rotates.
+
+        `added` is another sink for what overrides add, as with `attach_logging`.
         """
         from hitari._loguru import RaisedLoguru
 
-        raised = RaisedLoguru(self._state, sink, options)
+        raised = RaisedLoguru(self._state, sink, options, added)
         self._add(raised)
         return raised.usual
 
@@ -174,6 +186,16 @@ class Dial:
         of any span around a record. Without it, only the innermost one is looked at. It
         exports nothing. `attach_tracing` adds one by itself."""
         processor: SpanProcessor = _attributes.span_processor()
+        return processor
+
+    def span_queues(self, usual: SpanProcessor, added: SpanProcessor) -> SpanProcessor:
+        """Gives the spans of `tracer_provider` to `added`, and all others to `usual`.
+
+        With a `BatchSpanProcessor` for each, what overrides add takes no room of the usual spans.
+        """
+        from hitari._tracing import span_queues
+
+        processor: SpanProcessor = span_queues(usual, added)
         return processor
 
     def attach_tracing(self, provider: TracerProvider | None = None) -> None:
