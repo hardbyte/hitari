@@ -22,9 +22,11 @@ Alerts that count errors in logs then see none.
   status says how many were skipped. `Dial::with_extra_per_second` changes the limit, or
   `extra_per_second` in Python.
 - **What it adds can push out usual logs.** An exporter keeps records in a queue and drops what doesn't fit,
-  so a slow collector loses usual records too. The status still counts what the queue drops. For logs, give
-  what is added [a queue of its own](../tracing/README.md#a-queue-for-extra-logs). For traces that isn't
-  possible yet, so keep the limit low if the collector has little room.
+  so a slow collector loses usual records too. To prevent that, give what is added
+  [a queue of its own](services.md#a-queue-for-what-overrides-add).
+- **The status still counts what a queue drops.**
+- **A collector has a queue too,** and drops what doesn't fit. What is added has an exporter of its own, so
+  you can send it to another endpoint of the collector.
 
 ## When something fails
 

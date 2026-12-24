@@ -6,6 +6,7 @@ use std::time::Duration;
 use axum::extract::{MatchedPath, Request};
 use axum::middleware::Next;
 use axum::response::Response;
+use hitari_opentelemetry::SpanQueues;
 use hitari_tracing::Dial;
 use opentelemetry::propagation::TextMapPropagator;
 use opentelemetry::trace::TracerProvider;
@@ -15,7 +16,7 @@ use opentelemetry_otlp::{LogExporter, SpanExporter, WithExportConfig};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
-use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider};
+use opentelemetry_sdk::trace::{BatchSpanProcessor, Sampler, SdkTracerProvider};
 use tracing::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::{fmt, prelude::*};
@@ -30,36 +31,48 @@ pub fn telemetry(service: &'static str) -> anyhow::Result<()> {
     let dial = Dial::new(service, setting("RUST_LOG", "info").parse()?);
     let console = fmt::layer().json().with_filter(dial.logs());
     let endpoint = setting("OTLP_ENDPOINT", "");
+    // What overrides add has queues and exporters of its own, so that it can't push out the usual.
     let (traces, logs) = if endpoint.is_empty() {
         (None, None)
     } else {
         let resource = Resource::builder().with_service_name(service).build();
-        let spans = SpanExporter::builder().with_tonic();
+        let spans = || -> anyhow::Result<_> {
+            let exporter = SpanExporter::builder().with_tonic();
+            let exporter = exporter.with_endpoint(&endpoint).build()?;
+            Ok(BatchSpanProcessor::builder(exporter).build())
+        };
         let traces = SdkTracerProvider::builder()
             .with_sampler(Sampler::AlwaysOn)
             .with_resource(resource.clone())
-            .with_batch_exporter(spans.with_endpoint(&endpoint).build()?)
+            .with_span_processor(SpanQueues::new(&dial, spans()?, spans()?))
             .build();
-        let records = LogExporter::builder().with_tonic();
-        let logs = SdkLoggerProvider::builder()
-            .with_resource(resource)
-            .with_batch_exporter(records.with_endpoint(&endpoint).build()?)
-            .build();
-        (Some(traces), Some(logs))
+        let logs = || -> anyhow::Result<_> {
+            let exporter = LogExporter::builder().with_tonic();
+            let exporter = exporter.with_endpoint(&endpoint).build()?;
+            let provider = SdkLoggerProvider::builder().with_resource(resource.clone());
+            Ok(provider.with_batch_exporter(exporter).build())
+        };
+        (Some(traces), Some((logs()?, logs()?)))
     };
     let export_traces = traces.as_ref().map(|traces| {
         tracing_opentelemetry::layer()
             .with_tracer(traces.tracer(service))
+            // `SpanQueues` goes by it.
+            .with_level(true)
             .with_filter(dial.traces())
     });
-    let export_logs = logs
-        .as_ref()
-        .map(|logs| OpenTelemetryTracingBridge::new(logs).with_filter(dial.logs()));
+    let (usual, added) = match &logs {
+        Some((usual, added)) => (Some(usual), Some(added)),
+        None => (None, None),
+    };
+    let usual = usual.map(OpenTelemetryTracingBridge::new);
+    let added = added.map(OpenTelemetryTracingBridge::new);
     tracing_subscriber::registry()
         .with(dial.spans())
         .with(console)
         .with(export_traces)
-        .with(export_logs)
+        .with(usual.map(|layer| layer.with_filter(dial.logs().without_extra())))
+        .with(added.map(|layer| layer.with_filter(dial.logs().only_extra())))
         .init();
     let levels = setting("HITARI_URL", "");
     if !levels.is_empty() {

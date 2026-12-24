@@ -23,11 +23,14 @@ flowchart TB
     subgraph layer4["Control"]
         hitari-control
     end
-    subgraph layer5["Libraries"]
+    subgraph layer5["OpenTelemetry"]
+        hitari-opentelemetry
+    end
+    subgraph layer6["Libraries"]
         hitari-python
         hitari-tracing
     end
-    subgraph layer6["Core"]
+    subgraph layer7["Core"]
         hitari-core
     end
     layer0 ~~~ layer1
@@ -36,9 +39,12 @@ flowchart TB
     layer3 ~~~ layer4
     layer4 ~~~ layer5
     layer5 ~~~ layer6
+    layer6 ~~~ layer7
     arrow-engine --> hitari-gateway
     hitari-control --> hitari-core
+    hitari-demo --> hitari-opentelemetry
     hitari-demo --> hitari-tracing
+    hitari-opentelemetry --> hitari-tracing
     hitari-operator --> hitari-gateway
     hitari-python --> hitari-core
     hitari-tracing --> hitari-core
@@ -51,6 +57,7 @@ flowchart TB
 | Gateway | `hitari-gateway` | The tail sampling experiment. It is above the product, so that the product can't need it. |
 | Demo | `hitari-demo` | Services to try Hītari on. |
 | Control | `hitari-control` | The control service, `kubectl hitari` and its page. |
+| OpenTelemetry | `hitari-opentelemetry` | What needs a certain version of OpenTelemetry's SDK, which often changes. So `hitari-tracing` needs none. |
 | Libraries | `hitari-python`, `hitari-tracing` | What a service adds, one for each language. They must stay small, so they can't need the control service. |
 | Core | `hitari-core` | What the libraries share. |
 

@@ -91,7 +91,7 @@ class _Extra(logging.Handler):
         if record.levelno >= gate.raised.usual_level(logger):
             self._last_resort(logger, record)
         elif gate.output is not None and gate._lets(record, gate.output, False):
-            gate.handler.handle(record)
+            (gate.added or gate.handler).handle(record)
 
     def _last_resort(self, logger: logging.Logger, record: logging.LogRecord) -> None:
         """Does what `logging` does when there are no handlers, as now there is this one."""

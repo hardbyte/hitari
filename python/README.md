@@ -110,6 +110,23 @@ instrumentation:
 
 [`demo/quotes.py`](https://github.com/hardbyte/hitari/blob/main/python/demo/quotes.py) is a full example.
 
+## A queue for what overrides add
+
+OpenTelemetry's batch processors have room for 2,048 records or spans, and drop the oldest when they are
+full. When the collector is slow, what an override adds can push out the usual ones. To prevent that,
+export it through a queue of its own:
+
+    usual, added = BatchSpanProcessor(OTLPSpanExporter()), BatchSpanProcessor(OTLPSpanExporter())
+    provider.add_span_processor(dial.span_queues(usual, added))
+
+Both kinds are in the same traces. For logs, name a second handler, which has a provider and an exporter
+of its own and which no logger has:
+
+    dial.attach_logging(added={exports: exports_added})
+
+All other handlers, such as the console's, still write both. With loguru, it is a second sink:
+`dial.add_loguru(exports, added=exports_added)`.
+
 ## What to ask for
 
 - **`--logs` is for what `logging`, loguru and structlog write,** and never changes which spans are
@@ -133,10 +150,6 @@ instrumentation:
   can log passwords, tokens and personal data, so also redact them in your pipeline.
 - **`Dial("shop", extra_per_second=200)` changes the limit.** Each output gets at most 1,000 records
   a second beyond the usual, unless this says otherwise.
-- **`dial.attach_logging(handler)` with a handler that no logger has** writes only what an override
-  adds. An exporter drops records when its queue is full, so with a slow collector the extra ones can push
-  out usual ones. A second handler with its own exporter prevents that. Then an override can't hold
-  back what the usual handler writes.
 
 ## Good to know
 

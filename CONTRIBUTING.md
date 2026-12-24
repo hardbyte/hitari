@@ -9,6 +9,7 @@
 | --- | --- |
 | `core/` | what the libraries share |
 | `tracing/`, `python/` | the libraries for services, in Rust and Python |
+| `opentelemetry/` | what the Rust library needs OpenTelemetry's SDK for |
 | `control/` | the control service, `kubectl hitari` and its page |
 | `chart/` | the Helm chart, with the resource definitions |
 | `demo/`, `examples/` | services to try it on |

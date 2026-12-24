@@ -5,14 +5,23 @@ use std::sync::Arc;
 use hitari_core::{Found, Level, Output, Override, Record, Signal};
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::Interest;
-use tracing::{Event, Metadata};
+use tracing::{Event, Metadata, Subscriber};
 use tracing_log::NormalizeEvent;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::{Context, Filter};
+use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
 use crate::Shared;
 use crate::search::{Search, level, level_filter, possible};
 use crate::spans::around;
+
+/// How many events overrides may add to a span. OpenTelemetry keeps the first 128 of a span, and
+/// drops those after them. So half of that stays for the usual events.
+const ADDED_TO_A_SPAN: u32 = 64;
+
+/// How many events overrides have added to a span, by the output.
+#[derive(Default)]
+struct Added(Vec<(usize, u32)>);
 
 /// Which log records a filter is for.
 #[derive(Clone, Copy, PartialEq)]
@@ -90,14 +99,42 @@ impl DialFilter {
         self.usual.would_enable(metadata.target(), metadata.level())
     }
 
-    fn lets(&self, metadata: &Metadata<'_>, find: impl Fn(&Override) -> Found) -> bool {
+    fn lets(
+        &self,
+        metadata: &Metadata<'_>,
+        is_full: bool,
+        find: impl Fn(&Override) -> Found,
+    ) -> bool {
         let record = Record {
             target: metadata.target(),
             level: level(*metadata.level()),
             is_usual: self.is_usual(metadata),
             is_span: metadata.is_span(),
+            is_full,
         };
         self.output.lets(&self.shared.state, record, find)
+    }
+
+    /// How many events overrides have added to the span.
+    fn added_to<'a, S: LookupSpan<'a>>(&self, span: &SpanRef<'a, S>) -> u32 {
+        let extensions = span.extensions();
+        let added = extensions.get::<Added>();
+        let mut all = added.iter().flat_map(|added| &added.0);
+        let own = all.find(|(output, _)| *output == self.output.index());
+        own.map_or(0, |(_, count)| *count)
+    }
+
+    fn add_to<'a, S: LookupSpan<'a>>(&self, span: &SpanRef<'a, S>) {
+        let mut extensions = span.extensions_mut();
+        if extensions.get_mut::<Added>().is_none() {
+            extensions.insert(Added::default());
+        }
+        let Added(all) = extensions.get_mut().expect("it was just put there");
+        let index = self.output.index();
+        match all.iter_mut().find(|(output, _)| *output == index) {
+            Some((_, count)) => *count += 1,
+            None => all.push((index, 1)),
+        }
     }
 
     /// In logs, the usual spans say where a record comes from, so they always stay.
@@ -111,7 +148,10 @@ impl DialFilter {
     }
 }
 
-impl<S> Filter<S> for DialFilter {
+impl<S> Filter<S> for DialFilter
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
     fn callsite_enabled(&self, metadata: &'static Metadata<'static>) -> Interest {
         if self.is_elsewhere(metadata) {
             return Interest::never();
@@ -145,7 +185,7 @@ impl<S> Filter<S> for DialFilter {
                 met: around(change),
                 open: possible(change, metadata),
             };
-            return self.is_kept(metadata) || self.lets(metadata, find);
+            return self.is_kept(metadata) || self.lets(metadata, false, find);
         }
         // Its values are not known yet, and this is also called to only ask, so
         // `event_enabled` decides.
@@ -164,14 +204,20 @@ impl<S> Filter<S> for DialFilter {
                 .any(|change| is_possible(change))
     }
 
-    fn event_enabled(&self, event: &Event<'_>, _: &Context<'_, S>) -> bool {
+    fn event_enabled(&self, event: &Event<'_>, context: &Context<'_, S>) -> bool {
         // Those from the `log` crate come under another target.
         let normalized = event.normalized_metadata();
         let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
         if self.is_elsewhere(metadata) {
             return false;
         }
-        self.lets(metadata, |change| {
+        // Only an output for traces puts events on spans.
+        let is_added = self.output.signal() == Signal::Traces && !self.is_usual(metadata);
+        let span = is_added.then(|| context.event_span(event)).flatten();
+        let is_full = span
+            .as_ref()
+            .is_some_and(|span| self.added_to(span) >= ADDED_TO_A_SPAN);
+        let is_let = self.lets(metadata, is_full, |change| {
             let met = around(change);
             let mut search = Search { change, met };
             if !change.tests().is_empty() {
@@ -181,7 +227,11 @@ impl<S> Filter<S> for DialFilter {
                 met: search.met,
                 open: 0,
             }
-        })
+        });
+        if let Some(span) = span.filter(|_| is_let) {
+            self.add_to(&span);
+        }
+        is_let
     }
 
     fn max_level_hint(&self) -> Option<LevelFilter> {

@@ -42,17 +42,21 @@ to set that up. Without an override, the usual levels hold.
   name the modules that nobody may change with `Dial::with_never`.
 - **Each filter lets at most 1,000 extra events and spans through a second.**
   `Dial::with_extra_per_second` changes that.
+- **An override adds at most 64 events to a span.** OpenTelemetry keeps only the first 128, so a later
+  error would be missing otherwise.
 - **`Dial::wait` helps with a service that fails as it starts.** It waits for the first answer of the
   control service, so it can change the level of the start too.
 - **Remove an `EnvFilter` that is for all layers.** It would drop what an override adds.
 - **The usual spans always stay in logs,** as they say where a record belongs. In traces, a level can
   hold them back. The spans inside then belong to the one around it.
 
-## A queue for extra logs
+## A queue for what overrides add
 
-OpenTelemetry's batch exporter has room for 2,048 records, and drops the rest. When the collector is
-slow, the extra records of an override can take the place of usual ones. To prevent that, export
-them through a second provider, which has its own queue:
+OpenTelemetry's batch exporter has room for 2,048 records or spans, and drops the rest. When the collector
+is slow, what an override adds can take the place of the usual ones. To prevent that, export it through a
+queue of its own.
+
+**For logs,** use a second provider:
 
 ```rust
 let usual = SdkLoggerProvider::builder().with_batch_exporter(exporter()?).build();
@@ -64,5 +68,8 @@ tracing_subscriber::registry()
     .init();
 ```
 
-Give both the same resource. This is for logs only. For traces, the spans of both layers would have
-to end up in the same trace, and OpenTelemetry's layer can't do that.
+Give both the same resource.
+
+**For traces,** use `SpanQueues` of
+[`hitari-opentelemetry`](https://github.com/hardbyte/hitari/tree/main/opentelemetry). It keeps the spans of
+both queues in the same traces, which two layers can't do.

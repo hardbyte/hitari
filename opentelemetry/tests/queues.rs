@@ -1,18 +1,18 @@
 //! What overrides add to traces takes no room of the usual spans.
 
-#[path = "common/apart.rs"]
-mod apart;
+#[path = "../../tracing/tests/common/mod.rs"]
 mod common;
 
 use std::sync::{Arc, Mutex};
 
-use apart::Apart;
-use common::{Control, is_in_force, levels, usual};
+use common::{Control, Output, is_in_force, levels, usual};
+use hitari_opentelemetry::SpanQueues;
 use hitari_tracing::Dial;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::{
-    BatchSpanProcessor, InMemorySpanExporter, SdkTracerProvider, SpanData, SpanExporter,
+    BatchSpanProcessor, InMemorySpanExporter, SdkTracerProvider, SimpleSpanProcessor, SpanData,
+    SpanExporter,
 };
 use serde_json::json;
 use tracing_subscriber::prelude::*;
@@ -41,11 +41,7 @@ fn added_spans_have_a_queue_of_their_own_and_are_in_the_same_traces() {
     let (to_usual, to_added) = (Stuck::default(), Stuck::default());
     let queue = |to: &Stuck| BatchSpanProcessor::builder(to.clone()).build();
     let provider = SdkTracerProvider::builder()
-        .with_span_processor(Apart {
-            is_usual: usual(),
-            usual: queue(&to_usual),
-            added: queue(&to_added),
-        })
+        .with_span_processor(SpanQueues::new(&dial, queue(&to_usual), queue(&to_added)))
         .build();
     let layer = tracing_opentelemetry::layer()
         .with_tracer(provider.tracer("shop"))
@@ -103,30 +99,31 @@ fn added_spans_have_a_queue_of_their_own_and_are_in_the_same_traces() {
     }
 }
 
-/// A span has room for 128 events. This one shows what is wrong today.
+/// Without the level, nothing tells which is which.
 #[test]
-#[should_panic(expected = "the usual event is there")]
-fn added_events_take_no_place_of_the_usual_ones_on_a_span() {
-    let control = Control::start();
-    control.change(json!({"logs": null, "traces": levels("debug")}), 60);
+fn a_layer_without_levels_is_told_of_once() {
     let dial = Dial::new("shop", usual());
-    let kept = InMemorySpanExporter::default();
+    let (to_usual, to_added) = (
+        InMemorySpanExporter::default(),
+        InMemorySpanExporter::default(),
+    );
+    let at_once = |to: &InMemorySpanExporter| SimpleSpanProcessor::new(to.clone());
+    let queues = SpanQueues::new(&dial, at_once(&to_usual), at_once(&to_added));
     let provider = SdkTracerProvider::builder()
-        .with_simple_exporter(kept.clone())
+        .with_span_processor(queues)
         .build();
+    let output = Output::default();
+    let writer = output.clone();
+    let text = tracing_subscriber::fmt::layer()
+        .with_writer(move || writer.clone())
+        .without_time();
     let layer = tracing_opentelemetry::layer().with_tracer(provider.tracer("shop"));
-    let subscriber = tracing_subscriber::registry().with(layer.with_filter(dial.traces()));
-    let _default = subscriber.set_default();
-    dial.follow(&control.url);
-    control.until(is_in_force);
-    kept.reset();
-    tracing::info_span!(target: "shop", "request").in_scope(|| {
-        for _ in 0..200 {
-            tracing::debug!(target: "shop", "detail");
+    let subscriber = tracing_subscriber::registry().with(layer).with(text);
+    tracing::subscriber::with_default(subscriber, || {
+        for _ in 0..3 {
+            tracing::debug_span!(target: "shop", "query").in_scope(|| {});
         }
-        tracing::error!(target: "shop", "failed");
     });
-    let spans = kept.get_finished_spans().unwrap();
-    let has_it = spans[0].events.iter().any(|e| e.name == "failed");
-    assert!(has_it, "the usual event is there");
+    assert_eq!(to_usual.get_finished_spans().unwrap().len(), 3);
+    assert_eq!(output.take().len(), 1);
 }

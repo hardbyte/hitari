@@ -54,6 +54,16 @@ dial.follow("http://hitari-control.hitari-system")
 [`python/README.md`](../python/README.md) says how to do this with loguru, structlog and OpenTelemetry's
 traces, and has the options.
 
+## A queue for what overrides add
+
+If the service exports with OpenTelemetry, give what overrides add a queue of its own. Otherwise it can
+push out usual records and spans when the collector is slow. This takes a few lines:
+
+- **Rust:** [`tracing/README.md`](../tracing/README.md#a-queue-for-what-overrides-add)
+- **Python:** [`python/README.md`](../python/README.md#a-queue-for-what-overrides-add)
+
+Logs that only go to standard output don't need it.
+
 ## Check it
 
     kubectl hitari services -n shop

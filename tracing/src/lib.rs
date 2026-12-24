@@ -33,7 +33,8 @@
 //!
 //! What an override adds costs nothing while there is none: `tracing` skips those callsites as
 //! it does for any disabled level. While there is one, each filter lets through at most
-//! [`EXTRA_PER_SECOND`] events and spans more than usual.
+//! [`EXTRA_PER_SECOND`] events and spans more than usual. It puts at most 64 more events on a span,
+//! as OpenTelemetry keeps only 128 of them.
 //!
 //! The libraries that carry the telemetry itself, such as `h2`, and Tokio only change when an
 //! override names them. They would use up the limit.
@@ -168,6 +169,11 @@ impl Dial {
     /// The same with another usual level.
     pub fn traces_with(&self, usual: Targets) -> DialFilter {
         DialFilter::new(self.0.clone(), Signal::Traces, usual)
+    }
+
+    /// What is let through at all times.
+    pub fn usual(&self) -> &Targets {
+        &self.0.usual
     }
 
     /// Keeps track of the spans that have attributes which an override asks for. It writes

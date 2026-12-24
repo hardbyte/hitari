@@ -42,6 +42,11 @@ pub const LAYERS: &[Layer] = &[
         packages: &["hitari-control"],
     },
     Layer {
+        name: "OpenTelemetry",
+        what: "What needs a certain version of OpenTelemetry's SDK, which often changes. So `hitari-tracing` needs none.",
+        packages: &["hitari-opentelemetry"],
+    },
+    Layer {
         name: "Libraries",
         what: "What a service adds, one for each language. They must stay small, so they can't need the control service.",
         packages: &["hitari-python", "hitari-tracing"],

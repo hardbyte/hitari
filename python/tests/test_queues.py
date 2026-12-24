@@ -4,11 +4,21 @@ import logging
 import threading
 
 import pytest
+from loguru import logger
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from hitari import Dial
+
+
+class Kept(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.said = []
+
+    def emit(self, record):
+        self.said.append(record.getMessage())
 
 
 class Stuck(InMemorySpanExporter):
@@ -63,14 +73,6 @@ def test_added_spans(control, follow, is_apart):
 
 
 def test_added_records(fresh_logging, kept, control, follow):
-    class Kept(logging.Handler):
-        def __init__(self):
-            super().__init__()
-            self.said = []
-
-        def emit(self, record):
-            self.said.append(record.getMessage())
-
     usual, added = Kept(), Kept()
     fresh_logging.addHandler(usual)
     # Another handler, such as the console, still has both.
@@ -90,3 +92,36 @@ def test_added_records(fresh_logging, kept, control, follow):
     logging.getLogger("q1").debug("more")
     logging.getLogger("q2").warning("again")
     assert (usual.said, added.said) == (["usual", "again"], ["more"])
+
+
+def test_added_records_of_a_handler_that_no_logger_has(fresh_logging, control, follow):
+    """As with that of a queue's listener."""
+    usual, added = Kept(), Kept()
+    dial = Dial("shop")
+    dial.attach_logging(usual, added={usual: added})
+    control.ask(logs="q3=debug")
+    follow(dial)
+    usual.said.clear()
+    added.said.clear()
+    logging.getLogger("q3").debug("more")
+    assert (usual.said, added.said) == ([], ["more"])
+
+
+def test_a_handler_that_it_is_not_for():
+    with pytest.raises(ValueError):
+        Dial("shop").attach_logging(Kept(), added={Kept(): Kept()})
+
+
+def test_added_records_of_loguru(control, follow):
+    logger.remove()
+    usual, added = [], []
+    dial = Dial("shop")
+    dial.add_loguru(usual.append, added=added.append, format="{message}", level="INFO")
+    control.ask(logs="debug")
+    follow(dial)
+    usual.clear()
+    added.clear()
+    logger.debug("more")
+    logger.info("usual")
+    assert (usual, added) == (["usual\n"], ["more\n"])
+    logger.remove()

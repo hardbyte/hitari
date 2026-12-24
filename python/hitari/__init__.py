@@ -139,21 +139,26 @@ class Dial:
         for get what they usually do.
 
         `added` names another handler for what overrides add to one, such as one that has an
-        exporter of its own. Then what they add takes no room of the usual records in a queue.
+        exporter of its own. Then what they add takes no room of the usual records in a queue. No
+        logger should have that other handler, as it would get the usual records too.
         """
         from hitari._logging import RaisedLogging
 
+        if handlers and not set(added or {}) <= set(handlers):
+            raise ValueError("added is for handlers that this is for, and one isn't")
         self._add(RaisedLogging(self._state, handlers, added))
 
-    def add_loguru(self, sink: Any, **options: Any) -> int:
+    def add_loguru(self, sink: Any, *, added: Any = None, **options: Any) -> int:
         """`loguru.logger.add` for a sink that overrides can change.
 
         It takes the same options, and returns the same. For a file, open it yourself: two
         writers can't share a file that loguru rotates.
+
+        `added` is another sink for what overrides add, as with `attach_logging`.
         """
         from hitari._loguru import RaisedLoguru
 
-        raised = RaisedLoguru(self._state, sink, options)
+        raised = RaisedLoguru(self._state, sink, options, added)
         self._add(raised)
         return raised.usual
 

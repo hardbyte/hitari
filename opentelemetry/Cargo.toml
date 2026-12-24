@@ -1,0 +1,29 @@
+[package]
+name = "hitari-opentelemetry"
+description = "Keeps the spans that Hītari's overrides add from pushing out a service's usual ones"
+version = "0.3.1"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/hardbyte/hitari"
+rust-version = "1.85"
+readme = "README.md"
+keywords = ["kubernetes", "observability", "opentelemetry", "tracing"]
+categories = ["development-tools::debugging"]
+publish = ["crates-io"]
+# They share files with those of `hitari-tracing`.
+exclude = ["examples", "tests"]
+
+[dependencies]
+hitari-tracing = { version = "=0.3.1", path = "../tracing" }
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace"] }
+opentelemetry_sdk = { version = "0.33", features = ["testing"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tracing-opentelemetry = "0.34"
+tracing-subscriber = "0.3"
