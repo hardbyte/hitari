@@ -1,6 +1,6 @@
 # Levels and conditions
 
-What an override can ask for. The [README](../README.md) says how to set up a service and the cluster.
+What an override can ask for. [The command](command.md) says how to make one.
 
     kubectl hitari set shop --logs shop::prices=debug --when 'customer.id == "42"' --for 20m
 
@@ -65,21 +65,14 @@ A name is the start of a target, and the longest one that fits decides.
   find either. If a record and the spans around it have several values, one that fits is enough.
 - **It covers requests that start after it.** The attributes of older spans are not known.
 
-## In general
+## Several at once
 
 - **Of several overrides, the one that asks for the most detail wins,** wherever they are about the
   same record. So nobody can hide what someone else looks for.
 - **`debug` can also mean less,** for a module that usually writes `trace`.
-- **Libraries that carry the telemetry itself,** such as `h2` and `tonic`, and Tokio are left alone
-  unless they are named. The first log more with each export, and Tokio writes thousands of records
-  a second for tokio-console. `--logs h2=debug` names one of them.
-- **An override can't be edited.** End it and make another one. To end one without the command, set
-  `spec.endedBy` to your own user name:
-  `kubectl patch telemetryoverride shop-dkn57 --type=merge -p '{"spec": {"endedBy": "ana"}}'`
-- **Whoever may use its policy can end it early,** also when someone else made it.
-- **`kubectl hitari list --ended` has it for 3 days after its end,** with who ended it early.
-- **`set` waits up to 15 seconds for a first effect,** once every instance has confirmed. Then it says
-  what the override did so far. `--watch 0s` doesn't wait, such as in a script.
-- **`set` ends the override again if no instance of the service runs** within `--wait`, which is 30
-  seconds by default. To set a level for a service that starts later, use a longer one.
-- **A reason is optional.** `--reason` keeps one for whoever finds the override later.
+
+## Libraries that carry telemetry
+
+**Libraries that carry the telemetry itself,** such as `h2` and `tonic`, and Tokio are left alone
+unless they are named. The first log more with each export, and Tokio writes thousands of records
+a second for tokio-console. `--logs h2=debug` names one of them.

@@ -1,257 +1,64 @@
 # Hītari
 
-Hītari sets the levels of a running service's logs and traces for a while. Then the service goes
-back to its usual levels by itself. Nothing is restarted or redeployed. Its name is a
+Hītari changes the log and trace levels of a running service for a while, then puts them back.
+Nothing is restarted or redeployed. It is named after the
 [Māori word](https://maoridictionary.co.nz/word/41222) for a sieve.
 
-    $ kubectl hitari set shop --logs shop::prices=debug --when 'customer.id == "42"' --for 20m
-    In shop on staging (https://staging.example.com:6443/)
-    Made shop-dkn57. End it early with: kubectl hitari end shop-dkn57 --context staging -n shop
-    Active: tells the service
-    Active: in force on 2 of 2 instances
-    So far it added 12 log records.
-    It ends in 19m 48s.
+![A terminal: one customer's price calculations appear in a shop's logs for a minute, then stop](docs/images/levels.gif)
 
-- **One module, one customer, or all of a service.** What to write is chosen inside the service,
-  so a busy one doesn't write everyone's detail.
-- **More or less.** Turn on what helps to find a problem, or hold back what is too much.
-- **Logs, traces or both.** Each has levels of its own, and those of one never change the other.
-- **It confirms.** You see how many instances did it, how much it added or held back, and why it had
-  no effect.
+- **As narrow as you like.** Pick a module, a customer, or any condition on a log record or a span.
+  The service itself decides what to write, so a busy one doesn't write everyone's detail.
+- **More or less.** Turn detail on, or hold back what is too noisy.
+- **It confirms.** You see how many instances did it, and how much that added or held back.
 - **It always ends.** Each instance knows the end time, and needs nobody to tell it.
 - **It needs little permission.** Whoever may set a level can't change anything else.
-- **Any output.** Standard output, OpenTelemetry logs and traces, and whatever else uses
-  `tracing` in Rust, or `logging` or loguru in Python.
 
-It works for Rust services on Kubernetes that use [`tracing`](https://docs.rs/tracing), and for
-Python services that use `logging` or [loguru](https://loguru.readthedocs.io). This is an early
-preview.
+It works on Kubernetes, for Rust services that use [`tracing`](https://docs.rs/tracing) and Python
+services that use `logging`, [loguru](https://loguru.readthedocs.io) or
+[structlog](https://www.structlog.org). It changes OpenTelemetry's logs and traces as well as standard
+output. This is an early preview.
 
-## Try it on your machine
+## Try it
+
+On a local cluster, such as OrbStack, Docker Desktop or kind:
 
     git clone https://github.com/hardbyte/hitari && cd hitari
     demo/local.sh
 
-This builds the image, installs Hītari and a demo shop on the local cluster of your current
-context, sends the shop some orders and starts the page. `CONTEXT=orbstack demo/local.sh` uses
-another context. It works with OrbStack, Docker Desktop and kind, and refuses any other. It needs
-`docker`, `kubectl`, `helm` and `cargo`.
-`demo/local.sh down` removes it, except the resource definitions and an empty namespace.
+This installs Hītari and a demo shop, and opens the page below. [More about the demo](docs/try-it.md)
 
-`examples/bookapp` does the same with a larger app that has its own Grafana, Loki and Tempo, where you
-see what is raised arrive.
+## Use it
 
-## Set up a service
+1. Install it in the cluster, and say who may set levels. [Install](docs/install.md)
 
-Add [`hitari-tracing`](tracing/README.md), and give each layer a filter from its `Dial`: `logs()` for one
-that writes or exports logs, and `traces()` for one that exports traces.
+       helm install hitari oci://ghcr.io/hardbyte/charts/hitari -n hitari-system --create-namespace
 
-    use hitari_tracing::Dial;
-    use tracing_subscriber::prelude::*;
+2. Give each layer of your service's telemetry a filter from a `Dial`. [Set up a service](docs/services.md)
 
-    let dial = Dial::new("shop", "info,sqlx=warn".parse()?);
-    tracing_subscriber::registry()
-        .with(dial.spans())
-        .with(tracing_subscriber::fmt::layer().with_filter(dial.logs()))
-        .with(tracing_opentelemetry::layer().with_tracer(tracer).with_filter(dial.traces()))
-        .init();
-    dial.follow("http://hitari-control.hitari-system");
+   ```rust
+   let dial = Dial::new("shop", "info,sqlx=warn".parse()?);
+   tracing_subscriber::registry()
+       .with(dial.spans())
+       .with(tracing_subscriber::fmt::layer().with_filter(dial.logs()))
+       .init();
+   dial.follow("http://hitari-control.hitari-system");
+   ```
 
-`shop` is the name to change it by, best the same as its `service.name`. The usual level is in the
-syntax of `RUST_LOG`, but without its conditions on spans. If your service has an `EnvFilter` for all
-layers now, remove it: it would drop what an override adds. The address is that of the control
-service, which the next section installs. `demo/src/lib.rs` is a full example.
+3. Set a level. [Levels and conditions](docs/levels.md)
 
-For Python, see [`python/README.md`](python/README.md).
+       kubectl hitari set shop --logs shop::prices=debug --when 'customer.id == "42"' --for 20m
 
-## Set up the cluster
+Or run `kubectl hitari ui` for a page on your own machine, which acts with your own rights:
 
-It needs Kubernetes 1.30 or later, and Helm 3.8 or later:
+![The page: the services of a namespace, the levels set on them with the time left, and a form to set one](docs/images/page.png)
 
-    helm install hitari oci://ghcr.io/hardbyte/charts/hitari -n hitari-system --create-namespace
+Detailed levels can log passwords and personal data. Read [Safety](docs/safety.md) before you use it for
+a service that matters.
 
-The image is `ghcr.io/hardbyte/hitari`, for x86_64 and ARM. If your cluster can't read from there,
-copy it to a registry that it can read, and add `--set image=` with its new name.
+## Documentation
 
-To upgrade it later, update the resource definitions first, as Helm doesn't do that:
-
-    helm show crds oci://ghcr.io/hardbyte/charts/hitari | kubectl apply --server-side --force-conflicts -f -
-    helm upgrade hitari oci://ghcr.io/hardbyte/charts/hitari -n hitari-system
-
-Roles made for 0.3.0 need the verb `patch` on `telemetryoverrides`, as in `examples/policies.yaml`.
-Without it, ending an override early deletes it.
-
-Install the command line tool, here for a Mac with Apple silicon:
-
-    curl -fsSL https://github.com/hardbyte/hitari/releases/latest/download/kubectl-hitari-aarch64-apple-darwin.tar.gz |
-        sudo tar xz -C /usr/local/bin kubectl-hitari
-
-For an Intel Mac, the name has `x86_64-apple-darwin` instead. For Linux, it is
-`x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. The
-[release](https://github.com/hardbyte/hitari/releases/latest) also has their checksums. With Rust
-1.95 or later, `cargo install hitari-control --bin kubectl-hitari` builds it instead.
-
-A `TelemetryOverridePolicy` says what may be changed in its namespace. Without one, nothing can be. For
-services in the namespace `shop`:
-
-    kubectl apply -n shop -f https://raw.githubusercontent.com/hardbyte/hitari/main/examples/policies.yaml
-
-| Field | Says | Default |
-| --- | --- | --- |
-| `services` | which services | all in the namespace |
-| `maxLevel` | the most detailed level, for logs and for traces | `trace` |
-| `except` | modules to leave alone | none |
-| `duration.default`, `duration.max` | how long, at most 7 days | `30m`, `8h` |
-| `maxActiveEach` | how many overrides one person can have at a time. More wait. | 5 |
-
-So `spec: {}` lets whoever may use it set anything to any level. Deleting a policy, or making it
-stricter, ends the overrides that it no longer allows.
-
-The verb `use` on a `TelemetryOverridePolicy` says who may set levels with it, and end any of its
-overrides early. `examples/policies.yaml` has a role for that. Bind it to whoever needs it:
-
-    kubectl create rolebinding levels --role=hitari-requester --user=ana -n shop
-
-## Set a level
-
-    kubectl hitari services
-    kubectl hitari set shop --logs shop::prices=debug,sqlx=warn --when 'customer.id == "42"' --for 20m
-    kubectl hitari list
-    kubectl hitari end shop-dkn57
-
-- **`services` shows what can be set,** and the usual levels of each service.
-- **`--logs` and `--traces` say what to change,** in the syntax of `RUST_LOG`. Use one of them, or both.
-  Neither changes the other.
-- **`--when` says for which records and spans,** in [CEL](https://cel.dev). A name is an attribute of the
-  record, or of a span around it.
-- **It changes the cluster of your current context,** and prints which that is. `--context` names
-  another one. Options come after `hitari`, as kubectl takes none before the name of a plugin.
-- **It starts within a few seconds, and ends on time.** When someone ends it early, that takes up to 5
-  seconds.
-
-The command makes a `TelemetryOverride`, like the one in `examples/override.yaml`. An alert, a script or
-an agent can make it too, and `status` says what became of it.
-
-[Levels and conditions](docs/levels.md) has more examples, what each level does to logs and to traces,
-and what happens when several overrides meet.
-
-## On a page
-
-    kubectl hitari ui
-
-This serves a page on your own machine and prints its address. It shows the services of a
-namespace, which levels are changed on each and for how long, and has a form to set one. It also
-shows the same as a command that names the cluster, and has a button to end each.
-
-- **It acts as you.** It uses your kubeconfig and your rights, so the cluster needs nothing more.
-- **Only you can use it.** It listens on this machine only, and the address has a secret that each
-  request must carry.
-- **Fields or text.** The fields cover one level, some modules, and conditions joined with "all" or
-  "any". "Edit as text" is for the rest: different levels for logs and traces, or any condition in CEL.
-  It is checked as you type.
-- **It lists the services that ask for levels.** The control service writes them in the status
-  of each `TelemetryOverridePolicy`.
-
-`kubectl hitari ui --demo` shows it with made-up services, without a cluster.
-
-## Safety
-
-- **It can hide errors.** `--logs off` holds back all log records, and `--logs shop=off` those of one
-  module.
-- **It has a limit.** Each output of an instance gets at most 1,000 extra records, spans and
-  events on spans a second. The status says how many were skipped. `Dial::with_extra_per_second` changes it, or
-  `extra_per_second` in Python.
-- **What it adds can push out usual logs.** An exporter keeps records in a queue and drops what doesn't
-  fit, so a slow collector loses usual records too. The status still counts what the queue drops. For
-  logs, give what is added [a queue of its own](tracing/README.md#a-queue-for-extra-logs). For traces
-  that isn't possible yet, so keep the limit low if the collector has little room.
-- **Secrets.** Detailed levels can log passwords, tokens and personal data, and Hītari can't
-  recognise them. So redact in the pipeline, as for all other logs. Standard output doesn't pass
-  through that. A policy can also limit the level or leave out modules, and `Dial::with_never`, or
-  `never` in Python, protects a module in the service's own code. None of this is on by default.
-- **It leaves a record.** Overrides stay for 3 days after their end, with who made them and who ended
-  them early. `kubectl hitari list --ended` shows them. One that is deleted, such as with
-  `kubectl delete`, is gone at once, and only the control service's log has it.
-- **The control service has few rights.** It reads the two resources, writes their status
-  and deletes old ones.
-
-| What fails | What happens |
-| --- | --- |
-| The control service | What is changed stays so until its end. New overrides wait. An instance that starts meanwhile has its usual level, until the service is back. |
-| The Kubernetes API | The same, but instances that start still hear what was in force. |
-| An instance | It takes up what is in force when it starts, from its first record on if it calls `Dial::wait`. |
-
-## How it works
-
-    kubectl hitari → TelemetryOverride → control service ⇄ the library in each instance
-
-Each instance asks `POST /v1/overrides`, and says what it has in force and its usual levels:
-
-    {"namespace": "shop", "service": "shop", "instance": "shop-7d9f-x2x4k",
-     "version": "0.3.0", "usualLogs": "info,sqlx=warn", "usualTraces": "info", "overrides": [
-      {"uid": "5f0c2f6e", "logsAdded": 120, "logsRemoved": 0, "spansAdded": 8,
-       "spansRemoved": 0, "skipped": 0}]}
-
-The answer has all that is in force for the service:
-
-    {"askEvery": 5, "overrides": [{"name": "shop-dkn57", "uid": "5f0c2f6e", "endsIn": 1193.4,
-     "logs": [{"target": "shop::prices", "level": "debug"}],
-     "traces": [{"target": "shop::prices", "level": "debug"}], "except": [],
-     "when": {"attribute": {"name": "customer.id", "is": "equal", "value": "42"}}}]}
-
-The control service has read the CEL, so a library for another language needs no parser. `when` is
-a tree of `all`, `any`, `not`, `attribute` and `target`, and `core/src/condition.rs` has all of it.
-Without `when` it is about every record and span. Without `logs` or
-`traces`, that one stays as usual. A service that has no such output leaves out `usualLogs` or
-`usualTraces`, and says so with `"problem": {"cause": "noTraces"}`. `askEvery` and `endsIn` are in seconds. Clocks differ between
-machines, so a library counts from when it asked, with a clock that nobody sets. It ends an override
-after a week whatever the answer says.
-
-If an override has a field, a level or a test that the library doesn't know, it must not follow it,
-and says so with `"isRefused": true` and
-`"problem": {"cause": "tooOld", "about": "share"}`. What it doesn't know could narrow the override,
-and without it too much would change. It goes on with the others.
-
-The request needs no token. So anything that can reach the control service can read which levels
-are changed and for which attributes, and can claim to be an instance. Limit that with a
-NetworkPolicy if it matters.
-
-`control/src/overrides.rs` decides about overrides, and `control/src/main.rs` runs that. `core/` is
-what the libraries share, `tracing/` is the one for Rust, and `python/` the one for Python.
-
-Each package is in a layer, and depends only on the layers below. [`LAYERS.md`](LAYERS.md) has the
-graph, and `cargo test` checks it. A new package needs a layer in `layers/src/lib.rs`.
-
-## Limits
-
-- Only Rust and Python, and only Kubernetes.
-- When a service head samples its traces, an override doesn't sample more of them. So a request that
-  isn't sampled gets no extra spans either. Logs are not affected.
-- A Collector that drops detailed logs still does.
-- Each service must know the attribute itself. A customer that only the front end knows can't be
-  chosen in the services behind it.
-- An added span is judged by the spans around it, as its own fields are not known in time. If a
-  condition depends on those, the span is not made.
-- The control service runs once. When its machine fails, Kubernetes takes a minute or two to start
-  another.
-
-## The gateway
-
-`gateway/` is a tail sampling gateway for traces and logs whose policies change live. It is an
-experiment, and work on it is paused. Nothing above needs it.
-
-## Development
-
-    cargo test --workspace
-    tests/cluster.sh
-    cd python && uv run pytest
-
-`tests/cluster.sh` needs a kind cluster that has the images `hitari:test` and `hitari-python:test`, and the command line tool
-in `target/release` or `$HITARI`. After a change to `control/src/crd.rs`, write the resources again:
-
-    cargo run -p hitari-control --example crdgen > chart/crds/hitari.yaml
-
-To release a version, see [`RELEASING.md`](RELEASING.md).
+[docs/](docs/README.md) has all of it: installing, the command, permissions, what happens when something
+fails, the resources and the protocol. To work on Hītari itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
