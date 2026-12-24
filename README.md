@@ -25,8 +25,21 @@ back to its usual levels by itself. Nothing is restarted or redeployed. Its name
 
 It works for Rust services on Kubernetes that use [`tracing`](https://docs.rs/tracing), and for
 Python services that use `logging` or [loguru](https://loguru.readthedocs.io). This is an early
-preview. To see it before you set anything up,
-[try it on your machine](#try-it-on-your-machine).
+preview.
+
+## Try it on your machine
+
+    git clone https://github.com/hardbyte/hitari && cd hitari
+    demo/local.sh
+
+This builds the image, installs Hītari and a demo shop on the local cluster of your current
+context, sends the shop some orders and starts the page. `CONTEXT=orbstack demo/local.sh` uses
+another context. It works with OrbStack, Docker Desktop and kind, and refuses any other. It needs
+`docker`, `kubectl`, `helm` and `cargo`.
+`demo/local.sh down` removes it, except the resource definitions and an empty namespace.
+
+`examples/bookapp` does the same with a larger app that has its own Grafana, Loki and Tempo, where you
+see what is raised arrive.
 
 ## Set up a service
 
@@ -65,6 +78,9 @@ To upgrade it later, update the resource definitions first, as Helm doesn't do t
     helm show crds oci://ghcr.io/hardbyte/charts/hitari | kubectl apply --server-side --force-conflicts -f -
     helm upgrade hitari oci://ghcr.io/hardbyte/charts/hitari -n hitari-system
 
+Roles made for 0.3.0 need the verb `patch` on `telemetryoverrides`, as in `examples/policies.yaml`.
+Without it, ending an override early deletes it.
+
 Install the command line tool, here for a Mac with Apple silicon:
 
     curl -fsSL https://github.com/hardbyte/hitari/releases/latest/download/kubectl-hitari-aarch64-apple-darwin.tar.gz |
@@ -98,78 +114,26 @@ overrides early. `examples/policies.yaml` has a role for that. Bind it to whoeve
 
 ## Set a level
 
-`kubectl hitari set` makes a `TelemetryOverride`, like the one in `examples/override.yaml`. An alert,
-a script or an agent can make it too, and `status` says what became of it. `kubectl hitari list`
-shows them, with who made each and when it ends.
+    kubectl hitari services
+    kubectl hitari set shop --logs shop::prices=debug,sqlx=warn --when 'customer.id == "42"' --for 20m
+    kubectl hitari list
+    kubectl hitari end shop-dkn57
 
+- **`services` shows what can be set,** and the usual levels of each service.
+- **`--logs` and `--traces` say what to change,** in the syntax of `RUST_LOG`. Use one of them, or both.
+  Neither changes the other.
+- **`--when` says for which records and spans,** in [CEL](https://cel.dev). A name is an attribute of the
+  record, or of a span around it.
 - **It changes the cluster of your current context,** and prints which that is. `--context` names
   another one. Options come after `hitari`, as kubectl takes none before the name of a plugin.
-- **A reason is optional.** `--reason` keeps one for whoever finds the override later.
-
-**`--logs` and `--traces` say what to change.** Use one of them, or both:
-
-| | `--logs` | `--traces` |
-| --- | --- | --- |
-| Is about | log records, on standard output and in OpenTelemetry logs | spans, and the events that are put on them |
-| `debug` | adds the records at `debug` | adds the spans at `debug`, and puts the events at `debug` on them |
-| `off` | holds back all records | makes no spans, so there are no traces |
-| Never changes | what is traced | what is logged |
-| Left out | logs stay as usual | traces stay as usual |
-
-- **`tracing` in Rust has events and spans.** An event usually goes to both: it is a log record, and it
-  is on its span in the trace. `--logs` decides about the first, and `--traces` about the second.
-- **Holding back spans can break a trace.** The spans inside of one that is held back belong to the one
-  around it. If that is the outermost span of a service, the trace falls apart there. So lower the
-  traces of single modules, and not of all.
-- **In Python, spans have no level of their own.** Usual ones count as `info`, and those that the
-  service sets apart as too detailed count as `debug`. [`python/README.md`](python/README.md) says how to
-  set up both.
-- **A service can have only one of the two,** such as logs but no traces. Then the command and the status
-  say so. The status of the `TelemetryOverridePolicy` has the usual levels of both for each service.
-
-**The levels are in the syntax of `RUST_LOG`,** for both:
-
-| Levels | Means |
-| --- | --- |
-| `debug` | everything at `debug` |
-| `shop::prices=trace,sqlx=debug` | more from two modules, and the usual from others |
-| `debug,shop::noisy=off` | everything at `debug`, and nothing from one module |
-| `sqlx=warn` | less from one module |
-
-A name is the start of a target, and the longest one that fits decides.
-
-**`--when` says for which records and spans,** in [CEL](https://cel.dev):
-
-| Condition | Holds for |
-| --- | --- |
-| `customer.id == "42"` | one customer |
-| `region in ["eu", "uk"] && !has(cache.hit)` | two regions, without what came from the cache |
-| `order.total > 500 \|\| message.contains("timeout")` | large orders, and any message about a timeout |
-| `target.startsWith("sqlx") \|\| customer.id == "42"` | all of one module, and all of one customer |
-
-- **A name is an attribute:** a field of the record, or of a span around it. `target` is the module,
-  and `message` is the text. Write `attributes["x-tenant"]` for a name that CEL can't.
-- **It can use** `&&`, `||`, `!`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `has`, `startsWith`,
-  `endsWith` and `contains`. The rest of CEL is refused, as the services check the condition for each
-  record.
-- **An attribute that isn't there** makes a comparison neither true nor false, as in CEL. So
-  `customer.id != "42"` doesn't hold where no customer is known. Add `|| !has(customer.id)` for that.
-- **Text and numbers are the same,** unlike in CEL: `customer.id == 42` and `customer.id == "42"` both
-  find either. If a record and the spans around it have several values, one that fits is enough.
-- **It covers requests that start after it.** The attributes of older spans are not known.
-
-And in general:
-
-- **Of several overrides, the one that asks for the most detail wins,** wherever they are about the
-  same record. So nobody can hide what someone else looks for.
-- **`debug` can also mean less,** for a module that usually writes `trace`.
-- **Libraries that carry the telemetry itself,** such as `h2` and `tonic`, and Tokio are left alone
-  unless they are named. The first log more with each export, and Tokio writes thousands of records
-  a second for tokio-console. `--logs h2=debug` names one of them.
-- **An override can't be edited.** End it and make another one.
-- **Whoever may use its policy can end it early,** also when someone else made it.
-- **It starts within a few seconds, and ends on time.** When it is ended early, that takes up to 5
+- **It starts within a few seconds, and ends on time.** When someone ends it early, that takes up to 5
   seconds.
+
+The command makes a `TelemetryOverride`, like the one in `examples/override.yaml`. An alert, a script or
+an agent can make it too, and `status` says what became of it.
+
+[Levels and conditions](docs/levels.md) has more examples, what each level does to logs and to traces,
+and what happens when several overrides meet.
 
 ## On a page
 
@@ -190,19 +154,6 @@ shows the same as a command that names the cluster, and has a button to end each
 
 `kubectl hitari ui --demo` shows it with made-up services, without a cluster.
 
-## Try it on your machine
-
-    demo/local.sh
-
-This builds the image, installs Hītari and a demo shop on the local cluster of your current
-context, sends the shop some orders and starts the page. `CONTEXT=orbstack demo/local.sh` uses
-another context. It works with OrbStack, Docker Desktop and kind, and refuses any other. It needs
-`docker`, `kubectl`, `helm` and `cargo`.
-`demo/local.sh down` removes it, except the resource definitions and an empty namespace.
-
-`examples/bookapp` does the same with a larger app that has its own Grafana, Loki and Tempo, where you
-see what is raised arrive.
-
 ## Safety
 
 - **It can hide errors.** `--logs off` holds back all log records, and `--logs shop=off` those of one
@@ -218,9 +169,9 @@ see what is raised arrive.
   recognise them. So redact in the pipeline, as for all other logs. Standard output doesn't pass
   through that. A policy can also limit the level or leave out modules, and `Dial::with_never`, or
   `never` in Python, protects a module in the service's own code. None of this is on by default.
-- **It leaves a record.** Overrides stay for 3 days after their end, but one that is ended early is
-  deleted at once. The control service logs both. Who ended it is only in the audit log of
-  Kubernetes.
+- **It leaves a record.** Overrides stay for 3 days after their end, with who made them and who ended
+  them early. `kubectl hitari list --ended` shows them. One that is deleted, such as with
+  `kubectl delete`, is gone at once, and only the control service's log has it.
 - **The control service has few rights.** It reads the two resources, writes their status
   and deletes old ones.
 

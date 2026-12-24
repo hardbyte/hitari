@@ -28,7 +28,7 @@ metadata:
 rules:
   - apiGroups: [hitari.dev]
     resources: [telemetryoverrides]
-    verbs: [get, list, watch, create, delete]
+    verbs: [get, list, watch, create, patch, delete]
   - apiGroups: [hitari.dev]
     resources: [telemetryoverridepolicies]
     verbs: [get, list, watch, use]

@@ -27,10 +27,11 @@ use hitari_control::crd::{
 use hitari_control::overrides::{check, is_over, read};
 use k8s_openapi::api::authentication::v1::SelfSubjectReview;
 use k8s_openapi::jiff::Timestamp;
-use kube::api::{DeleteParams, ListParams, PostParams};
+use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams, ValidationDirective};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::Request;
 use kube::{Api, Client, Config, Resource as _, ResourceExt};
+use serde_json::json;
 
 /// How the control service ends the message of an override without an effect.
 const NOTHING_YET: &str = ", but it changed nothing yet";
@@ -186,8 +187,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::End { name } => {
             say!("{place}");
-            let service = overrides.get(&name).await?.spec.service;
-            overrides.delete(&name, &DeleteParams::default()).await?;
+            let change = overrides.get(&name).await?;
+            if change.status.as_ref().is_some_and(is_over) {
+                say!("{name} is over already.");
+                return Ok(());
+            }
+            let service = change.spec.service;
+            end(&overrides, &name, &user(&client).await?).await?;
             say!("{name} ends within 5 seconds.");
             // Whoever may end it need not be allowed to list the others.
             let others = overrides.list(&ListParams::default()).await;
@@ -339,6 +345,28 @@ async fn create(
     Ok(client.request(request).await?)
 }
 
+/// Ends an override early, and leaves a record of who did.
+async fn end(overrides: &Api<TelemetryOverride>, name: &str, user: &str) -> anyhow::Result<()> {
+    let ended = Patch::Merge(json!({"spec": {"endedBy": user}}));
+    let params = PatchParams {
+        field_validation: Some(ValidationDirective::Strict),
+        ..PatchParams::default()
+    };
+    match overrides.patch(name, &params, &ended).await {
+        // Before 0.3.1, there was no such field, and roles had no right to patch. Ending it matters
+        // more than the record.
+        Err(kube::Error::Api(status))
+            if status.code == 403 || status.message.contains("unknown field") =>
+        {
+            overrides.delete(name, &DeleteParams::default()).await?;
+        }
+        ended => {
+            ended?;
+        }
+    }
+    Ok(())
+}
+
 async fn set(
     client: &Client,
     overrides: &Api<TelemetryOverride>,
@@ -354,6 +382,7 @@ async fn set(
         traces: asked.traces,
         when: asked.when,
         duration: asked.duration,
+        ended_by: None,
         unknown: BTreeMap::new(),
     };
     let change = create(client, &place.namespace, spec).await?;

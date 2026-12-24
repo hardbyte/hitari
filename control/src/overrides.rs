@@ -132,6 +132,9 @@ pub fn next(
         next.ended_at = Some(after(now, Duration::ZERO));
         next
     };
+    if let Some(by) = &spec.ended_by {
+        return end(next, Phase::Ended, format!("ended early by {by}"));
+    }
     let is_active = status.phase == Phase::Active;
     // The policy may have changed since the request, so it is checked each time.
     let lasts = match situation.policy {
@@ -290,6 +293,31 @@ mod tests {
         assert_eq!(status.expires_at, Some(Time(at(1000 + 5400))));
         let trace = first(json!({"traces": "trace"}), json!({}));
         assert_eq!(trace.phase, Phase::Active);
+    }
+
+    #[test]
+    fn someone_can_end_an_override_early() {
+        let (spec, allows) = (change(json!({"endedBy": "ben"})), policy(json!({})));
+        let active = TelemetryOverrideStatus {
+            logs_added: Some(7),
+            ..first(json!({}), json!({}))
+        };
+        for before in [active, TelemetryOverrideStatus::default()] {
+            let ended = step(&spec, &before, &allows, 1, 1100);
+            assert_eq!(ended.phase, Phase::Ended);
+            assert_eq!(ended.message, "ended early by ben");
+            assert_eq!(ended.ended_at, Some(Time(at(1100))));
+            assert_eq!(ended.logs_added, before.logs_added);
+        }
+        // Nobody ends what is over.
+        let over = step(
+            &change(json!({})),
+            &first(json!({}), json!({})),
+            &allows,
+            1,
+            2800,
+        );
+        assert_eq!(step(&spec, &over, &allows, 0, 2801), over);
     }
 
     #[test]
