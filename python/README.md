@@ -42,6 +42,26 @@ Call `dial.loguru` where you call `logger.add`, with the same options:
 `dial.logging_to_loguru` is for libraries that use `logging`. What an override adds from them
 goes to loguru too. What they usually write stays where it goes now, and isn't held back.
 
+## With structlog
+
+Call `dial.structlog` after `structlog.configure`, which stays as it is:
+
+    import logging
+    import structlog
+    from hitari import Dial
+
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.INFO))
+    dial = Dial("shop")
+    dial.structlog()
+    dial.follow("http://hitari-control.hitari-system")
+
+- **If structlog passes its events on to `logging`, call `dial.logging()` too,** after
+  `logging.basicConfig`. This is the case with `structlog.stdlib.LoggerFactory`.
+- **The `wrapper_class` must have levels.** So it is one of `make_filtering_bound_logger`, or
+  `structlog.stdlib.BoundLogger`, or a class of your own on top of either.
+- **Loggers that were made before are changed too,** also with `cache_logger_on_first_use`.
+- **It needs structlog 25.1 or later.**
+
 ## With OpenTelemetry
 
 `dial.spans()` lets an override ask for an attribute of any span around a record. Without it, only
@@ -77,14 +97,17 @@ instrumentation:
 
 ## What to ask for
 
-- **`--logs` is for what `logging` and loguru write,** and never changes which spans are made.
+- **`--logs` is for what `logging`, loguru and structlog write,** and never changes which spans are
+  made.
 - **`--traces` is for spans,** and never changes what is logged. It adds those of
   `dial.tracer_provider()`, and holds back others after `dial.tracing()`. A service that uses neither
   says that it has no traces to change.
 - **A module is the start of a logger's name,** such as `shop.prices`. With loguru it is the module
-  that logs.
-- **An attribute is one of `extra`,** of loguru's `bind` and `contextualize`, or of a span around.
-  `message` is the text of the record.
+  that logs. With structlog it is the logger's name if it has one, as those of `logging` do, and
+  else the module that logs.
+- **An attribute is one of `extra`,** of loguru's `bind` and `contextualize`, of what structlog has
+  bound or gets with the event, or of a span around. `message` is the text of the record, which
+  structlog calls `event`. What structlog's processors add is not known yet.
 - **`trace` is everything below `debug`.** loguru has such a level, and `logging` has not.
 - **The libraries that carry telemetry stay as they are unless they are named,** such as `httpx`,
   `urllib3` and `grpc`. `hitari.BY_NAME` has all of them.
