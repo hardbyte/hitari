@@ -24,9 +24,7 @@ use hitari_control::crd::{
     Phase, Reference, TelemetryOverride, TelemetryOverridePolicy, TelemetryOverrideSpec,
     TelemetryOverrideStatus,
 };
-use hitari_control::overrides::{Wanted, check, is_over, read};
-use hitari_control::trial::{TRIAL, is_lower, rate};
-use hitari_core::Levels;
+use hitari_control::overrides::{check, is_over, read};
 use k8s_openapi::api::authentication::v1::SelfSubjectReview;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams, ValidationDirective};
@@ -104,10 +102,6 @@ struct Set {
     /// How long, such as 20m. The policy has a default.
     #[arg(long = "for", value_name = "DURATION")]
     duration: Option<String>,
-    /// Try it for 30 seconds, and say how many extra records and spans there are per second. They
-    /// are really written. Levels that are lower than usual can't be tried, as that loses records.
-    #[arg(long = "try", conflicts_with_all = ["duration", "watch"])]
-    is_trial: bool,
     /// The TelemetryOverridePolicy to use.
     #[arg(long, default_value = "default")]
     policy: String,
@@ -387,17 +381,10 @@ async fn set(
         logs: asked.logs,
         traces: asked.traces,
         when: asked.when,
-        duration: if asked.is_trial {
-            Some(TRIAL.into())
-        } else {
-            asked.duration
-        },
+        duration: asked.duration,
         ended_by: None,
         unknown: BTreeMap::new(),
     };
-    if asked.is_trial {
-        may_try(client, &place.namespace, &spec).await?;
-    }
     let change = create(client, &place.namespace, spec).await?;
     let name = change.name_any();
     let end = place.command(&format!("end {name}"));
@@ -447,9 +434,6 @@ async fn set(
         }
         let instances = status.instances.unwrap_or(0);
         if status.phase == Phase::Active && instances > 0 && status.confirmed == Some(instances) {
-            if asked.is_trial {
-                return observe(overrides, &name, &status).await;
-            }
             confirmed = Some(Instant::now());
             continue;
         }
@@ -480,90 +464,6 @@ async fn set(
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-}
-
-/// Fails if the service would write less than usual.
-async fn may_try(
-    client: &Client,
-    namespace: &str,
-    spec: &TelemetryOverrideSpec,
-) -> anyhow::Result<()> {
-    let Wanted { logs, traces, .. } = read(spec).map_err(|error| anyhow!(error))?;
-    let name = &spec.service;
-    let policies: Api<TelemetryOverridePolicy> = Api::namespaced(client.clone(), namespace);
-    let policy = policies.get_opt(&spec.policy_ref.name).await;
-    if let Ok(None) = policy {
-        // Making it says so.
-        return Ok(());
-    }
-    let services = policy.ok().flatten().and_then(|policy| policy.status);
-    let mut services = services.unwrap_or_default().services.into_iter();
-    let Some(service) = services.find(|service| service.name == *name) else {
-        bail!(
-            "Nothing shows what is usual for {name}, so a trial could lose records. Set the levels \
-             with --for {TRIAL} if that is fine."
-        );
-    };
-    for (of, asked, usual) in [
-        ("logs", logs, service.usual_logs),
-        ("traces", traces, service.usual_traces),
-    ] {
-        // Without a usual level, the service has none that can change. It says so itself.
-        let Some(asked) = asked.filter(|_| !usual.is_empty()) else {
-            continue;
-        };
-        let levels: Result<Levels, _> = usual.parse();
-        if levels.is_err() || is_lower(&asked, &levels.unwrap_or_default()) {
-            bail!(
-                "The {of} of {name} are usually at {usual}, and a trial would lose some of them. Set \
-                 the levels with --for {TRIAL} if that is fine."
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Waits for the end of a trial, and says how much it added in the meantime.
-async fn observe(
-    overrides: &Api<TelemetryOverride>,
-    name: &str,
-    first: &TelemetryOverrideStatus,
-) -> anyhow::Result<()> {
-    say!("Counts for {TRIAL}.");
-    // What was there at the first count is from a time that nobody knows.
-    let start = Instant::now();
-    let (mut last, mut lasted) = (first.clone(), Duration::ZERO);
-    let (spec, end) = loop {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let change = overrides.get(name).await?;
-        let status = change.status.unwrap_or_default();
-        if is_over(&status) {
-            break (change.spec, status);
-        }
-        (last, lasted) = (status, start.elapsed());
-    };
-    if end.message != "its time is over" {
-        say!("It has ended: {}.", end.message);
-    }
-    for (what, asked, from, to) in [
-        ("log records", spec.logs, first.logs_added, last.logs_added),
-        ("spans", spec.traces, first.spans_added, last.spans_added),
-    ] {
-        if asked.is_none() {
-            continue;
-        }
-        let count = to.unwrap_or(0).saturating_sub(from.unwrap_or(0));
-        let rate = rate(count, lasted).unwrap_or("the trial was too short to say".into());
-        say!("Extra {what}, over all instances: {rate}.");
-    }
-    if let Some(skipped @ 1..) = end.skipped {
-        say!(
-            "{skipped} more records and spans were over the limit of an instance and not written. So \
-             there would be more than this."
-        );
-    }
-    say!("Set the levels again without --try, to keep them for longer.");
-    Ok(())
 }
 
 /// What it did so far, such as `added 12 log records`.
