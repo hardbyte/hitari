@@ -220,11 +220,18 @@
             "description": "Auto-generated derived type for TelemetryOverrideSpec via `CustomResource`",
             "properties": {
               "spec": {
-                "description": "Other levels for the logs, the traces or both of one service in this namespace, for a while. It can't be edited. Deleting it ends it early.",
+                "description": "Other levels for the logs, the traces or both of one service in this namespace, for a while. It can't be edited, but `endedBy` ends it early. Deleting it does too, without a record.",
                 "properties": {
                   "duration": {
                     "description": "Such as `90m`. The policy has a default.",
                     "maxLength": 40,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "endedBy": {
+                    "description": "Who ends it before its time. Setting this ends it, and is the only change that can be made.\nThe chart's admission policy checks the name.",
+                    "maxLength": 253,
+                    "minLength": 1,
                     "nullable": true,
                     "type": "string"
                   },
@@ -242,6 +249,8 @@
                     "description": "The TelemetryOverridePolicy that permits it.",
                     "properties": {
                       "name": {
+                        "maxLength": 253,
+                        "minLength": 1,
                         "type": "string"
                       }
                     },
@@ -290,7 +299,7 @@
                 "x-kubernetes-validations": [
                   {
                     "message": "an override can't be edited, make another one",
-                    "rule": "self == oldSelf"
+                    "rule": "self.policyRef == oldSelf.policyRef && self.requestedBy == oldSelf.requestedBy && self.service == oldSelf.service && has(self.reason) == has(oldSelf.reason) && (!has(self.reason) || self.reason == oldSelf.reason) && has(self.logs) == has(oldSelf.logs) && (!has(self.logs) || self.logs == oldSelf.logs) && has(self.traces) == has(oldSelf.traces) && (!has(self.traces) || self.traces == oldSelf.traces) && has(self.when) == has(oldSelf.when) && (!has(self.when) || self.when == oldSelf.when) && has(self.duration) == has(oldSelf.duration) && (!has(self.duration) || self.duration == oldSelf.duration) && (!has(oldSelf.endedBy) || has(self.endedBy) && self.endedBy == oldSelf.endedBy)"
                   },
                   {
                     "message": "say which levels logs or traces go to",

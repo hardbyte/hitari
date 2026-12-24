@@ -24,6 +24,8 @@ spec:
         request.userInfo.username + ' may not use the TelemetryOverridePolicy '
         + object.spec.policyRef.name
       reason: Forbidden
+    - expression: "!has(object.spec.endedBy)"
+      message: endedBy is only for an override that exists
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -44,8 +46,17 @@ spec:
       - apiGroups: [hitari.dev]
         apiVersions: ["*"]
         resources: [telemetryoverrides]
-        operations: [DELETE]
+        operations: [DELETE, UPDATE]
+  matchConditions:
+    # Whoever may do so can still change labels and the like.
+    - name: ends-it
+      expression: request.operation == 'DELETE' || object.spec != oldObject.spec
   validations:
+    - expression: >-
+        request.operation == 'DELETE' || !has(object.spec.endedBy)
+        || object.spec.endedBy == request.userInfo.username
+      messageExpression: "'endedBy must be ' + request.userInfo.username"
+      reason: Forbidden
     # Kubernetes' own controllers delete a namespace with all that is in it.
     - expression: >-
         request.userInfo.username.startsWith('system:serviceaccount:kube-system:')

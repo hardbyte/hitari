@@ -90,7 +90,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Nothing else is left of an override that someone deletes to end it early.
+/// Nothing else is left of an override that someone deletes before its end.
 fn note_end(change: &TelemetryOverride) {
     let status = change.status.clone().unwrap_or_default();
     if !is_over(&status) {
@@ -140,6 +140,7 @@ async fn answer(
         };
         // Without its policy it is about to end.
         if is_about
+            && change.spec.ended_by.is_none()
             && is_in_force(status, now)
             && let Some(policy) = control.policy(&change)
             && let Some(expires_at) = &status.expires_at
