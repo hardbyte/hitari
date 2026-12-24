@@ -19,13 +19,12 @@ if os.environ.get("SPANS"):
 trace.set_tracer_provider(provider)
 
 dial = Dial("quotes")
-dial.logging()
-provider.add_span_processor(dial.spans())
-dial.tracing(provider)
-if url := os.environ.get("HITARI_URL"):
-    dial.follow(url)
-    # Then an override also shows how the service starts.
-    dial.wait(1)
+dial.attach_logging()
+dial.attach_tracing(provider)
+# The address is in HITARI_URL. Without it, this does nothing.
+dial.follow()
+# Then an override also shows how the service starts.
+dial.wait(1)
 
 tracer = trace.get_tracer("quotes")
 database = dial.tracer_provider(provider).get_tracer("quotes.database")

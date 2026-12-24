@@ -47,7 +47,7 @@ from hitari import Dial
 
 logging.basicConfig(level=logging.INFO)
 dial = Dial("shop")
-dial.logging()
+dial.attach_logging()
 dial.follow("http://hitari-control.hitari-system")
 ```
 

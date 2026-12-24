@@ -29,7 +29,7 @@ def named(name):
 def test_only_what_is_asked_for_is_added(out, control, follow):
     dial = Dial("shop")
     usual = {"lib": "WARNING", "off": False}
-    dial.loguru(out, format=FORMAT, level="INFO", filter=usual)
+    dial.add_loguru(out, format=FORMAT, level="INFO", filter=usual)
     control.ask(logs="shop=debug,lib=debug", when=equal("customer", "42"))
     logger.debug("before")
     assert logger._core.min_level == 20
@@ -54,7 +54,7 @@ def test_only_what_is_asked_for_is_added(out, control, follow):
 
 def test_less_than_usual(out, control, follow):
     dial = Dial("shop")
-    dial.loguru(out, format=FORMAT, level="INFO")
+    dial.add_loguru(out, format=FORMAT, level="INFO")
     other = {"not": equal("customer", 42)}
     control.ask(logs="shop=off", when={"all": [other, equal("message", "sold")]})
     follow(dial)
@@ -74,8 +74,8 @@ def test_less_than_usual(out, control, follow):
 def test_libraries_that_use_logging(out, fresh_logging, control, follow, capsys):
     fresh_logging.setLevel(logging.WARNING)
     dial = Dial("shop")
-    dial.loguru(out, format=FORMAT, level="INFO")
-    dial.logging_to_loguru()
+    dial.add_loguru(out, format=FORMAT, level="INFO")
+    dial.attach_logging_to_loguru()
     control.ask(logs="client=debug")
     follow(dial)
     client = logging.getLogger("client.http")
@@ -91,9 +91,25 @@ def test_libraries_that_use_logging(out, fresh_logging, control, follow, capsys)
     until(lambda: control.report().get("logsAdded", 0) == 2)
 
 
+@pytest.mark.parametrize("all_of_them", [True, False])
+def test_a_sink_that_the_service_removes_stays_removed(all_of_them, out, control, follow):
+    dial = Dial("shop")
+    usual = dial.add_loguru(out, format=FORMAT, level="INFO")
+    control.ask(logs="debug")
+    follow(dial)
+    logger.debug("added")
+    assert len([line for line in lines(out) if "added" in line]) == 1
+    logger.remove(*[] if all_of_them else [usual])
+    logger.debug("after")
+    control.ask(name="y", logs="trace")
+    until(lambda: control.report("y"))
+    logger.debug("after")
+    assert not any("after" in line for line in lines(out))
+
+
 def test_a_path_is_refused(tmp_path):
     with pytest.raises(TypeError, match="open the file yourself"):
-        Dial("shop").loguru(tmp_path / "log")
+        Dial("shop").add_loguru(tmp_path / "log")
 
 
 @pytest.mark.parametrize(

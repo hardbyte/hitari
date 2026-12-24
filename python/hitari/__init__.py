@@ -5,7 +5,7 @@ whether an override wants more or less from it, and goes back by itself when the
 works without the control service too, since each override comes with its end.
 
     dial = Dial("shop")
-    dial.logging()
+    dial.attach_logging()
     dial.follow("http://hitari-control.hitari-system")
 """
 
@@ -19,8 +19,9 @@ import threading
 import time
 import traceback
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import urlsplit
 
 from hitari import _attributes
 from hitari._core import Follower, State
@@ -58,10 +59,12 @@ def _start_real_thread() -> Callable[..., Any] | None:
     """
     gevent = sys.modules.get("gevent.monkey")
     if gevent is not None and gevent.is_module_patched("threading"):
-        return gevent.get_original("_thread", "start_new_thread")
+        start: Callable[..., Any] = gevent.get_original("_thread", "start_new_thread")
+        return start
     eventlet = sys.modules.get("eventlet.patcher")
     if eventlet is not None and eventlet.is_monkey_patched("thread"):
-        return eventlet.original("_thread").start_new_thread
+        original: Callable[..., Any] = eventlet.original("_thread").start_new_thread
+        return original
     return None
 
 
@@ -83,6 +86,9 @@ class Dial:
     `never` has modules that no override changes, such as one that logs credentials. Each is
     the start of a logger's name. Each output gets at most `extra_per_second` records beyond
     the usual, or 1,000 when it is None.
+
+    What `attach_...` is for is changed by overrides from then on. In a `with` statement, the dial
+    is closed at the end, which suits a script or a test.
     """
 
     def __init__(
@@ -90,9 +96,17 @@ class Dial:
         service: str,
         *,
         namespace: str | None = None,
-        never: tuple[str, ...] | list[str] = (),
+        never: Iterable[str] = (),
         extra_per_second: int | None = None,
     ) -> None:
+        if not service:
+            raise ValueError("a service needs a name, so that people can set levels for it")
+        if isinstance(never, str):
+            # Each of its letters would be a module.
+            raise TypeError("never is a list of modules, not one of them")
+        if extra_per_second is not None and extra_per_second < 0:
+            raise ValueError("extra_per_second can't be negative")
+        self._service = service
         self._state = State(service, namespace, list(never), list(BY_NAME), extra_per_second)
         self._raised: list[_Raised] = []
         self._usual_spans: int | None = None
@@ -102,17 +116,29 @@ class Dial:
         self._stopped = threading.Event()
         self._answered = threading.Event()
 
-    def logging(self, *handlers: logging.Handler) -> None:
+    def __repr__(self) -> str:
+        return f"<Dial {self._service!r} following {self._url}, in force: {self._state.names()}>"
+
+    def __enter__(self) -> Dial:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def attach_logging(self, *handlers: logging.Handler) -> None:
         """Lets overrides change the loggers of the standard library, for these handlers.
 
-        Without any, it is for those that the root logger has now. A handler that no logger has
-        gets only what an override adds. Other handlers get what they usually do.
+        Without any, it is for those that any logger has, also ones that are added later. Left
+        out are those with a level of `ERROR` or above, such as one that sends mail.
+
+        A handler that no logger has gets only what an override adds. Handlers that this is not
+        for get what they usually do.
         """
         from hitari._logging import RaisedLogging
 
-        self._add(RaisedLogging(self._state, handlers or tuple(logging.root.handlers)))
+        self._add(RaisedLogging(self._state, handlers))
 
-    def loguru(self, sink: Any, **options: Any) -> int:
+    def add_loguru(self, sink: Any, **options: Any) -> int:
         """`loguru.logger.add` for a sink that overrides can change.
 
         It takes the same options, and returns the same. For a file, open it yourself: two
@@ -124,7 +150,7 @@ class Dial:
         self._add(raised)
         return raised.usual
 
-    def logging_to_loguru(self) -> None:
+    def attach_logging_to_loguru(self) -> None:
         """Lets overrides add records of the standard library's loggers, and writes them to loguru.
 
         This is for a service that logs with loguru, whose libraries use `logging`. What such
@@ -132,26 +158,28 @@ class Dial:
         """
         from hitari._loguru import LoguruHandler
 
-        self.logging(LoguruHandler())
+        self.attach_logging(LoguruHandler())
 
-    def structlog(self) -> None:
+    def attach_structlog(self) -> None:
         """Lets overrides change the level of structlog. Call it after `structlog.configure`.
 
-        If structlog passes its events on to `logging`, call `logging` as well.
+        If structlog passes its events on to `logging`, call `attach_logging` as well.
         """
         from hitari._structlog import RaisedStructlog
 
         self._add(RaisedStructlog(self._state))
 
-    def spans(self) -> SpanProcessor:
+    def span_processor(self) -> SpanProcessor:
         """Keeps track of which span is in which, so that an override can ask for an attribute
         of any span around a record. Without it, only the innermost one is looked at. It
-        exports nothing."""
-        return _attributes.span_processor()
+        exports nothing. `attach_tracing` adds one by itself."""
+        processor: SpanProcessor = _attributes.span_processor()
+        return processor
 
-    def tracing(self, provider: TracerProvider | None = None) -> None:
+    def attach_tracing(self, provider: TracerProvider | None = None) -> None:
         """Lets overrides hold back the spans of all tracers of `provider`, or else of the
-        global one. Call it after `trace.set_tracer_provider`.
+        global one. Call it after `trace.set_tracer_provider`. Overrides can then also ask for
+        an attribute of any span around a record, as with `span_processor`.
 
         These spans count as `INFO`, so `traces` below that hold them back, by the tracer's name.
         A condition looks at the spans around, as the SDK doesn't say what the span itself has.
@@ -163,7 +191,11 @@ class Dial:
 
         from hitari._tracing import USUAL, hold_back
 
-        if hold_back(self._state, provider or trace.get_tracer_provider()):
+        provider = provider or trace.get_tracer_provider()
+        add = getattr(provider, "add_span_processor", None)
+        if add is not None:
+            add(self.span_processor())
+        if hold_back(self._state, provider):
             self._set_usual_spans(USUAL)
         else:
             _log.warning(
@@ -178,7 +210,7 @@ class Dial:
 
         Its tracers make a span only while the `traces` of an override are at `level` or more
         for the tracer's name. It wraps `provider`, or else the global one. Spans of other
-        tracers are made as usual, and `tracing` lets overrides hold those back.
+        tracers are made as usual, and `attach_tracing` lets overrides hold those back.
         """
         from opentelemetry import trace
 
@@ -190,30 +222,53 @@ class Dial:
         self._set_usual_spans(number + 10)
         return RaisedTracerProvider(self._state, provider, number)
 
-    def follow(self, url: str) -> None:
+    def follow(self, url: str | None = None) -> None:
         """Asks the control service at `url` for levels, from a thread of its own. Only
         `http` is supported.
+
+        Without `url`, it is the environment variable `HITARI_URL`. Where that isn't set either,
+        such as on a developer's machine, this does nothing.
 
         It goes on in processes that are forked from this one.
         """
         if self._url is not None:
             raise RuntimeError("this dial follows a control service already")
+        url = url or os.environ.get("HITARI_URL")
+        if not url:
+            return
+        parts = urlsplit(url)
+        if parts.scheme != "http" or not parts.hostname:
+            raise ValueError(
+                f"the address of a control service starts with http://, unlike {url!r}"
+            )
         self._url = url
-        self._start()
+        self._start(url)
         dial = weakref.ref(self)
-        os.register_at_fork(after_in_child=lambda: (d := dial()) and d._forked())
 
-    def wait(self, at_most: float) -> bool:
-        """Blocks until the control service has answered once, or for `at_most` seconds.
+        def forked() -> None:
+            if (here := dial()) is not None:
+                here._forked()
+
+        # Windows has no forks.
+        if hasattr(os, "register_at_fork"):
+            os.register_at_fork(after_in_child=forked)
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Blocks until the control service has answered once, or for `timeout` seconds.
 
         A service that calls this before it starts its work shows the detail of its start too.
-        Returns whether there was an answer.
+        Returns whether there was an answer. There is none to wait for before `follow`.
         """
-        return self._answered.wait(at_most)
+        return self._url is not None and self._answered.wait(timeout)
 
-    def stop(self) -> None:
-        """Stops asking, and goes back to the usual level when what is in force ends."""
+    def close(self) -> None:
+        """Stops asking, and goes back to the usual levels at once."""
         self._stopped.set()
+        self._end_all()
+
+    def _end_all(self) -> None:
+        self._state.end_all()
+        self._update()
 
     def _set_usual_spans(self, number: int) -> None:
         if self._usual_spans is None or number < self._usual_spans:
@@ -246,15 +301,15 @@ class Dial:
     def _forked(self) -> None:
         # Threads don't survive a fork, and the lock may have been held.
         self._lock = threading.Lock()
-        if not self._stopped.is_set():
+        if self._url is not None and not self._stopped.is_set():
             self._stopped = threading.Event()
             self._answered = threading.Event()
-            self._start()
+            self._start(self._url)
 
-    def _start(self) -> None:
+    def _start(self, url: str) -> None:
         # Several processes can share a host name, which is the name of the pod.
         instance = f"{socket.gethostname()}:{os.getpid()}"
-        self._follower = follower = Follower(self._state, self._url, instance)
+        self._follower = follower = Follower(self._state, url, instance)
         thread = threading.Thread(
             target=self._follow, args=(follower,), name="hitari-dial", daemon=True
         )
@@ -263,17 +318,17 @@ class Dial:
     def _follow(self, follower: Follower) -> None:
         self._reached = True
         # What gevent runs goes on in a forked process, where another follower takes over.
-        while self._follower is follower and (not self._stopped.is_set() or self._state.names()):
+        while self._follower is follower and not self._stopped.is_set():
             try:
                 self._round(follower)
             except Exception:
                 # What this logs goes through the service's own filters. If one of them fails,
                 # overrides still have to start and end. Logging it could fail again.
                 traceback.print_exc()
-            if self._stopped.is_set():
-                time.sleep(max(follower.pause(), 0.05))
-            else:
-                self._stopped.wait(follower.pause())
+            self._stopped.wait(follower.pause())
+        if self._follower is follower:
+            # An answer can have come in while it was closed.
+            self._end_all()
 
     def _ask(self, follower: Follower) -> bool:
         start = _start_real_thread()
@@ -301,8 +356,6 @@ class Dial:
         if follower.expire():
             self._update()
             self._tell()
-        if self._stopped.is_set():
-            return
         try:
             is_changed = self._ask(follower)
         except ConnectionError as error:
@@ -310,7 +363,7 @@ class Dial:
             if was_reached:
                 _log.warning("Can't ask about overrides, trying again: %s", error)
             return
-        if self._follower is not follower:
+        if self._follower is not follower or self._stopped.is_set():
             return
         self._reached = True
         # Without a change there can still be new loggers.
@@ -325,5 +378,10 @@ class Dial:
 
 
 def _number(level: int | str) -> int:
-    names = {"TRACE": 5, "DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
-    return level if isinstance(level, int) else names[level.upper()]
+    if isinstance(level, int):
+        return level
+    names = {"TRACE": 5, "DEBUG": 10, "INFO": 20, "WARN": 30, "WARNING": 30}
+    names |= {"ERROR": 40, "CRITICAL": 50}
+    if level.upper() not in names:
+        raise ValueError(f"unknown level {level!r}: use one of {', '.join(names)}")
+    return names[level.upper()]

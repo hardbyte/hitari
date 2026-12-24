@@ -34,7 +34,8 @@ def _filter(wanted: Any) -> Callable[[Any], bool]:
     if wanted is None:
         return lambda _: True
     if callable(wanted):
-        return wanted
+        chosen: Callable[[Any], bool] = wanted
+        return chosen
     if isinstance(wanted, str):
         if not wanted:
             return lambda record: record["name"] is not None
@@ -49,7 +50,7 @@ def _filter(wanted: Any) -> Callable[[Any], bool]:
             if level is False:
                 return False
             if level is not None:
-                return record["level"].no >= level
+                return bool(record["level"].no >= level)
             if not name:
                 return True
             name = name.rpartition(".")[0]
@@ -66,7 +67,7 @@ class LoguruHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         extra = {k: v for k, v in vars(record).items() if k not in _STANDARD}
-        came_from = {
+        came_from: Any = {
             "name": record.name,
             "function": record.funcName,
             "line": record.lineno,
@@ -109,7 +110,7 @@ class RaisedLoguru:
         return list(levels.items())
 
     def update(self) -> None:
-        lowest = self._state.lowest("logs")
+        lowest = self._state.lowest("logs") if self._is_there() else None
         if lowest == self._lowest:
             return
         before = self._extra
@@ -126,6 +127,11 @@ class RaisedLoguru:
                 # The service removed all handlers itself.
                 pass
 
+    def _is_there(self) -> bool:
+        """Whether the usual handler is still there. The service can remove it at any time."""
+        # loguru has nothing public that says so.
+        return self.usual in getattr(getattr(logger, "_core", None), "handlers", (self.usual,))
+
     def _is_kept(self, record: Any) -> bool:
         if not self._is_wanted(record):
             return False
@@ -133,6 +139,8 @@ class RaisedLoguru:
 
     def _is_added(self, record: Any) -> bool:
         if record["level"].no >= self._number and self._is_wanted(record):
+            return False
+        if not self._is_there():
             return False
         return self._lets(record, False)
 

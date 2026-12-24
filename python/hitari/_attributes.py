@@ -10,7 +10,7 @@ from weakref import WeakKeyDictionary, WeakValueDictionary
 try:
     from opentelemetry import trace
 except ImportError:
-    trace = None
+    trace = None  # type: ignore[assignment]
 
 _parents: WeakKeyDictionary[Any, Any] = WeakKeyDictionary()
 """The span that each span is in."""

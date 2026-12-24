@@ -112,7 +112,7 @@ class _Tracer(trace.Tracer):
             _is_decided.reset(token)
 
     @_agnosticcontextmanager
-    def start_as_current_span(
+    def start_as_current_span(  # type: ignore[override]
         self,
         name: str,
         context: otel.Context | None = None,
