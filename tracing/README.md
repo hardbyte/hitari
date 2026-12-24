@@ -33,8 +33,8 @@ Each layer needs its own. Then get more from one module, for one customer, for 2
 
     kubectl hitari set shop --logs shop::prices=debug --when 'customer.id == "42"' --for 20m
 
-This needs Hītari's control service in the cluster. The [main README](https://github.com/hardbyte/hitari#readme) says how to set
-that up. Without an override, the usual levels hold.
+This needs Hītari's control service in the cluster. [Install](https://github.com/hardbyte/hitari/blob/main/docs/install.md) says how
+to set that up. Without an override, the usual levels hold.
 
 ## Good to know
 

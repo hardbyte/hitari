@@ -18,6 +18,9 @@ const LONGEST: Duration = Duration::from_secs(7 * 24 * 3600);
 const WAITS: Duration = Duration::from_secs(15 * 60);
 
 fn duration(text: &str) -> Result<Duration, String> {
+    if !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("{text}: say the unit too, such as {text}m"));
+    }
     let parsed = humantime::parse_duration(text).map_err(|error| format!("{text}: {error}"))?;
     match parsed {
         Duration::ZERO => Err(format!("{text}: it would end at once")),
@@ -49,7 +52,7 @@ pub fn read(spec: &TelemetryOverrideSpec) -> Result<Wanted, String> {
 }
 
 /// Returns how long the override lasts, or why it is not allowed.
-fn check(
+pub fn check(
     spec: &TelemetryOverrideSpec,
     policy: &TelemetryOverridePolicySpec,
 ) -> Result<Duration, String> {
@@ -129,6 +132,9 @@ pub fn next(
         next.ended_at = Some(after(now, Duration::ZERO));
         next
     };
+    if let Some(by) = &spec.ended_by {
+        return end(next, Phase::Ended, format!("ended early by {by}"));
+    }
     let is_active = status.phase == Phase::Active;
     // The policy may have changed since the request, so it is checked each time.
     let lasts = match situation.policy {
@@ -290,6 +296,31 @@ mod tests {
     }
 
     #[test]
+    fn someone_can_end_an_override_early() {
+        let (spec, allows) = (change(json!({"endedBy": "ben"})), policy(json!({})));
+        let active = TelemetryOverrideStatus {
+            logs_added: Some(7),
+            ..first(json!({}), json!({}))
+        };
+        for before in [active, TelemetryOverrideStatus::default()] {
+            let ended = step(&spec, &before, &allows, 1, 1100);
+            assert_eq!(ended.phase, Phase::Ended);
+            assert_eq!(ended.message, "ended early by ben");
+            assert_eq!(ended.ended_at, Some(Time(at(1100))));
+            assert_eq!(ended.logs_added, before.logs_added);
+        }
+        // Nobody ends what is over.
+        let over = step(
+            &change(json!({})),
+            &first(json!({}), json!({})),
+            &allows,
+            1,
+            2800,
+        );
+        assert_eq!(step(&spec, &over, &allows, 0, 2801), over);
+    }
+
+    #[test]
     fn an_override_outside_its_policy_is_denied() {
         let allows = json!({"services": ["shop"], "except": ["shop::cards"], "maxLevel": "debug",
             "maxActiveEach": 1});
@@ -319,6 +350,7 @@ mod tests {
             (json!({"duration": "100000y"}), "more than 7 days"),
             (json!({"duration": "0s"}), "at once"),
             (json!({"duration": "soon"}), "soon"),
+            (json!({"duration": "20"}), "such as 20m"),
         ] {
             let status = first(spec.clone(), allows.clone());
             assert_eq!(status.phase, Phase::Denied, "{spec}");

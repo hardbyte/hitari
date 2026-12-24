@@ -10,6 +10,8 @@ readme = "README.md"
 keywords = ["kubectl", "kubernetes", "logging", "observability", "tracing"]
 categories = ["command-line-utilities", "development-tools::debugging"]
 publish = ["crates-io"]
+# Its test reads the documentation, which is not in the package.
+exclude = ["tests"]
 default-run = "hitari-control"
 
 [dependencies]

@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use hitari_control::crd::{TelemetryOverride, TelemetryOverridePolicy, TelemetryOverrideSpec};
 use hitari_control::expression::condition;
 use hitari_core::Levels;
-use kube::api::{DeleteParams, ListParams};
+use kube::api::ListParams;
 use kube::{Api, Client, ResourceExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -79,7 +79,7 @@ async fn listen(port: u16) -> anyhow::Result<tokio::net::TcpListener> {
 /// Serves the page with made-up services, which needs no cluster.
 pub async fn demo(options: &Options) -> anyhow::Result<()> {
     let listener = listen(options.port).await?;
-    println!("Open http://{}/", listener.local_addr()?);
+    say!("Open http://{}/", listener.local_addr()?);
     let app = Router::new().route("/", get(async || show(true).await));
     Ok(axum::serve(listener, app).await?)
 }
@@ -96,9 +96,9 @@ pub async fn serve(client: Client, place: crate::Place, options: &Options) -> an
         token: random()?,
     });
     let listener = listen(options.port).await?;
-    println!("Open http://{}/#{}", listener.local_addr()?, ui.token);
-    println!("It acts as {}. {}.", ui.user, ui.place);
-    println!("Stop it with Ctrl+C.");
+    say!("Open http://{}/#{}", listener.local_addr()?, ui.token);
+    say!("It acts as {}. {}.", ui.user, ui.place);
+    say!("Stop it with Ctrl+C.");
     Ok(axum::serve(listener, app(ui)).await?)
 }
 
@@ -212,6 +212,8 @@ async fn set(
     Json(mut spec): Json<TelemetryOverrideSpec>,
 ) -> Answer {
     spec.requested_by.clone_from(&ui.user);
+    // It comes along when an earlier override is used again.
+    spec.ended_by = None;
     let made = crate::create(&ui.client, &namespace, spec).await?;
     Ok(Json(json!({"name": made.name_any()})))
 }
@@ -237,6 +239,6 @@ async fn check(Json(rule): Json<Rule>) -> Json<Value> {
 
 async fn end(State(ui): State<Arc<Ui>>, Path((namespace, name)): Path<(String, String)>) -> Answer {
     let overrides: Api<TelemetryOverride> = Api::namespaced(ui.client.clone(), &namespace);
-    overrides.delete(&name, &DeleteParams::default()).await?;
+    crate::end(&overrides, &name, &ui.user).await?;
     Ok(Json(json!({})))
 }
