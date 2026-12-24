@@ -14,6 +14,7 @@
 | `demo/`, `examples/` | services to try it on |
 | `layers/` | the check of [the layers](LAYERS.md) |
 | `docs/` | [the documentation](docs/README.md) |
+| `filter/` | [an experiment](filter/README.md) that filters what services send. Nothing else needs it. |
 | `gateway/` | [an experiment](gateway/README.md) with tail sampling. Work on it is paused, and nothing else needs it. |
 
 `control/src/overrides.rs` decides about overrides, and `control/src/main.rs` runs that.

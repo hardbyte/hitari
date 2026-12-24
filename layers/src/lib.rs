@@ -37,6 +37,11 @@ pub const LAYERS: &[Layer] = &[
         packages: &["hitari-demo"],
     },
     Layer {
+        name: "Filter",
+        what: "An experiment that filters what services send, for those without a library.",
+        packages: &["hitari-filter"],
+    },
+    Layer {
         name: "Control",
         what: "The control service, `kubectl hitari` and its page.",
         packages: &["hitari-control"],

@@ -1029,6 +1029,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "hitari-filter"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "hitari-core",
+ "hitari-tracing",
+ "opentelemetry",
+ "opentelemetry-appender-tracing",
+ "opentelemetry-otlp",
+ "opentelemetry-proto",
+ "opentelemetry_sdk",
+ "prost",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tonic",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "hitari-gateway"
 version = "0.1.0"
 dependencies = [
