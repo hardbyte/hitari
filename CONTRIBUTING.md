@@ -1,0 +1,45 @@
+# Contributing
+
+    cargo test --workspace
+    cd python && uv run pytest
+
+## Where things are
+
+| Directory | Has |
+| --- | --- |
+| `core/` | what the libraries share |
+| `tracing/`, `python/` | the libraries for services, in Rust and Python |
+| `control/` | the control service, `kubectl hitari` and its page |
+| `chart/` | the Helm chart, with the resource definitions |
+| `demo/`, `examples/` | services to try it on |
+| `layers/` | the check of [the layers](LAYERS.md) |
+| `docs/` | [the documentation](docs/README.md) |
+| `gateway/` | [an experiment](gateway/README.md) with tail sampling. Work on it is paused, and nothing else needs it. |
+
+`control/src/overrides.rs` decides about overrides, and `control/src/main.rs` runs that.
+
+Each package is in a layer, and depends only on the layers below. `cargo test` checks it. A new package
+needs a layer in `layers/src/lib.rs`.
+
+## The resources
+
+After a change to `control/src/crd.rs`, write the definitions again, and describe new fields in
+[`docs/resources.md`](docs/resources.md). A test checks that each is there.
+
+    cargo run -p hitari-control --example crdgen > chart/crds/hitari.yaml
+
+## Test on a cluster
+
+    tests/cluster.sh
+
+It needs a kind cluster that has the images `hitari:test` and `hitari-python:test`, and the command line tool
+in `target/release` or `$HITARI`:
+
+    docker build -t hitari:test .
+    docker build -f python/Dockerfile -t hitari-python:test .
+    kind load docker-image hitari:test hitari-python:test
+    cargo build --release -p hitari-control
+
+## Release
+
+See [RELEASING.md](RELEASING.md).
