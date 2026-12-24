@@ -127,6 +127,8 @@ pre{margin:0;overflow-x:auto;background:var(--bg);border-radius:8px;padding:12px
       <p class="say" id="say"></p>
       <p class="warn" id="refused" role="alert" hidden></p>
       <button class="go" id="go">Set level</button>
+      <button type="button" id="try">Try for 30 seconds</button>
+      <p class="hint" id="try-hint"></p>
       <details class="cmd"><summary>The same as a command</summary><pre id="command"></pre><button type="button" id="copy">Copy</button></details>
     </form>
   </section>
@@ -308,12 +310,34 @@ const load = async () => {
     mayAsk = !!next.policies;
     policies = next.policies ?? [];
     overrides = next.overrides;
+    observe();
     trouble();
   } catch (error) {
     if (asked === latest) trouble(error);
     return;
   }
   draw();
+};
+/** For each trial that this page made, the counts over time. */
+const TRIAL = '30s', trials = new Map();
+const observe = () => {
+  for (const { name, status } of overrides) {
+    if (trials.has(name) && status.phase === 'Active' && status.instances && status.confirmed === status.instances) trials.get(name).push({ time: Date.now(), ...status });
+  }
+};
+/** How much a trial adds. What was there at the first count is from a time that nobody knows. */
+const rates = ({ name, spec, status }) => {
+  const seen = trials.get(name);
+  if (!seen || status.phase === 'Denied') return null;
+  const [from, to] = [seen[0], seen.at(-1)], lasted = seen.length ? (to.time - from.time) / 1000 : 0;
+  // The instances only tell their counts every 5 seconds.
+  if (lasted < 10) return isOver({ status }) ? 'The trial was too short to say how many there are per second.' : 'Counting for 30 seconds.';
+  const rate = (of, one, key) => {
+    const each = ((to[key] ?? 0) - (from[key] ?? 0)) / lasted;
+    return spec[of] && `${!each ? 'no' : `about ${Math.round(each < 1 ? each * 60 : each).toLocaleString()}`} extra ${one}s${each ? each < 1 ? ' per minute' : ' per second' : ''}`;
+  };
+  const skipped = status.skipped ? ` ${count(status.skipped, 'more was', 'more were')} over the limit of an instance and not written, so there would be more than this.` : '';
+  return `Over all instances: ${and([rate('logs', 'log record', 'logsAdded'), rate('traces', 'span', 'spansAdded')].filter(Boolean))}.${skipped}`;
 };
 const act = async (work, done) => {
   try {
@@ -355,6 +379,7 @@ const drawChange = change => {
     h('.what', {}, what, active && h('span.left', { data: { ends } })),
     active && h('.bar', { ariaHidden: true }, h('i', { data: { start, end: ends } })),
     why,
+    rates(change) && h('p', {}, rates(change)),
     !isPlain && h('p.warn', {}, status.message[0].toUpperCase() + status.message.slice(1)),
     h('.facts', {},
       active && h('span', {}, dots(status), told),
@@ -400,6 +425,7 @@ const drawPast = () => {
     return h('.past', {},
       h('p', {}, h('b', {}, spec.service), ': ', covers(spec)),
       h('p.hint', {}, `${end}. ${said(spec)}`),
+      rates(change) && h('p', {}, rates(change)),
       mayAsk && h('button', { id: 'again-' + name, ariaLabel: `Use ${name} again`, onclick: () => choose(spec) }, 'Use again'));
   }));
 };
@@ -610,7 +636,11 @@ const sync = () => {
   const cannot = service && asks.map(({ of }) => of).filter(of => !usualFor(of));
   const isOne = goal.logs === goal.traces && usualFor('logs') === usualFor('traces');
   const plan = () => (isOne ? [{ ...asks[0], name: 'logs and traces' }] : asks).map(({ of, asked, name = of }) => `${name} with ${effect(asked, usualFor(of))}`).join(', and ');
-  const isLower = asks.some(({ of, asked }) => asked?.some(({ target, level }) => LEVELS.indexOf(level) < LEVELS.indexOf(usualOf(usualFor(of), target))));
+  // In between these names, no level changes.
+  const isLower = asks.some(({ of, asked }) => asked && ['', ...[...asked, ...parts(usualFor(of)) ?? []].map(({ target }) => target)].some(name => {
+    const to = asked.find(({ target }) => name.startsWith(target))?.level;
+    return to && LEVELS.indexOf(to) < LEVELS.indexOf(usualOf(usualFor(of), name));
+  }));
   const known = service ? `All ${count(service.instances, 'instance')}`.replace('All 1 ', 'The one ') : 'Every instance';
   $('say').textContent = !policies.length ? 'There is no policy here that permits this.'
     : !chosen ? `No policy here covers ${form.service}.`
@@ -625,25 +655,29 @@ const sync = () => {
     : `${known} of ${form.service} will have ${plan()}${expression ? ', but only where ' + (rows(expression) ? inWords(rows(expression)) : expression) : ''}, `
       + (`until ${clock(Date.now() + lasts * 1000)}. Then it goes back by itself.${isLower ? ' A lower level hides what is usually there.' : ''}${cannot?.length ? ` It has no ${and(cannot)} that Hītari can change.` : ''}${service ? '' : ' No instance of it asks for levels now.'}`);
   $('go').disabled = sending || !chosen || isLong || !!refusedTarget || !isRead || !!refusedLevel || !!half || !!notNumber || !!wrong;
+  // A trial of a lower level would lose records for good.
+  $('try').disabled = max < seconds(TRIAL) || $('go').disabled;
+  $('try').hidden = !service || isLower;
+  $('try-hint').hidden = !service;
+  $('try-hint').textContent = isLower ? 'A lower level can’t be tried, as that would lose records.' : 'A trial really writes the extra records, and shows how many there are per second.';
   $('go').textContent = 'Set ' + (isRead && asked.every(part => part.level === asked[0].level) ? `${form.service || 'the service'} to ${asked[0].level}` : `levels of ${form.service || 'the service'}`);
   $('command').textContent = command();
   store.set('hitari-levels', JSON.stringify(form));
 };
 
 let sending = false;
-$('form').addEventListener('submit', async event => {
-  event.preventDefault();
+const send = async isTrial => {
   if (sending) return;
   sending = true;
   $('refused').hidden = true;
   sync();
   const { service, reason } = form;
   try {
-    await api.set(space, { policyRef: { name: policy().name }, requestedBy: me.user, reason: reason.trim(), service: service.trim(),
-      ...levels(), ...when().trim() && { when: when().trim() }, duration: duration() });
-    tell(`Setting the levels of ${service}`);
-    form.reason = '';
-    $('reason').value = '';
+    const { name } = await api.set(space, { policyRef: { name: policy().name }, requestedBy: me.user, reason: reason.trim(), service: service.trim(),
+      ...levels(), ...when().trim() && { when: when().trim() }, duration: isTrial ? TRIAL : duration() });
+    if (isTrial) trials.set(name, []);
+    tell(isTrial ? `Trying it on ${service}. The list shows how much it adds.` : `Setting the levels of ${service}`);
+    if (!isTrial) $('reason').value = form.reason = '';
   } catch (error) {
     $('refused').hidden = false;
     $('refused').textContent = error.message;
@@ -651,7 +685,12 @@ $('form').addEventListener('submit', async event => {
   sending = false;
   sync();
   await load();
+};
+$('form').addEventListener('submit', event => {
+  event.preventDefault();
+  send(false);
 });
+$('try').addEventListener('click', () => send(true));
 for (const id of ['service', 'targets', 'reason']) $(id).addEventListener('input', event => { form[id] = event.target.value; sync(); });
 for (const of of ['logs', 'traces']) $(of + '-text').addEventListener('input', event => { form.levelText[of] = event.target.value; sync(); });
 $('when-text').addEventListener('input', event => { form.whenText = event.target.value; sync(); });

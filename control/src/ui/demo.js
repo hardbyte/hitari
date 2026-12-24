@@ -92,6 +92,7 @@
       if ([spec.logs, spec.traces].flatMap(parts).some(({ target, level }) => LEVELS.indexOf(level) > LEVELS.indexOf(maxLevel) || except.some(start => target.startsWith(start)))) {
         change.status = { phase: 'Denied', message: 'the policy does not allow it', endedAt: iso(now()) };
       } else activate(change);
+      return { name: change.name };
     },
     // Only the real one can read CEL.
     check: async () => ({}),

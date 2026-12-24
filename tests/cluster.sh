@@ -14,7 +14,7 @@ esac
 k() { kubectl -n "$ns" "$@"; }
 # Sets without the wait for a first effect, as the requests here come later.
 hitari() {
-    if [ "$1" = set ]; then set -- "$@" --watch "${watch:-0s}"; fi
+    if [ "$1" = set ] && [[ " $* " != *" --try "* ]]; then set -- "$@" --watch "${watch:-0s}"; fi
     "$HITARI" -n "$ns" "$@"
 }
 step() { printf '\n== %s\n' "$*"; }
@@ -170,6 +170,18 @@ k delete telemetryoverrides --all >/dev/null
 override odd ana '{"logs": "shop::nothing=debug"}'
 eventually 15 'Active: in force on 2 of 2 instances, but it changed nothing yet' phase odd
 hitari end odd --as ana
+
+step "A trial says how much a level adds, and never lowers one"
+refused 'a trial would lose some' hitari set shop --as ana --logs debug,shop::prices=warn --try
+refused 'Nothing shows what is usual for shpo' hitari set shpo --as ana --logs debug --try
+refused 'cannot be used with' hitari set shop --as ana --logs debug --try --for 5m
+eventually 1 'There are no overrides now.' hitari list
+hitari set shop --as ana --logs shop::prices=debug --try >/tmp/set.$$ &
+waiting=$!
+while kill -0 $waiting 2>/dev/null; do order 42 2; sleep 1; done
+wait $waiting || fail "$(cat /tmp/set.$$)"
+eventually 1 '*Extra log records, over all instances: about [1-9]* per *' cat /tmp/set.$$
+k delete telemetryoverrides --all >/dev/null
 
 step "It lists the services, and what is printed can be cut off"
 eventually 1 '*shop * 2 * info* -*' hitari services
