@@ -394,6 +394,19 @@ eventually 1 $((before + 3)) written shop "$debug"
 kubectl -n hitari-system scale deploy/hitari-control --replicas=1 >/dev/null
 eventually 40 'Ended: *' phase "$name"
 
+step "A trial without the control service says that nobody counted"
+sleep 20 # Then the control service has heard of all instances.
+hitari set shop --as ana --logs shop::prices=debug --try >/tmp/set.$$ &
+waiting=$!
+eventually 15 '*Counts for 30s*' cat /tmp/set.$$
+kubectl -n hitari-system scale deploy/hitari-control --replicas=0 >/dev/null
+order 42 3
+sleep 12
+kubectl -n hitari-system scale deploy/hitari-control --replicas=1 >/dev/null
+wait $waiting || fail "$(cat /tmp/set.$$)"
+eventually 1 '*nobody knows, as not all of it was counted*' cat /tmp/set.$$
+k delete telemetryoverrides --all >/dev/null
+
 step "The control service can do nothing else"
 account=system:serviceaccount:hitari-system:hitari-control
 for what in 'get secrets' 'list pods' 'patch deployments' 'create telemetryoverrides.hitari.dev' \

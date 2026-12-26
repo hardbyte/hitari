@@ -329,6 +329,8 @@ const observe = () => {
 const rates = ({ name, spec, status }) => {
   const seen = trials.get(name);
   if (!seen || status.phase === 'Denied') return null;
+  // The control service was away, or still is.
+  if (status.message?.includes('nobody counted') || !isOver({ status }) && Date.now() - Date.parse(status.expiresAt) > 10_000) return 'Nobody knows how much it added, as not all of it was counted. Try it again.';
   const [from, to] = [seen[0], seen.at(-1)], lasted = seen.length ? (to.time - from.time) / 1000 : 0;
   // The instances only tell their counts every 5 seconds.
   if (lasted < 10) return isOver({ status }) ? 'The trial was too short to say how many there are per second.' : 'Counting for 30 seconds.';

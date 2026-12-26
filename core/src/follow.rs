@@ -12,6 +12,8 @@ use crate::{Signal, State};
 const ASK_EVERY: u64 = 5;
 const MOST_OFTEN: u64 = 1;
 const LEAST_OFTEN: u64 = 60;
+/// The longest that each step of a question takes.
+const STEP: Duration = Duration::from_secs(2);
 /// An override ends then even if the control service says otherwise.
 const LONGEST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const NAMESPACE_FILE: &str = "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
@@ -77,7 +79,13 @@ impl Follower {
     /// Takes over what is in force in `state`, and counts from zero.
     pub fn new(state: &State, url: &str, instance: String) -> Self {
         let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(2)))
+            // There is none for all of it, nor for looking up the address. ureq would look it up in
+            // a new thread then, and panic when the process has all the threads that it may have.
+            .timeout_connect(Some(STEP))
+            .timeout_send_request(Some(STEP))
+            .timeout_send_body(Some(STEP))
+            .timeout_recv_response(Some(STEP))
+            .timeout_recv_body(Some(STEP))
             // The control service is close by, and not behind a proxy that is meant for the
             // internet.
             .proxy(None)

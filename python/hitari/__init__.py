@@ -335,7 +335,11 @@ class Dial:
         thread = threading.Thread(
             target=self._follow, args=(follower,), name="hitari-dial", daemon=True
         )
-        thread.start()
+        try:
+            thread.start()
+        except RuntimeError as error:
+            # The process has all the threads that it may have. It can still do its work.
+            _log.warning("Overrides can't change the level of this service: %s", error)
 
     def _follow(self, follower: Follower) -> None:
         self._reached = True
@@ -343,9 +347,10 @@ class Dial:
         while self._follower is follower and not self._stopped.is_set():
             try:
                 self._round(follower)
-            except Exception:
+            except BaseException:
                 # What this logs goes through the service's own filters. If one of them fails,
-                # overrides still have to start and end. Logging it could fail again.
+                # overrides still have to start and end. Logging it could fail again. A panic of
+                # the Rust part is not an `Exception`.
                 traceback.print_exc()
             self._stopped.wait(follower.pause())
         if self._follower is follower:
