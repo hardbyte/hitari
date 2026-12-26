@@ -64,6 +64,14 @@ spec:
               value: {{ .Values.retention }}
           ports:
             - containerPort: 8080
+          # It isn't ready before it has read all overrides. While the Kubernetes API is down, to
+          # start it again would only make the wait longer each time.
+          startupProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            periodSeconds: 2
+            failureThreshold: 1800
           readinessProbe:
             httpGet:
               path: /ready
