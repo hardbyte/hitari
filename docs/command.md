@@ -49,6 +49,7 @@ over all instances. It also says when an instance reached its [limit](safety.md)
 - **The extra records are really written.** Hītari can't count them without that.
 - **The number is for the traffic of those seconds.** The instances tell their counts every 5 seconds, so
   it is from about 20 of the 30.
+- **It never guesses.** If the control service was away in those seconds, it says that nobody knows.
 - **A lower level can't be tried,** as that would lose records. If that is fine, use `--for 30s`.
 
 The page has a button for this.

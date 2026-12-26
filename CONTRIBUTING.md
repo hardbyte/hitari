@@ -41,6 +41,10 @@ in `target/release` or `$HITARI`:
     kind load docker-image hitari:test hitari-python:test
     cargo build --release -p hitari-control
 
+`tests/chaos.sh` breaks the parts around a busy service for about 6 minutes: it stops containers and the
+Kubernetes API, and drops packets. It needs the same images, and a kind cluster with a worker that nothing
+else uses.
+
 ## Release
 
 See [RELEASING.md](RELEASING.md).

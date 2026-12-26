@@ -9,6 +9,7 @@ import pytest
 from conftest import Kept, equal, until
 
 from hitari import Dial
+from hitari._core import Follower
 
 
 @pytest.fixture
@@ -70,6 +71,41 @@ def test_a_filter_that_fails_keeps_nothing_in_force(root, kept, control, follow,
     control.ask(seconds=60, logs="t2b=debug")
     until(lambda: log.isEnabledFor(logging.DEBUG))
     assert "needs_an_id" in capfd.readouterr().err
+
+
+def test_a_question_that_panics_is_not_the_last(root, kept, control, follow, monkeypatch, capfd):
+    class Panic(BaseException):
+        """What PyO3 makes of a panic is not an `Exception` either."""
+
+    class Panics:
+        def __init__(self, *args):
+            self.follower, self.has_failed = Follower(*args), False
+
+        def __getattr__(self, name):
+            return getattr(self.follower, name)
+
+        def ask(self):
+            if not self.has_failed:
+                self.has_failed = True
+                raise Panic
+            return self.follower.ask()
+
+    monkeypatch.setattr("hitari.Follower", Panics)
+    control.ask(logs="t2c=debug")
+    dialed = dial()
+    dialed.follow(control.url)
+    until(lambda: logging.getLogger("t2c").isEnabledFor(logging.DEBUG))
+    assert "Panic" in capfd.readouterr().err
+    dialed.close()
+
+
+def test_a_service_starts_without_a_thread_to_spare(root, kept, control, monkeypatch):
+    def start(_):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr("threading.Thread.start", start)
+    dial().follow(control.url)
+    assert "can't start new thread" in kept.kept[0]
 
 
 def test_levels_that_the_service_set_stay_the_usual(root, kept, control, follow):

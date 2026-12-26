@@ -17,6 +17,11 @@ const LONGEST: Duration = Duration::from_secs(7 * 24 * 3600);
 /// How long one waits for a place among those of the same person.
 const WAITS: Duration = Duration::from_secs(15 * 60);
 
+/// Why most overrides end.
+pub const OVER: &str = "its time is over";
+/// The same, when the control service was away until just before.
+pub const OVER_UNCOUNTED: &str = "its time is over, and nobody counted all that it did";
+
 fn duration(text: &str) -> Result<Duration, String> {
     if !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()) {
         return Err(format!("{text}: say the unit too, such as {text}m"));
@@ -111,6 +116,8 @@ pub struct Situation<'a> {
     pub active: u32,
     /// What the service's instances said about it. `None` if they had no time to yet.
     pub seen: Option<Seen>,
+    /// Whether the control service runs for so short that it can have missed some of that.
+    pub is_new: bool,
     pub now: Timestamp,
 }
 
@@ -153,7 +160,11 @@ pub fn next(
     if is_active {
         observe(&mut next, spec, situation.seen.as_ref());
         if !is_in_force(&next, now) {
-            return end(next, Phase::Ended, "its time is over".into());
+            let message = match situation.is_new {
+                true => OVER_UNCOUNTED,
+                false => OVER,
+            };
+            return end(next, Phase::Ended, message.into());
         }
         return next;
     }
@@ -267,6 +278,7 @@ mod tests {
             policy: Some(policy),
             active,
             seen: None,
+            is_new: false,
             now: at(now),
         };
         next(spec, status, &situation)
@@ -287,6 +299,15 @@ mod tests {
         assert_eq!(step(&spec, &status, &allows, 1, 2799), status);
         let ended = step(&spec, &status, &allows, 1, 2800);
         assert_eq!(ended.phase, Phase::Ended);
+        assert_eq!(ended.message, OVER);
+        let restarted = Situation {
+            policy: Some(&allows),
+            active: 1,
+            seen: None,
+            is_new: true,
+            now: at(2800),
+        };
+        assert_eq!(next(&spec, &status, &restarted).message, OVER_UNCOUNTED);
         assert_eq!(step(&spec, &ended, &allows, 0, 9999), ended);
 
         let status = first(json!({"duration": "90m"}), json!({}));
@@ -375,6 +396,7 @@ mod tests {
             policy: None,
             active: 1,
             seen: None,
+            is_new: false,
             now: at(1001),
         };
         assert_eq!(next(&spec, &active, &gone).phase, Phase::Ended);
@@ -408,6 +430,7 @@ mod tests {
                 policy: Some(&allows),
                 active: 1,
                 seen: Some(seen),
+                is_new: false,
                 now: at(1001),
             };
             next(&spec, &active, &situation).message

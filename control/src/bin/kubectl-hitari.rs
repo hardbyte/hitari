@@ -24,8 +24,8 @@ use hitari_control::crd::{
     Phase, Reference, TelemetryOverride, TelemetryOverridePolicy, TelemetryOverrideSpec,
     TelemetryOverrideStatus,
 };
-use hitari_control::overrides::{Wanted, check, is_over, read};
-use hitari_control::trial::{TRIAL, is_lower, rate};
+use hitari_control::overrides::{OVER, OVER_UNCOUNTED, Wanted, check, is_over, read};
+use hitari_control::trial::{self, TRIAL, is_lower, rate};
 use hitari_core::Levels;
 use k8s_openapi::api::authentication::v1::SelfSubjectReview;
 use k8s_openapi::jiff::Timestamp;
@@ -533,6 +533,8 @@ async fn observe(
     // What was there at the first count is from a time that nobody knows.
     let start = Instant::now();
     let (mut last, mut lasted) = (first.clone(), Duration::ZERO);
+    // When every instance was last heard of, and whether there was a gap in that.
+    let (mut heard, mut is_partial) = (start, false);
     let (spec, end) = loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let change = overrides.get(name).await?;
@@ -540,9 +542,20 @@ async fn observe(
         if is_over(&status) {
             break (change.spec, status);
         }
+        if start.elapsed() > trial::GIVES_UP {
+            bail!(
+                "The control service is away, so nobody knows how much it added. The levels are as \
+                 usual again, as each instance ends a trial by itself."
+            );
+        }
+        if status.instances > Some(0) && status.confirmed == status.instances {
+            heard = Instant::now();
+        }
+        is_partial |= heard.elapsed() > trial::GAP;
         (last, lasted) = (status, start.elapsed());
     };
-    if end.message != "its time is over" {
+    is_partial |= end.message == OVER_UNCOUNTED;
+    if ![OVER, OVER_UNCOUNTED].contains(&end.message.as_str()) {
         say!("It has ended: {}.", end.message);
     }
     for (what, asked, from, to) in [
@@ -553,7 +566,11 @@ async fn observe(
             continue;
         }
         let count = to.unwrap_or(0).saturating_sub(from.unwrap_or(0));
-        let rate = rate(count, lasted).unwrap_or("the trial was too short to say".into());
+        let rate = match rate(count, lasted) {
+            _ if is_partial => "nobody knows, as not all of it was counted. Try it again".into(),
+            Some(rate) => rate,
+            None => "the trial was too short to say".into(),
+        };
         say!("Extra {what}, over all instances: {rate}.");
     }
     if let Some(skipped @ 1..) = end.skipped {

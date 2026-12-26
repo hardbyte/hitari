@@ -23,12 +23,18 @@ use k8s_openapi::NamespaceResourceScope;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{DeleteParams, PostParams, Preconditions};
 use kube::runtime::reflector::{self, ObjectRef, Store};
+use kube::runtime::utils::Backoff;
 use kube::runtime::{WatchStreamExt, watcher};
 use kube::{Api, Client, Resource, ResourceExt};
 use serde::de::DeserializeOwned;
 
 const TICK: Duration = Duration::from_secs(1);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// In seconds. A connection can die without a sign, such as when a load balancer fails. Until the
+/// next one, nothing starts here, and nothing ends early.
+const WATCH_AGAIN: u32 = 10;
+/// Between questions to a Kubernetes API that fails.
+const LONGEST_PAUSE: Duration = Duration::from_secs(5);
 /// Every instance has asked at least once in this time.
 const FIRST_ROUND: Duration = Duration::from_secs(10);
 
@@ -58,11 +64,14 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let retention = std::env::var("RETENTION").unwrap_or_else(|_| "3d".into());
     let retention = humantime::parse_duration(&retention).context("RETENTION")?;
-    let client = Client::try_default().await?;
+    let config = kube::Config::infer().await?;
+    // Each has connections of its own. After a failure, a watch would else try all the dead ones
+    // that the others left.
+    let client = || Client::try_from(config.clone());
     let control = Arc::new(Control {
-        overrides: watch(&client, note_end),
-        policies: watch(&client, |_| ()),
-        client,
+        overrides: watch(client()?, note_end),
+        policies: watch(client()?, |_| ()),
+        client: client()?,
         instances: Instances::default(),
         started: Instant::now(),
         retention,
@@ -100,8 +109,27 @@ fn note_end(change: &TelemetryOverride) {
     }
 }
 
+/// The usual pauses grow to a minute, and start over only after two. That is meant for thousands of
+/// clients that return at once after an outage, and there is one control service.
+#[derive(Default)]
+struct Soon(watcher::DefaultBackoff);
+
+impl Iterator for Soon {
+    type Item = Duration;
+
+    fn next(&mut self) -> Option<Duration> {
+        self.0.next().map(|pause| pause.min(LONGEST_PAUSE))
+    }
+}
+
+impl Backoff for Soon {
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
 /// Keeps a copy of all resources of a kind, and calls `gone` with each that is deleted.
-fn watch<K>(client: &Client, gone: fn(&K)) -> Store<K>
+fn watch<K>(client: Client, gone: fn(&K)) -> Store<K>
 where
     K: Resource<DynamicType = (), Scope = NamespaceResourceScope>
         + Clone
@@ -112,8 +140,9 @@ where
         + 'static,
 {
     let (store, writer) = reflector::store();
-    let events = watcher(Api::<K>::all(client.clone()), watcher::Config::default());
-    let mut events = Box::pin(events.default_backoff().reflect(writer));
+    let config = watcher::Config::default().timeout(WATCH_AGAIN);
+    let events = watcher(Api::<K>::all(client), config);
+    let mut events = Box::pin(events.backoff(Soon::default()).reflect(writer));
     tokio::spawn(async move {
         while let Some(event) = events.next().await {
             match event {
@@ -242,6 +271,8 @@ impl Control {
                 policy: policy.as_ref().map(|policy| &policy.spec),
                 active: *count,
                 seen: (self.started.elapsed() > FIRST_ROUND).then(seen),
+                // An instance says nothing about an override once it is over.
+                is_new: self.started.elapsed() <= 2 * FIRST_ROUND,
                 now,
             };
             let next = overrides::next(&change.spec, &old, &situation);

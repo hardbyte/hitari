@@ -1,6 +1,6 @@
 //! `hitari-core` for Python. What Python has to do with it is in `python/hitari/`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hitari_core::{
     EXTRA_PER_SECOND, Follower as CoreFollower, Found, Level, Output as CoreOutput, Override,
@@ -197,19 +197,26 @@ impl Follower {
     }
 
     fn expire(&self) -> bool {
-        self.follower.lock().unwrap().expire(&self.state)
+        self.get().expire(&self.state)
     }
 
     /// Returns whether the answer changed anything. Raises `ConnectionError` without one.
     fn ask(&self, py: Python<'_>) -> PyResult<bool> {
-        let answer = py.detach(|| self.follower.lock().unwrap().ask(&self.state));
+        let answer = py.detach(|| self.get().ask(&self.state));
         answer.map_err(|e| pyo3::exceptions::PyConnectionError::new_err(e.to_string()))
     }
 
     /// Seconds.
     fn pause(&self) -> f64 {
-        let follower = self.follower.lock().unwrap();
-        follower.pause(&self.state).as_secs_f64()
+        self.get().pause(&self.state).as_secs_f64()
+    }
+}
+
+impl Follower {
+    /// A question that panicked must not stop all those after it.
+    fn get(&self) -> MutexGuard<'_, CoreFollower> {
+        let follower = self.follower.lock();
+        follower.unwrap_or_else(PoisonError::into_inner)
     }
 }
 

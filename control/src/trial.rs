@@ -7,6 +7,11 @@ use hitari_core::{Level, Levels};
 pub const TRIAL: &str = "30s";
 /// The instances only tell their counts every 5 seconds, so less says little.
 const SHORTEST: Duration = Duration::from_secs(10);
+/// An instance that is not heard of for longer than this has counts that are missing. Just before
+/// the end, each has ended the trial already and says nothing about it.
+pub const GAP: Duration = Duration::from_secs(5);
+/// The control service has written down the end long before.
+pub const GIVES_UP: Duration = Duration::from_secs(45);
 
 /// Whether some module would write less than usual. A trial would lose those records for good.
 pub fn is_lower(asked: &Levels, usual: &Levels) -> bool {
