@@ -21,12 +21,12 @@ What is published stays: a version can be yanked, but not replaced or used again
    `control/` (twice) and `python/`, and in `chart/Chart.yaml` (twice). Run `cargo check` here and in `python/`, which updates both `Cargo.lock`.
    `hitari-tracing` and `hitari-control` need exactly this version of `hitari-core`, whose interface
    changes without notice.
-   If a crate isn't on crates.io yet, do steps 4 and 5 below before step 3 here. They publish all crates
-   of this version by hand, as the new one needs the others.
 2. Merge that to `main`. Run the tests, and the "Release" workflow by hand, which builds and checks
    everything but publishes nothing.
 3. Tag that commit, and push the tag: `git tag v<version> && git push origin v<version>`. The same
    workflow then publishes, the GitHub release last. It can be run again: what is already out is skipped.
+   If a crate isn't on crates.io yet, wait until only the approvals are left, then do steps 4 and 5 below,
+   and then approve. They publish all crates of this version by hand, as the new one needs the others.
 
 The workflow signs a record of the commit and the run that built the Python packages, the image and the
 command line tool. To check it:
