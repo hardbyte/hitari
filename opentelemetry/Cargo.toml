@@ -1,7 +1,7 @@
 [package]
 name = "hitari-opentelemetry"
 description = "Keeps the spans that Hītari's overrides add from pushing out a service's usual ones"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/hardbyte/hitari"
@@ -14,7 +14,7 @@ publish = ["crates-io"]
 exclude = ["examples", "tests"]
 
 [dependencies]
-hitari-tracing = { version = "=0.3.1", path = "../tracing" }
+hitari-tracing = { version = "=0.3.2", path = "../tracing" }
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }

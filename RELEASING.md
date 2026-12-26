@@ -45,7 +45,8 @@ No tokens are kept in this repository. Both registries trust the workflow `relea
    `hitari`: owner `hardbyte`, repository `hitari`, workflow `release.yml`, environment `pypi`. This
    doesn't reserve the name.
 4. crates.io only trusts a workflow for a crate that exists. So publish the first version by hand,
-   from a clean checkout of the commit to tag, with a token that may only publish new crates:
+   from a clean checkout of the commit to tag, with a token that may publish new crates, and also
+   new versions if some of the crates are out already:
 
        cargo publish -p hitari-core -p hitari-tracing -p hitari-opentelemetry -p hitari-control
 
