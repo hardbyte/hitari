@@ -5,6 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Weak;
 
 use hitari_core::Follower;
+use tracing::dispatcher::{Dispatch, with_default};
 
 use crate::Shared;
 
@@ -47,7 +48,10 @@ fn round(shared: &Shared, follower: &mut Follower, reached: &mut bool) {
         shared.changed();
         tell(shared);
     }
-    match follower.ask(&shared.state) {
+    // What the HTTP client logs about each question is no use to the service. `Dispatch::none` isn't
+    // registered, so it changes no level elsewhere.
+    let answer = with_default(&Dispatch::none(), || follower.ask(&shared.state));
+    match answer {
         Ok(is_changed) => {
             *reached = true;
             if is_changed {
