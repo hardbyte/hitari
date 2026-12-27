@@ -163,6 +163,10 @@ impl Service {
         Self::global_with(control, None)
     }
 
+    pub fn global_dial(dial: Dial, control: &Control) -> Self {
+        Self::build(dial, control, true, None)
+    }
+
     pub fn global_with(control: &Control, extra: Option<Fails>) -> Self {
         Self::build(Dial::new("shop", usual()), control, true, extra)
     }
