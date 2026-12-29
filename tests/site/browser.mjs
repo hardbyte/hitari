@@ -74,8 +74,9 @@ async function incident(page, says, isStill) {
   await page.click('#set');
   await says('#term', /in force on 3 of 3 instances/);
   await page.click('#away');
+  if (!isStill) await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' })); // it goes on out of view
   if (isStill) await page.click('#set');
-  await says('#incident .say', /found it, in \d+ extra lines.*still ended it on time/);
+  await says('#incident .say', /found it, in [1-9]\d* extra lines.*still ended it on time/);
   const extra = await page.locator('#tail .extra').allInnerTexts();
   assert(extra.length > 0 && extra.every(line => /42\s+weights/.test(line)), `more than was asked for: ${extra}`);
 }

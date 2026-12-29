@@ -428,11 +428,12 @@ for (const b of $$('.copy')) b.addEventListener('click', async () => {
   tell();
   if (!still) {
     let seen = false; new IntersectionObserver(e => { seen = e[e.length - 1].isIntersecting; }).observe(S.el);
-    // it stops soon after the end, so that what the level brought to light stays in view
+    // requests go on out of view while a level is set, as the end of it sums up what it brought to light.
+    // they stop soon after the end, so that what the level brought to light stays in view
     let next = 0;
     setInterval(() => {
       if (run && !run.over) { tell(); if (now() >= END) finish(); }
-      if (seen && !document.hidden && performance.now() > next && !(run?.over && run.after++ > 3)) { request(); next = performance.now() + 420; }
+      if ((run && !run.over || seen && !document.hidden) && performance.now() > next && !(run?.over && run.after++ > 3)) { request(); next = performance.now() + 420; }
     }, 120);
   }
 }
