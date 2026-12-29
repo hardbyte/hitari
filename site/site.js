@@ -44,7 +44,7 @@ const secs = v => v < 1 ? Math.round(v * 1000) + ' ms' : v.toFixed(2) + ' s';
   const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const RS = /(\/\/.*)|("(?:[^"\\]|\\.)*")|\b(use|fn|let|mut|async|await|for|in|if|return|pub|struct|impl|dyn|move|Ok|Err|Some)\b|(#\[[^\]\n]*\]|[a-z_]+!)|([{}()[\];,:&<>|.?=]+)/g;
   const YM = /(#.*)|(\{[^}\n]*\})|([\w-]+(?=:))|(\u0000)|(^\s*-|:)/gm;
-  const SH = /(#.*)|("[^"]*")|(^\s*(?:cargo|docker|git|helm|kubectl|cd|demo\/local\.sh)\b)|((?<=\s)--?[\w-]+)|(\\$)/gm;
+  const SH = /(#.*)|("[^"]*")|(^\s*(?:cargo|curl|docker|git|helm|kubectl|cd|demo\/local\.sh)\b)|((?<=\s)--?[\w-]+)|(\\$)/gm;
   const PY = /(#.*)|("[^"]*")|\b(from|import|def|return|as|with)\b|(\u0000)|([().,=]+)/g;
   for (const p of $$('pre:not(.term)')) {
     const src = p.textContent, re = { yaml: YM, sh: SH, py: PY }[p.dataset.lang] || RS;

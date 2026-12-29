@@ -84,23 +84,24 @@ async fn calculate_weight(customer_id: &amp;str) {
   <p class="lesson">start with the page. it needs no cluster.</p>
   <div class="bar"><div class="tabs" role="tablist" aria-label="How to start"><button role="tab">TRY IT</button><button role="tab">INSTALL</button></div></div>
   <ol class="steps">
-    <li><p>open the page with made-up services. it needs rust 1.95 or later, and changes nothing anywhere.</p>
+    <li><p>open the page with made-up services. it changes nothing anywhere. this is for a mac with apple silicon, and there are <a href="https://github.com/hardbyte/hitari/blob/main/docs/try-it.md#without-a-cluster">others ↗</a></p>
+      <div class="box"><pre data-lang="sh">curl -fsSL \
+  https://github.com/hardbyte/hitari/releases/latest/download/kubectl-hitari-aarch64-apple-darwin.tar.gz \
+  | tar xz kubectl-hitari
+./kubectl-hitari ui --demo</pre><button class="copy">copy</button></div></li>
+    <li><p>or run a demo shop on a local cluster, such as orbstack, docker desktop or kind. it needs docker, kubectl, helm and cargo.</p>
       <div class="box"><pre data-lang="sh">git clone https://github.com/hardbyte/hitari
 cd hitari
-cargo run -p hitari-control --bin kubectl-hitari -- ui --demo</pre><button class="copy">copy</button></div></li>
-    <li><p>or run a demo shop on a local cluster, such as orbstack, docker desktop or kind. it needs docker, kubectl, helm and cargo.</p>
-      <div class="box"><pre data-lang="sh">demo/local.sh</pre><button class="copy">copy</button></div></li>
+demo/local.sh</pre><button class="copy">copy</button></div></li>
   </ol>
   <ol class="steps" hidden>
-    <li><p>install the control service. it needs kubernetes 1.30 and helm 3.8, or later.</p>
+    <li><p>install the control service. it needs kubernetes 1.30 and helm 3.8, or later, and the rights of a cluster admin for this step only.</p>
       <div class="box"><pre data-lang="sh">helm install hitari oci://ghcr.io/hardbyte/charts/hitari \
   -n hitari-system --create-namespace</pre><button class="copy">copy</button></div></li>
-    <li><p>say who may set levels, and which. nothing can be changed in a namespace until it has a <b>TelemetryOverridePolicy</b>. these examples have one that allows everything and a stricter one. here, <b>ana</b> may use them for the services in <b>shop</b>.</p>
+    <li><p>say who may set levels, and which. nothing can be changed in a namespace until it has a <b>TelemetryOverridePolicy</b>. these examples have one that allows everything and a stricter one. here, <b>ana</b> may use them for the services in <b>shop</b>. <b>kubectl auth whoami</b> shows your own name.</p>
       <div class="box"><pre data-lang="sh">kubectl apply -n shop -f \
   https://raw.githubusercontent.com/hardbyte/hitari/main/examples/policies.yaml
 kubectl create rolebinding levels --role=hitari-requester --user=ana -n shop</pre><button class="copy">copy</button></div></li>
-    <li><p>install the command. there are <a href="https://github.com/hardbyte/hitari/blob/main/docs/install.md#the-command-line-tool">ready-made ones for mac and linux ↗</a>, or build it.</p>
-      <div class="box"><pre data-lang="sh">cargo install hitari-control --bin kubectl-hitari</pre><button class="copy">copy</button></div></li>
     <li><p>add the library to a service, and deploy it once.</p>
       <div class="tabs" role="tablist" aria-label="Language" data-for="library"><button role="tab">RUST</button><button role="tab">PYTHON</button></div>
       <div id="library"><div class="box"><pre>// cargo add hitari-tracing tracing tracing-subscriber
@@ -121,12 +122,14 @@ dial = Dial("quarry")
 dial.attach_logging()
 dial.follow("http://hitari-control.hitari-system")</pre><button class="copy">copy</button></div></div>
       <p>for opentelemetry's traces and logs, loguru or structlog, see <a href="https://github.com/hardbyte/hitari/blob/main/docs/services.md">set up a service ↗</a></p></li>
+    <li><p>for each person, install the command. there are <a href="https://github.com/hardbyte/hitari/blob/main/docs/install.md#4-the-command-line-tool">ready-made ones for mac and linux ↗</a>, or build it.</p>
+      <div class="box"><pre data-lang="sh">cargo install hitari-control --bin kubectl-hitari</pre><button class="copy">copy</button></div></li>
     <li><p>see that the service is there, then set a level.</p>
       <div class="box"><pre data-lang="sh">kubectl hitari services -n shop
 kubectl hitari set quarry -n shop --logs quarry::weights=debug \
   --when 'customer.id == "42"' --for 20m</pre><button class="copy">copy</button></div></li>
   </ol>
-  <p class="links"><a href="https://github.com/hardbyte/hitari/blob/main/docs/install.md">more about installing ↗</a><a href="https://github.com/hardbyte/hitari/blob/main/docs/troubleshooting.md">troubleshooting ↗</a></p>
+  <p class="links"><a href="https://github.com/hardbyte/hitari/blob/main/docs/install.md">more about installing ↗</a><a href="https://github.com/hardbyte/hitari/blob/main/docs/troubleshooting.md">troubleshooting ↗</a><a href="https://github.com/hardbyte/hitari/blob/main/docs/comparison.md">when to use something else ↗</a></p>
   <p class="what name"><b>hītari</b> is the māori word for a sieve.</p>
 </section>
 
