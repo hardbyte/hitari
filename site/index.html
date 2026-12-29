@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hītari: change the log levels of a running service</title>
+<meta name="description" content="Change the log and trace levels of a running service for a while, for one customer, without a restart. With an illustrated guide to OpenTelemetry for Rust.">
+<link rel="canonical" href="https://hardbyte.github.io/hitari/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://hardbyte.github.io/hitari/">
+<meta property="og:title" content="Hītari: change the log levels of a running service">
+<meta property="og:description" content="Look closer at one customer, while it is happening. No restart, and it always ends.">
+<meta property="og:image" content="https://hardbyte.github.io/hitari/preview.png">
+<meta property="og:image:alt" content="A sieve above a river at night. The mesh keeps the larger stones, and the smaller ones fall through.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#070c0f">
+<link rel="preload" href="fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header class="hero">
+  <nav aria-label="Main"><a href="#levels">hītari</a><a href="#guide">guide</a><a href="https://github.com/hardbyte/hitari/blob/main/docs/README.md">docs ↗</a><a href="https://github.com/hardbyte/hitari">GitHub ↗</a></nav>
+  <div class="intro">
+    <h1><span class="sr">Hītari</span><canvas id="word" aria-hidden="true"></canvas></h1>
+    <p class="lead">your service says a lot. keep <mark class="hot">WHAT MATTERS</mark>.<br>
+      hītari changes the <mark>LOG</mark> and <mark>TRACE</mark> levels<br>
+      of a <mark>RUNNING SERVICE</mark>, then puts them back.</p>
+    <p class="dim"><b>for rust and python, on kubernetes.</b> an early preview.</p>
+    <div class="tabs" role="tablist" aria-label="How to start" data-for="install"><button role="tab">TRY IT</button><button role="tab">INSTALL</button></div>
+    <div id="install">
+      <div class="box"><pre data-lang="sh"># a demo shop, on your local cluster
+git clone https://github.com/hardbyte/hitari
+cd hitari
+demo/local.sh</pre><button class="copy">copy</button></div>
+      <div class="box" hidden><pre data-lang="sh"># then let someone set levels, and add the library to a service
+helm install hitari oci://ghcr.io/hardbyte/charts/hitari \
+  -n hitari-system --create-namespace</pre><button class="copy">copy</button></div>
+    </div>
+    <p class="links"><a href="https://github.com/hardbyte/hitari/blob/main/docs/install.md">how to install ↗</a><a href="#guide">new to opentelemetry? read the guide ↓</a></p>
+  </div>
+  <canvas id="river" role="img" aria-label="Gravel falls on a sieve above a river at night. The mesh keeps the larger stones, and the rest goes down the river."></canvas>
+  <div class="mesh"><div class="tabs" role="tablist" aria-label="Level"><button role="tab">ERROR</button><button role="tab">WARN</button><button role="tab">INFO</button><button role="tab">DEBUG</button><button role="tab">TRACE</button></div><p class="hint" aria-live="polite"></p></div>
+</header>
+
+<main>
+<section id="levels">
+  <h2>Live levels</h2>
+  <p class="lesson">look closer at one customer, while it is happening.</p>
+  <p class="what">you ship at info. then it breaks for one customer, and the line you need is at debug.</p>
+  <div class="bar"><div class="tabs" role="tablist" aria-label="How to change a level"><button role="tab">RESTART</button><button role="tab">HĪTARI</button></div><button class="act">replay</button></div>
+  <p class="hint">orange stones are customer 42. small stones are debug lines. <i>watch which ones fall through.</i></p>
+  <canvas role="img" aria-label="A sieve in use. A restart empties it and then keeps everything. Hītari makes the mesh finer for one customer only, then puts it back."></canvas>
+  <p class="say" aria-live="polite"></p>
+  <div class="code"><pre data-lang="sh"># every module and every customer, until someone remembers
+kubectl set env deployment/quarry RUST_LOG=debug</pre><div class="live" hidden><pre data-lang="sh"># one module, one customer, 20 minutes, no restart
+kubectl hitari set quarry --logs quarry::weights=debug \
+  --when 'customer.id == "42"' --for 20m</pre><pre>// in rust
+let dial = Dial::new("quarry", "info".parse()?);
+tracing_subscriber::registry()
+    .with(dial.spans())
+    .with(tracing_opentelemetry::layer().with_tracer(tracer).with_filter(dial.traces()))
+    .with(OpenTelemetryTracingBridge::new(&amp;logs).with_filter(dial.logs()))
+    .init();
+dial.follow("http://hitari-control.hitari-system");</pre><pre data-lang="py"># or in python
+dial = Dial("quarry")
+dial.attach_logging()
+dial.follow("http://hitari-control.hitari-system")</pre></div></div>
+  <div class="note"><p><b>hītari</b> is the māori word for a sieve. it works with rust services that use tracing, and python ones that use logging, loguru or structlog. detailed levels can log personal data, so read about safety first.</p>
+  <p class="links"><a href="https://github.com/hardbyte/hitari/blob/main/docs/services.md">set up a service ↗</a><a href="https://github.com/hardbyte/hitari/blob/main/docs/levels.md">levels and conditions ↗</a><a href="https://github.com/hardbyte/hitari/blob/main/docs/safety.md">safety ↗</a></p></div>
+</section>
+
+<div id="guide">
+  <h2>A guide to OpenTelemetry for Rust</h2>
+  <p class="lesson">a sieve can only keep what your service sends.</p>
+  <p class="what">seven lessons on traces, metrics and logs that arrive, and that help when something breaks. none of them needs hītari.</p>
+  <p class="links"><a href="#spans">traces</a><a href="#buckets">metrics</a><a href="#logs">logs</a><a href="#shutdown">shutdown</a><a href="#start">full setup</a><a href="#status">status</a></p>
+</div>
+
+<section id="spans">
+  <h2>Spans</h2>
+  <p class="lesson">the shape of a trace shows you what to fix.</p>
+  <p class="what">a span is one piece of work with a start and an end. a staircase means each step waits for the one before.</p>
+  <div class="bar"><div class="tabs" role="tablist" aria-label="Version"><button role="tab">QUERY IN A LOOP</button><button role="tab">ONE JOIN</button></div></div>
+  <p class="hint">one slow request. <i>find the staircase, then click a step.</i></p>
+  <canvas tabindex="0" role="application" aria-label="Trace of one request. Up and down arrows choose a span."></canvas>
+  <p class="say" aria-live="polite"></p>
+  <div class="code"><pre>#[tracing::instrument(skip(db))]
+async fn list_stones(db: &amp;Db) -> Result&lt;Vec&lt;Stone>, DbError> {
+    let mut stones = db.all_stones().await?;
+    for stone in &amp;mut stones {
+        stone.weight = db.weight_of(stone.id).await?;
+    }
+    Ok(stones)
+}</pre><pre hidden>#[tracing::instrument(skip(db))]
+async fn list_stones(db: &amp;Db) -> Result&lt;Vec&lt;Stone>, DbError> {
+    db.stones_with_weights().await
+}</pre></div>
+</section>
+
+<section id="context">
+  <h2>Context</h2>
+  <p class="lesson">a trace ends where nobody passes it on.</p>
+  <p class="what">it crosses services in one header, <b>traceparent</b>. rust sends nothing until you set a propagator.</p>
+  <div class="bar"><div class="tabs" role="tablist" aria-label="How the services are joined"><button role="tab">NOT SET</button><button role="tab">PARENT</button><button role="tab">LINK</button></div><button class="act">send</button></div>
+  <p class="hint">two services, one request. <i>send it across.</i></p>
+  <canvas role="img" aria-label="A marked stone goes down a river from one sieve to the next."></canvas>
+  <p class="say" aria-live="polite"></p>
+  <div class="code"><pre>// no set_text_map_propagator call anywhere.
+// this compiles, runs, and adds no header.
+fn inject(headers: &amp;mut HeaderMap) {
+    global::get_text_map_propagator(|p| {
+        p.inject_context(&amp;Span::current().context(), &amp;mut HeaderInjector(headers))
+    });
+}</pre><pre hidden>// once, at startup
+global::set_text_map_propagator(TraceContextPropagator::new());
+
+// the server continues the trace its caller started
+fn accept(headers: &amp;HeaderMap) -> Span {
+    let parent = global::get_text_map_propagator(|p| p.extract(&amp;HeaderExtractor(headers)));
+    let span = tracing::info_span!("POST /ingest");
+    let _ = span.set_parent(parent);
+    span
+}</pre><pre hidden>// once, at startup
+global::set_text_map_propagator(TraceContextPropagator::new());
+
+// a queue consumer starts its own trace, and points back at the sender
+fn consume(headers: &amp;HeaderMap) -> Span {
+    let sent = global::get_text_map_propagator(|p| p.extract(&amp;HeaderExtractor(headers)));
+    let span = tracing::info_span!("book_ingestion", otel.kind = "consumer");
+    span.add_link(sent.span().span_context().clone());
+    span
+}</pre></div>
+</section>
+
+<section id="sampling">
+  <h2>Sampling</h2>
+  <p class="lesson">you can't keep the failures if you choose before they fail.</p>
+  <p class="what">keeping every trace gets expensive. deciding at the start is cheap and blind. deciding at the end costs memory, and sees everything.</p>
+  <div class="bar"><div class="tabs" role="tablist" aria-label="When to decide"><button role="tab">AT THE START</button><button role="tab">AT THE END</button></div><label class="slide">keep <input type="range" id="ratio" min="1" max="100" value="10"><output for="ratio">10%</output></label></div>
+  <p class="hint">480 traces, 12 of them failed. <i>drag the slider.</i></p>
+  <canvas role="img" aria-label="480 stones laid out in rows, one for each trace. Kept traces are bright and failed ones are orange."></canvas>
+  <p class="say" aria-live="polite"></p>
+  <div class="code"><pre>// in the service
+let traces = SdkTracerProvider::builder()
+    .with_sampler(Sampler::ParentBased(Box::new(
+        Sampler::TraceIdRatioBased(0.10),
+    )))
+    .with_batch_exporter(exporter)
+    .build();</pre><pre hidden data-lang="yaml"># in the collector. the service sends everything
+processors:
+  tail_sampling:
+    decision_wait: 10s
+    policies:
+      - name: every-error
+        type: status_code
+        status_code: { status_codes: [ERROR] }
+      - name: some-of-the-rest
+        type: probabilistic
+        probabilistic: { sampling_percentage: 10 }</pre></div>
+</section>
+
+<section id="buckets">
+  <h2>Histograms</h2>
+  <p class="lesson">a histogram knows nothing finer than its buckets.</p>
+  <p class="what">the sdk's default ones run from 0 to 10,000, which suits milliseconds. the convention is to record seconds, so a fast service only ever fills one of them.</p>
+  <div class="bar"><div class="tabs" role="tablist" aria-label="Buckets"><button role="tab">DEFAULT BUCKETS</button><button role="tab">BUCKETS IN SECONDS</button></div><button class="act">add slow requests</button></div>
+  <p class="hint">one stone for each request, the slowest 5% in orange. <i>try to find them.</i></p>
+  <canvas role="img" aria-label="Stones sorted in trays, one tray for each histogram bucket. Each stone is one request."></canvas>
+  <p class="say" aria-live="polite"></p>
+  <div class="code"><pre>let duration = global::meter("quarry")
+    .f64_histogram("http.server.request.duration")
+    .with_unit("s")
+    .build();</pre><pre hidden>let duration = global::meter("quarry")
+    .f64_histogram("http.server.request.duration")
+    .with_unit("s")
+    .with_boundaries(vec![
+        0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
+    ])
+    .build();</pre></div>
+</section>
+
+<section id="cardinality">
+  <h2>Cardinality</h2>
+  <p class="lesson">attributes multiply.</p>
+  <p class="what">each combination is its own time series. the sdk keeps 2,000 for each instrument, then lumps the rest together.</p>
+  <div class="bar"><div class="toggles" role="group" aria-label="Attributes"><button aria-pressed="true" data-n="4">method ×4</button><button aria-pressed="true" data-n="12">route ×12</button><button aria-pressed="false" data-n="6">status ×6</button><button aria-pressed="false" data-n="500">user.id ×500</button></div></div>
+  <p class="hint">one counter, one stone in the cabinet for each series. <i>add an attribute.</i></p>
+  <canvas role="img" aria-label="A cabinet of stones. Each stone is one time series, and there is room for 2,000."></canvas>
+  <p class="say" aria-live="polite"></p>
+  <div class="code"><pre>requests.add(1, &amp;[
+    KeyValue::new("http.request.method", "GET"),
+    KeyValue::new("http.route", "/stones/{id}"),
+]);</pre></div>
+</section>
+
+<section id="logs">
+  <h2>Logs</h2>
+  <p class="lesson">one id turns loose lines into a story.</p>
+  <p class="what">keep writing <b>tracing::info!</b>. the bridge sends each event as a log, stamped with the trace it happened in.</p>
+  <p class="hint">three requests at once, nine stones in the river. <i>click a stone or a line.</i></p>
+  <canvas role="img" aria-label="Nine stones in a river, one for each log line. The trace id lifts the stones of one request out on a string, in order."></canvas>
+  <div class="lines" id="lines"></div>
+  <p class="say" aria-live="polite"></p>
+  <div class="code"><pre>tracing_subscriber::registry()
+    .with(tracing_opentelemetry::layer().with_tracer(traces.tracer("quarry")))
+    .with(OpenTelemetryTracingBridge::new(&amp;logs))
+    .init();</pre></div>
+</section>
+
+<section id="shutdown">
+  <h2>Shutdown</h2>
+  <p class="lesson">what hasn't left yet is lost.</p>
+  <p class="what">spans leave in batches, every five seconds by default. the last batch is often the one that says why the process ended.</p>
+  <div class="bar"><div class="tabs" role="tablist" aria-label="How the process ends"><button role="tab">JUST EXIT</button><button role="tab">SHUT DOWN</button></div><button class="act">replay</button></div>
+  <p class="hint">20 spans are still on the sieve, and one of them is the error. <i>compare the two endings.</i></p>
+  <canvas role="img" aria-label="Twenty stones wait on a sieve above a river. They either fall in, or are tipped into a cart."></canvas>
+  <p class="say" aria-live="polite"></p>
+  <div class="code"><pre>fn main() {
+    let traces = SdkTracerProvider::builder().with_batch_exporter(exporter).build();
+    // this stores a second copy in a static, and statics are never dropped
+    global::set_tracer_provider(traces.clone());
+    work();
+}</pre><pre hidden>fn main() {
+    let traces = SdkTracerProvider::builder().with_batch_exporter(exporter).build();
+    global::set_tracer_provider(traces.clone());
+    work();
+    if let Err(e) = traces.shutdown() {
+        eprintln!("spans may be lost: {e}");
+    }
+}</pre></div>
+</section>
+
+<section id="start">
+  <h2>Start</h2>
+  <p class="what">all three signals, sent to a grafana on your own machine. two terminals and one file.</p>
+  <ol class="steps">
+    <li><p>run a collector with grafana, tempo, loki and prometheus behind it.</p>
+      <div class="box"><pre data-lang="sh">docker run --rm -p 3000:3000 -p 4317:4317 -p 4318:4318 grafana/otel-lgtm</pre><button class="copy">copy</button></div></li>
+    <li><p>add the crates.</p>
+      <div class="box"><pre data-lang="sh">cargo add opentelemetry opentelemetry_sdk opentelemetry-otlp \
+  opentelemetry-appender-tracing tracing tracing-opentelemetry
+cargo add tracing-subscriber --features env-filter</pre><button class="copy">copy</button></div></li>
+    <li><p>put this in <b>src/main.rs</b>.</p>
+      <div class="box"><pre id="mainrs">use opentelemetry::{global, trace::TracerProvider};
+use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
+use opentelemetry_otlp::{LogExporter, MetricExporter, SpanExporter};
+use opentelemetry_sdk::{
+    Resource, logs::SdkLoggerProvider, metrics::SdkMeterProvider,
+    propagation::TraceContextPropagator, trace::SdkTracerProvider,
+};
+use tracing_subscriber::{EnvFilter, Layer, prelude::*};
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let resource = Resource::builder().with_service_name("quarry").build();
+
+    let traces = SdkTracerProvider::builder()
+        .with_batch_exporter(SpanExporter::builder().with_http().build()?)
+        .with_resource(resource.clone())
+        .build();
+    let metrics = SdkMeterProvider::builder()
+        .with_periodic_exporter(MetricExporter::builder().with_http().build()?)
+        .with_resource(resource.clone())
+        .build();
+    let logs = SdkLoggerProvider::builder()
+        .with_batch_exporter(LogExporter::builder().with_http().build()?)
+        .with_resource(resource)
+        .build();
+    global::set_meter_provider(metrics.clone());
+    global::set_text_map_propagator(TraceContextPropagator::new());
+
+    // keep the exporter's own HTTP client out of what it exports
+    let filter = || EnvFilter::new("info,hyper=off,reqwest=off");
+    tracing_subscriber::registry()
+        .with(
+            tracing_opentelemetry::layer()
+                .with_tracer(traces.tracer("quarry"))
+                .with_filter(filter()),
+        )
+        .with(OpenTelemetryTracingBridge::new(&amp;logs).with_filter(filter()))
+        .with(tracing_subscriber::fmt::layer().with_filter(filter()))
+        .init();
+
+    sift("greywacke");
+
+    traces.shutdown()?;
+    metrics.shutdown()?;
+    logs.shutdown()?;
+    Ok(())
+}
+
+#[tracing::instrument]
+fn sift(stone: &amp;str) {
+    global::meter("quarry")
+        .u64_counter("stones.sifted")
+        .build()
+        .add(1, &amp;[]);
+    tracing::info!("kept");
+}</pre><button class="copy">copy</button></div></li>
+    <li><p><b>cargo run</b>, then open <a href="http://localhost:3000">localhost:3000</a> and look for <b>quarry</b>.</p></li>
+    <li><p>or give this to a coding agent.</p>
+      <div class="box"><p class="prompt">Instrument this service with tracing and OpenTelemetry 0.33. Export OTLP over HTTP to localhost:4318. Set the W3C propagator, give duration histograms buckets in seconds, and shut every provider down before exit.</p><button class="copy">copy</button></div></li>
+  </ol>
+</section>
+
+<section id="status">
+  <h2>Status</h2>
+  <p class="what">release 0.33.1. the opentelemetry crates move together, so keep them on the same minor version.</p>
+  <table>
+    <thead><tr><th>part</th><th>crate</th><th>state</th></tr></thead>
+    <tbody>
+      <tr><td>logs</td><td>opentelemetry-appender-tracing 0.33</td><td>stable</td></tr>
+      <tr><td>metrics</td><td>opentelemetry_sdk 0.33</td><td>stable</td></tr>
+      <tr><td>export</td><td>opentelemetry-otlp 0.33</td><td>stable for logs, metrics</td></tr>
+      <tr><td>traces</td><td>opentelemetry_sdk 0.33</td><td><mark>BETA</mark></td></tr>
+      <tr><td>tracing layer</td><td>tracing-opentelemetry 0.34</td><td>pairs with 0.33</td></tr>
+    </tbody>
+  </table>
+  <p class="links"><a href="https://github.com/open-telemetry/opentelemetry-rust#project-status">project status ↗</a><a href="https://github.com/hardbyte/rust-telemetry-example">a full example with kafka and postgres ↗</a><a href="https://opentelemetry.io/docs/languages/rust/">official docs ↗</a></p>
+</section>
+</main>
+<footer><canvas id="shore" aria-hidden="true"></canvas><p>hītari is open source, under Apache-2.0. it is not affiliated with the OpenTelemetry project or the Rust Foundation. OpenTelemetry is a trademark of The Linux Foundation. status checked december 2026.</p></footer>
+<script src="art.js"></script>
+<script src="site.js"></script>
+</body>
+</html>
