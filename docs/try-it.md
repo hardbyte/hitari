@@ -2,12 +2,21 @@
 
 ## Without a cluster
 
-    cargo run -p hitari-control --bin kubectl-hitari -- ui --demo
+This serves [the page](command.md#the-page) with made-up services, and prints its address. Nothing is changed
+anywhere. On a Mac with Apple silicon:
 
-This serves [the page](command.md#the-page) with made-up services. Nothing is changed anywhere.
+    curl -fsSL https://github.com/hardbyte/hitari/releases/latest/download/kubectl-hitari-aarch64-apple-darwin.tar.gz |
+        tar xz kubectl-hitari
+    ./kubectl-hitari ui --demo
+
+For other machines, [the name of the file](install.md#4-the-command-line-tool) differs. In a checkout of the
+repository, this builds it instead:
+
+    cargo run -p hitari-control --bin kubectl-hitari -- ui --demo
 
 ## With a demo shop
 
+    git clone https://github.com/hardbyte/hitari && cd hitari
     demo/local.sh
 
 This builds the image, installs Hītari and a demo shop on a local cluster, sends the shop some orders

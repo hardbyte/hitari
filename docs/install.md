@@ -1,8 +1,21 @@
 # Install
 
-It needs Kubernetes 1.30 or later, and Helm 3.8 or later.
+You need:
 
-## The cluster
+- **Kubernetes 1.30 or later,** and Helm 3.8 or later.
+- **The rights of a cluster admin,** for the first step only. The chart has resource definitions, a cluster role
+  and admission policies.
+- **Services in Rust or Python** that you can add a library to. They must be able to reach the control
+  service in `hitari-system`, so allow that if you have network policies.
+
+A level can only be set after all four steps:
+
+1. [Install the control service](#1-the-control-service), once in each cluster.
+2. [Say who may set levels](#2-who-may-set-levels), in each namespace.
+3. [Set up each service](#3-the-services).
+4. [Install the command line tool](#4-the-command-line-tool), for each person.
+
+## 1. The control service
 
     helm install hitari oci://ghcr.io/hardbyte/charts/hitari -n hitari-system --create-namespace
 
@@ -18,7 +31,7 @@ registry that it can read, and add `--set image=` with its new name.
 | `retention` | how long overrides stay after their end | `3d` |
 | `admission` | whether to check [who sets a level](permissions.md) | `true` |
 
-## Who may set levels
+## 2. Who may set levels
 
 Nothing can be changed in a namespace until it has a `TelemetryOverridePolicy`. The example has one that
 allows everything, a stricter one, and a role for whoever may use them. For services in the namespace
@@ -27,9 +40,18 @@ allows everything, a stricter one, and a role for whoever may use them. For serv
     kubectl apply -n shop -f https://raw.githubusercontent.com/hardbyte/hitari/main/examples/policies.yaml
     kubectl create rolebinding levels --role=hitari-requester --user=ana -n shop
 
+`ana` is the user name that `kubectl auth whoami` shows for that person. `--group` is for a group instead.
+This says `yes` if it worked:
+
+    kubectl auth can-i use telemetryoverridepolicies.hitari.dev -n shop --as=ana
+
 [Permissions](permissions.md) has more about both.
 
-## The command line tool
+## 3. The services
+
+Each service needs a few lines of code and a deploy. [Set up a service](services.md) has them.
+
+## 4. The command line tool
 
 For a Mac with Apple silicon:
 
@@ -45,7 +67,11 @@ For others, the name has this instead of `aarch64-apple-darwin`:
 The [release](https://github.com/hardbyte/hitari/releases/latest) also has their checksums. With Rust
 1.95 or later, `cargo install hitari-control --bin kubectl-hitari` builds it instead.
 
-Next, [set up a service](services.md).
+Then check all four steps. This lists the services whose levels can be set, with their usual levels:
+
+    kubectl hitari services -n shop
+
+If one is missing, see [Troubleshooting](troubleshooting.md#the-service-isnt-listed).
 
 ## Upgrade
 
