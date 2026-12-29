@@ -15,6 +15,7 @@
 | `demo/`, `examples/` | services to try it on |
 | `layers/` | the check of [the layers](LAYERS.md) |
 | `docs/` | [the documentation](docs/README.md) |
+| `site/` | [the website](site/README.md), which goes out from `main` |
 | `gateway/` | [an experiment](gateway/README.md) with tail sampling. Work on it is paused, and nothing else needs it. |
 
 `control/src/overrides.rs` decides about overrides, and `control/src/main.rs` runs that.

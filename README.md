@@ -13,6 +13,8 @@ Nothing is restarted or redeployed. It is named after the
 - **It always ends.** Each instance knows the end time, and needs nobody to tell it.
 - **It needs little permission.** Whoever may set a level can't change anything else.
 
+**[See it work](https://hardbyte.github.io/hitari/)**, with a guide to OpenTelemetry for Rust.
+
 It works on Kubernetes, for Rust services that use [`tracing`](https://docs.rs/tracing) and Python
 services that use `logging`, [loguru](https://loguru.readthedocs.io) or
 [structlog](https://www.structlog.org). It changes OpenTelemetry's logs and traces as well as standard
