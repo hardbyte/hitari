@@ -19,14 +19,14 @@ mark{background:var(--river);color:var(--bg);font-weight:650;padding:.12em .75em
 
 .hero{position:relative;overflow:clip}
 nav{display:flex;justify-content:flex-end;gap:8px 26px;padding-block:20px}
-nav a{color:var(--mid);padding-block:8px}
+nav{flex-wrap:wrap}nav a{white-space:nowrap;color:var(--mid);padding-block:8px}
 .intro{position:relative;z-index:1;pointer-events:none}.intro>*{pointer-events:auto;width:fit-content;max-width:100%}
 h1{margin:16px 0 26px;line-height:0}#word{width:min(300px,64vw);height:auto}
-.lead{margin:0 0 22px;line-height:2.1}
+.lead{margin:0 0 14px;font-size:clamp(17px,1.75vw,21px);line-height:2}.promise{margin:0 0 22px;font-size:clamp(17px,1.75vw,21px)}
 .dim{color:var(--mid);margin:0 0 20px}.dim b{color:var(--ink)}
 #river{height:820px;margin-top:-600px}
 .mesh{max-width:1060px;margin-inline:auto;padding:10px clamp(16px,4.5vw,48px) 0;display:flex;flex-wrap:wrap;gap:0 34px;align-items:center}.mesh .hint{margin:6px 0}
-.live pre+pre{margin-top:22px}.note{margin-top:26px;background:var(--box);padding:18px 22px;color:var(--mid)}.note p{margin:0;max-width:84ch}.note .links{margin-top:6px}
+.note{margin-top:26px;background:var(--box);padding:18px 22px;color:var(--mid)}.note p{margin:0;max-width:84ch}.note .links{margin-top:6px}
 
 #guide{margin-top:clamp(90px,12vw,150px);border-top:1px solid var(--line);padding-top:34px}#guide h2{font-size:clamp(24px,3.4vw,34px);text-transform:none;letter-spacing:0;margin-bottom:16px}
 
@@ -65,6 +65,14 @@ input[type=range]::-moz-range-thumb{width:14px;height:24px;border:0;border-radiu
 .lines .off,.lines .off span{color:#4d5c61!important}
 .lines .on span:last-child{color:var(--river)}.lines .bad span:nth-child(2){color:var(--rust)}
 
+.ask{margin:26px 0 0;font-size:17px;line-height:2.7}.acts{display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:12px;font-size:15px;line-height:1.4}.go{min-height:44px;padding:0 20px;background:var(--river);color:var(--bg);font-weight:650}.go:hover{background:var(--ink)}.act:disabled{color:var(--low);cursor:default}
+select{font:inherit;font-stretch:75%;color:var(--ink);background:var(--box);border:0;border-bottom:3px solid var(--river);border-radius:0;min-height:44px;padding:0 8px;cursor:pointer}
+.screens{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:24px;margin-top:20px}.screens h3{margin:0 0 6px;font-size:14px;font-weight:350;color:var(--mid)}
+.term,.tail{height:236px;overflow:auto;background:var(--box);padding:14px 18px;font-size:13px}.term{white-space:pre-wrap;overflow-wrap:anywhere}
+.tail p{margin:0;line-height:1.7;display:grid;grid-template-columns:4ch 5ch 2ch minmax(0,1fr);gap:0 10px;color:var(--low)}.tail .extra{color:var(--ink)}.tail .who span:nth-child(3){color:var(--rust)}
+.cap{margin:24px 0 10px;color:var(--mid);max-width:84ch}
+.promises{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:30px 40px;margin:34px 0 0}.promises dt{border-top:3px solid var(--river);padding-top:12px;font-size:17px}.promises b{white-space:nowrap}.promises dd{margin:4px 0 0;color:var(--mid)}
+.steps .tabs{margin-bottom:14px}.steps .box+p,#library+p{margin-top:12px}.name{margin-top:26px}.find td{color:var(--mid);overflow-wrap:anywhere}
 .steps{list-style:none;margin:26px 0 0;padding:0;display:grid;gap:30px}.steps p{margin:0;color:var(--mid)}
 table{border-collapse:collapse;margin:26px 0 10px;width:100%}
 th,td{text-align:left;font-weight:350;padding:11px 18px 11px 0;border-bottom:1px solid var(--line);vertical-align:top}
@@ -76,6 +84,7 @@ footer{margin-top:70px}#shore{height:130px}footer p{color:var(--mid);padding-blo
   section{display:block}.lesson{margin-top:12px;font-size:17px}
   .lead{line-height:2.2}#river{height:430px;margin-top:-10px}.mesh .tabs{gap:4px 16px}
   nav{justify-content:flex-start;gap:4px 22px}.lead br{display:none}
+  .screens{grid-template-columns:minmax(0,1fr)}.term{height:auto;min-height:170px}.ask{font-size:15px}.find th:nth-child(4),.find td:nth-child(4){display:none}
   .box{padding:16px 16px 48px}.copy{top:auto;bottom:0;right:4px}
   .lines button{grid-template-columns:6ch minmax(0,1fr);gap:2px 10px;padding-block:9px}.lines span:first-child{display:none}.lines span:last-child{grid-column:2}
   td,th{padding-right:10px;font-size:13px}

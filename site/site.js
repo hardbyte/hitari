@@ -44,9 +44,9 @@ const secs = v => v < 1 ? Math.round(v * 1000) + ' ms' : v.toFixed(2) + ' s';
   const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const RS = /(\/\/.*)|("(?:[^"\\]|\\.)*")|\b(use|fn|let|mut|async|await|for|in|if|return|pub|struct|impl|dyn|move|Ok|Err|Some)\b|(#\[[^\]\n]*\]|[a-z_]+!)|([{}()[\];,:&<>|.?=]+)/g;
   const YM = /(#.*)|(\{[^}\n]*\})|([\w-]+(?=:))|(\u0000)|(^\s*-|:)/gm;
-  const SH = /(#.*)|("[^"]*")|(^\s*(?:cargo|docker|git|helm|cd|demo\/local\.sh)\b)|((?<=\s)--?[\w-]+)|(\\$)/gm;
+  const SH = /(#.*)|("[^"]*")|(^\s*(?:cargo|docker|git|helm|kubectl|cd|demo\/local\.sh)\b)|((?<=\s)--?[\w-]+)|(\\$)/gm;
   const PY = /(#.*)|("[^"]*")|\b(from|import|def|return|as|with)\b|(\u0000)|([().,=]+)/g;
-  for (const p of $$('pre')) {
+  for (const p of $$('pre:not(.term)')) {
     const src = p.textContent, re = { yaml: YM, sh: SH, py: PY }[p.dataset.lang] || RS;
     p.dataset.src = src;
     let out = '', at = 0;
@@ -70,7 +70,8 @@ function tabs(list, pick) {
   set(+list.dataset.at || 0, true);
 }
 const show = (els, i) => els.forEach((e, j) => e.hidden = i !== j);
-tabs($('[data-for=install]'), i => show($$('#install>div'), i));
+tabs($('#install>.bar>.tabs'), i => show($$('#install>.steps'), i));
+tabs($('[data-for=library]'), i => show($$('#library>div'), i));
 for (const b of $$('.copy')) b.addEventListener('click', async () => {
   const src = b.parentElement.querySelector('pre')?.dataset.src ?? $('.prompt', b.parentElement).textContent;
   try { await navigator.clipboard.writeText(src); b.textContent = 'copied'; } catch { b.textContent = 'select it'; }
@@ -171,7 +172,7 @@ for (const b of $$('.copy')) b.addEventListener('click', async () => {
       if (t > 2200) text('trace ' + b.slice(0, 8), w * .54 + 6, 254, mode ? BONE : RUST, 'left', 13);
     } });
   const NOTE = ['<em>one trace.</em> the worker reads the header, so its span joins the caller\'s trace. right for a call that waits for an answer.',
-    '<em>two traces, linked.</em> the consumer may run hours later, so it starts afresh and keeps a pointer to the sender. right for queues.',
+    '<em>two traces, linked.</em> the consumer may run hours later, so it starts afresh and keeps a pointer to the sender. right for queues. <b>parent: None</b> matters: a loop that polls the queue often has a span of its own.',
     '<em class="bad">the mark washes off.</em> the worker starts a new trace, so the story stops at the river. the default propagator does nothing, and no error says so.'];
   const go = () => { roll(); s.play(3000); };
   tabs($('.tabs', S.el), i => { mode = [2, 0, 1][i]; show(S.pres, i); S.say.innerHTML = NOTE[mode]; go(); });
@@ -180,10 +181,12 @@ for (const b of $$('.copy')) b.addEventListener('click', async () => {
 
 // ---- sampling
 {
-  const S = sec('sampling'), N = 480, r = rng(42), T = Array.from({ length: N }, () => ({ u: r(), j: r(), k: r(), bad: false })), slider = $('#ratio');
+  const S = sec('sampling'), N = 480, r = rng(42), T = Array.from({ length: N }, () => ({ u: r(), j: r(), k: r(), bad: false, late: false })), slider = $('#ratio');
   for (let bad = 0; bad < 12;) { const d = T[r() * N | 0]; if (!d.bad) { d.bad = true; bad++; } }
+  let slow = false; T.filter(d => d.bad).slice(0, 5).forEach(d => d.late = true);
   S.art.style.height = '250px'; let tail = 0;
-  const kept = d => d.u < slider.value / 100 || tail && d.bad;
+  // an error that comes after the decision doesn't change it, so chance decides about that trace
+  const kept = d => d.u < slider.value / 100 || tail && d.bad && !(slow && d.late);
   const s = scene(S.art, {
     draw(g, w, h) {
       const cols = w > 640 ? 40 : 20, rows = N / cols, cw = w / cols, ch = (h - 12) / rows;
@@ -196,11 +199,12 @@ for (const b of $$('.copy')) b.addEventListener('click', async () => {
     const all = T.filter(kept), bad = all.filter(d => d.bad).length, p = +slider.value;
     $('output', S.el).textContent = p + '%';
     const f = S.pres[tail]; $$('.ln', f).forEach(l => { if (/RatioBased|sampling_percentage/.test(l.textContent)) l.innerHTML = l.innerHTML.replace(/\d\.\d\d|(?<=sampling_percentage: )\d+/, tail ? p : (p / 100).toFixed(2)); });
-    S.say.innerHTML = `kept ${all.length} of ${N} traces, and <em${bad < 12 ? ' class="bad"' : ''}>${bad} of 12 failures</em>. ` + (tail ? 'the collector waits for the whole trace, then decides. it has to hold them all in memory until then.' : bad < 12 ? 'hollow stones are failures you will never see.' : 'every failure made it, at the price of keeping nearly everything.');
+    S.say.innerHTML = `kept ${all.length} of ${N} traces, and <em${bad < 12 ? ' class="bad"' : ''}>${bad} of 12 failures</em>. ` + (tail ? (slow && bad < 12 ? 'five of them failed after more than 10 seconds, when the collector had already decided. ' : 'the collector holds incoming spans for 10 seconds before deciding, and keeps the errors it has seen by then. ') + 'late errors and overloaded collectors can still lose traces.' : bad < 12 ? 'hollow stones are failures you will never see.' : 'every failure made it, at the price of keeping nearly everything.');
     s.wake();
   };
   slider.addEventListener('input', tell);
-  tabs($('.tabs', S.el), i => { tail = i; show(S.pres, i); tell(); });
+  S.act.addEventListener('click', () => { slow = !slow; S.act.setAttribute('aria-pressed', slow); S.act.textContent = slow ? 'let them fail at once' : 'delay some failures'; tell(); });
+  tabs($('.tabs', S.el), i => { tail = i; S.act.hidden = !i; show(S.pres, i); tell(); });
 }
 
 // ---- histograms
@@ -338,6 +342,99 @@ for (const b of $$('.copy')) b.addEventListener('click', async () => {
   tabs($('.tabs', S.el), i => { mode = i; show(S.pres, i); S.say.innerHTML = NOTE[i]; s.play(1); });
   S.act.addEventListener('click', () => s.play(1));
   let once = false; const seen = new IntersectionObserver(e => { if (!once && e[0].isIntersecting) { once = true; s.play(1); } }, { threshold: .7 }); seen.observe(S.art);
+}
+
+// ---- an incident
+{
+  const S = sec('incident'), ask = { module: $('#module'), level: $('#level'), customer: $('#customer'), time: $('#time') }, setB = $('#set'), away = $('#away'), term = $('#term'), tail = $('#tail');
+  S.art.style.height = '330px';
+  const PODS = ['quarry-7d9f-4kx2', 'quarry-7d9f-b8wn', 'quarry-7d9f-zq5c'], YES = [700, 2100, 1300], END = 15000, NAME = 'quarry-x7k2p';
+  const FLAG = { weights: 'quarry::weights=', prices: 'quarry::prices=', '': '' };
+  // run is the level that was set last, and what it did
+  let run = null, drawn;
+  const now = () => run ? run.over ? END : run.skip ?? performance.now() - run.at : 0;
+  const on = i => !!run && !run.over && now() > YES[i];
+  const about = (module, customer) => (!run.module || run.module === module) && (!run.customer || run.customer === customer);
+  const left = () => { const m = run.time * (1 - now() / END); return m > 1 ? Math.ceil(m) + 'm left' : 'a few seconds left'; };
+  const command = o => `$ kubectl hitari set quarry --logs ${FLAG[o.module]}${o.level}` + (o.customer ? ` \\\n    --when 'customer.id == "${o.customer}"'` : '') + ` --for ${o.time === 60 ? '1h' : o.time + 'm'}`;
+  const chosen = () => ({ module: ask.module.value, level: ask.level.value, customer: ask.customer.value, time: +ask.time.value });
+
+  // the logs. customer 42's stones go on scale 3
+  const r = rng(77), pick = a => a[r() * a.length | 0];
+  const write = (pod, level, customer, text) => {
+    const row = document.createElement('p'), add = (s, c) => { const e = document.createElement('span'); e.textContent = s; if (c) e.className = c; row.append(e, ' '); };
+    if (customer === '42') row.className = 'who'; if (level !== 'info') row.classList.add('extra');
+    add(PODS[pod].slice(-4)); add(level.padEnd(5)); add(customer); add(text); tail.append(row); while (tail.children.length > 60) tail.firstChild.remove(); tail.scrollTop = tail.scrollHeight;
+  };
+  const request = () => {
+    const pod = r() * 3 | 0, customer = pick(['41', '42', '43']), scale = customer === '42' ? 3 : 1 + (r() * 2 | 0), raw = 700 + (r() * 90 | 0), tare = scale === 3 ? 816 : 12;
+    const extra = (module, level, text) => { if (on(pod) && about(module, customer) && (level === 'debug' || run.level === 'trace')) { write(pod, level, customer, `${module}: ${text}`); run.added++; } };
+    extra('http', 'debug', 'reused a connection'); extra('http', 'trace', 'read 312 bytes');
+    extra('weights', 'trace', `scale=${scale} is steady after ${2 + (r() * 4 | 0)} reads`);
+    extra('weights', 'debug', `Calculating weight scale=${scale} raw=${raw} tare=${tare}`);
+    write(pod, 'info', customer, `weights: weighed a stone, ${raw - tare} g`);
+    extra('prices', 'debug', 'price list 2026-12, from the cache');
+  };
+
+  const says = () => {
+    const found = about('weights', '42'), few = found && run.module && run.customer, n = `${num(run.added)} extra lines`, end = run.away ? ' the control service was gone, and every pod still ended it on time.' : ' every pod is back at info, and none was restarted.';
+    return (few ? `<em>found it, in ${n}.</em> scale 3 has a tare of 816 g, so each stone on it comes out that much too light.` : found ? `<em>it is in there,</em> somewhere in ${n}. now try it with only customer 42 and quarry::weights.` : run.module === 'prices' ? `${n}, and nothing about weights. try another module.` : `${n}, and those weights are right. try the customer who complained.`) + end;
+  };
+  let told = '';
+  const tell = () => {
+    let out = command(run || chosen());
+    if (run) {
+      const t = now(), n = YES.filter(y => t > y).length;
+      out += `\nMade ${NAME}. End it early with: kubectl hitari end ${NAME}`;
+      for (let i = 1; i <= n; i++) out += `\nActive: in force on ${i} of 3 instances`;
+      if (n === 3 && run.added) { run.first ??= [run.added, run.time - 1]; out += `\nSo far it added ${run.first[0]} log record${run.first[0] === 1 ? '' : 's'}.\nIt ends in ${run.first[1]}m 51s.`; }
+    }
+    if (out !== told) { term.textContent = told = out; term.scrollTop = term.scrollHeight; }
+  };
+  const finish = () => { run.over = true; setB.textContent = 'set it again'; away.disabled = true; S.say.innerHTML = says(); tell(); s.wake(); };
+  const begin = () => {
+    run = { ...chosen(), at: performance.now(), added: 0, after: 0 }; away.disabled = false; away.textContent = 'stop the control service'; setB.textContent = still ? 'let the time pass' : 'set it again'; S.say.textContent = '';
+    if (still) { run.skip = END / 2; for (let i = 0; i < 12; i++) request(); }
+    tell(); s.play(1);
+  };
+  setB.addEventListener('click', () => still && run && !run.over ? finish() : begin());
+  away.addEventListener('click', () => { run.away = true; away.disabled = true; away.textContent = 'control service stopped'; s.wake(); });
+  for (const e of Object.values(ask)) e.addEventListener('change', () => { if (run?.over) run = null; tell(); });
+
+  const customer = d => String(41 + (d.p * 997 | 0) % 3), module = d => (d.v * 991 | 0) % 3 ? 'weights' : 'prices';
+  const sieves = PODS.map((_, i) => sifter({ rate: 8, start: 50 + i * 90, stay: 7 }));
+  const s = scene(S.art, { ambient: true,
+    draw(g, w, h, t, clock) {
+      const sea = h - 62, big = w > 760, size = big ? .8 : .45, key = [w, run && [run.at, run.over]].join();
+      stars(g, w, sea - 40, clock, 90); hills(g, w, sea, 80); water(g, w, sea, h, clock, undefined, 600);
+      sieves.forEach((sieve, i) => {
+        const meshes = [{ dy: 0, hole: HOLE[2] }];
+        if (on(i)) meshes.push({ dy: big ? 34 : 24, hole: HOLE[run.level === 'trace' ? 4 : 3], only: d => d.k > 2 && about(module(d), customer(d)), ink: run.customer === '42' ? rust : bone });
+        const geo = { x: w * (i * 2 + 1) / 6, y: 160, R: Math.min(120, w * .14), top: 62, sea, size, meshes };
+        if (!still) sieve.run(clock, geo); else if (drawn !== key) sieve.run(clock, geo, 8);
+        sieve.frame(g, geo); sieve.draw(g, d => customer(d) === '42' ? rust : bone); sieve.frame(g, geo, true);
+      });
+      drawn = key;
+    },
+    labels(text, w, h) {
+      const big = w > 760;
+      PODS.forEach((p, i) => { const x = w * (i * 2 + 1) / 6, asked = run && !run.over && !on(i);
+        text(big ? p : p.slice(-4), x, 16, BONE, 'center', 13);
+        text(asked ? 'asking' : on(i) ? (big ? `confirmed: ${run.level}, ${left()}` : left()) : run?.over ? 'back at info' : 'at info', x, 40, on(i) ? RIVER : MID, 'center', 13); });
+      if (run?.away) text(run.over ? 'the control service is still gone' : 'the control service is gone', w / 2, h - 18, MID, 'center', 13);
+    } });
+
+  for (let i = 0; i < 12; i++) request();
+  tell();
+  if (!still) {
+    let seen = false; new IntersectionObserver(e => { seen = e[e.length - 1].isIntersecting; }).observe(S.el);
+    // it stops soon after the end, so that what the level brought to light stays in view
+    let next = 0;
+    setInterval(() => {
+      if (run && !run.over) { tell(); if (now() >= END) finish(); }
+      if (seen && !document.hidden && performance.now() > next && !(run?.over && run.after++ > 3)) { request(); next = performance.now() + 420; }
+    }, 120);
+  }
 }
 
 // ---- shutdown
