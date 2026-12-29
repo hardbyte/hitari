@@ -22,20 +22,28 @@ output. This is an early preview.
 
 ## Try it
 
-On a local cluster, such as OrbStack, Docker Desktop or kind:
+See [the page](docs/command.md#the-page) with made-up services. This needs no cluster, and changes nothing.
+On a Mac with Apple silicon:
 
-    git clone https://github.com/hardbyte/hitari && cd hitari
-    demo/local.sh
+    curl -fsSL https://github.com/hardbyte/hitari/releases/latest/download/kubectl-hitari-aarch64-apple-darwin.tar.gz |
+        tar xz kubectl-hitari
+    ./kubectl-hitari ui --demo
 
-This installs Hītari and a demo shop, and opens the page below. [More about the demo](docs/try-it.md)
+[Try it](docs/try-it.md) has the same for other machines, and a demo shop for a local cluster, where you see
+real logs change.
 
 ## Use it
 
-1. Install it in the cluster, and say who may set levels. [Install](docs/install.md)
+1. Install it in the cluster. This needs Kubernetes 1.30 or later. [Install](docs/install.md)
 
        helm install hitari oci://ghcr.io/hardbyte/charts/hitari -n hitari-system --create-namespace
 
-2. Give each layer of your service's telemetry a filter from a `Dial`. [Set up a service](docs/services.md)
+2. Say what may be changed, and by whom. **Without this, no level can be set.** [Permissions](docs/permissions.md)
+
+       kubectl apply -n shop -f https://raw.githubusercontent.com/hardbyte/hitari/main/examples/policies.yaml
+       kubectl create rolebinding levels --role=hitari-requester --user=ana -n shop
+
+3. Give each layer of your service's telemetry a filter from a `Dial`. [Set up a service](docs/services.md)
 
    ```rust
    let dial = Dial::new("shop", "info,sqlx=warn".parse()?);
@@ -46,7 +54,8 @@ This installs Hītari and a demo shop, and opens the page below. [More about the
    dial.follow("http://hitari-control.hitari-system");
    ```
 
-3. Set a level. [Levels and conditions](docs/levels.md)
+4. Set a level, with [the command line tool](docs/install.md#4-the-command-line-tool).
+   [Levels and conditions](docs/levels.md)
 
        kubectl hitari set shop --logs shop::prices=debug --when 'customer.id == "42"' --for 20m
 
@@ -60,7 +69,8 @@ a service that matters.
 ## Documentation
 
 [docs/](docs/README.md) has all of it: installing, the command, permissions, what happens when something
-fails, the resources and the protocol. To work on Hītari itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
+fails, the resources and the protocol. [Hītari and other ways](docs/comparison.md) says when to use something
+else, such as `RUST_LOG`, a filter in the Collector or tail sampling. To work on Hītari itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
