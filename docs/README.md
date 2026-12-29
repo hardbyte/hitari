@@ -2,8 +2,9 @@
 
 **Start**
 
-- [Try it](try-it.md): a demo on your own machine, with or without a cluster.
-- [Install](install.md): the cluster, the command line tool, and upgrades.
+- [Try it](try-it.md): the page in a minute without a cluster, or a demo shop on a local one.
+- [Hītari and other ways](comparison.md): when to use it, and when `RUST_LOG`, the Collector or tail sampling.
+- [Install](install.md): what you need, the four steps, and upgrades.
 - [Set up a service](services.md): in Rust or Python.
 
 **Use**
