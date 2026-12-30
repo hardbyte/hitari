@@ -1,0 +1,14 @@
+/// `hitari`: changes the levels of a running service's `std.Log` for a while, without a restart.
+Package {
+    name: "hitari"
+    version: "0.3.2"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    test_deps: [
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+    ]
+}

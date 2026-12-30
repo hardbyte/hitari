@@ -13,12 +13,15 @@ One version covers everything that is published:
 | ghcr.io | the Helm chart `hardbyte/charts/hitari`, which uses that image | `chart/` |
 | GitHub releases | `kubectl-hitari` for Linux and macOS | `control/` |
 
+The library for [Blood](blood/README.md) is not published anywhere. Others get it from the Git tag.
+
 What is published stays: a version can be yanked, but not replaced or used again.
 
 ## A release
 
 1. Set the version in the `Cargo.toml` of `core/`, `tracing/` (twice), `opentelemetry/` (twice),
-   `control/` (twice) and `python/`, and in `chart/Chart.yaml` (twice). Run `cargo check` here and in `python/`, which updates both `Cargo.lock`.
+   `control/` (twice) and `python/`, and in `chart/Chart.yaml` (twice). Set it in `blood/` too: in both `package.blood`, and in
+   `hitari/follow.blood`. `cargo test` checks these. Run `cargo check` here and in `python/`, which updates both `Cargo.lock`.
    `hitari-tracing` and `hitari-control` need exactly this version of `hitari-core`, whose interface
    changes without notice.
 2. Merge that to `main`. Run the tests, and the "Release" workflow by hand, which builds and checks

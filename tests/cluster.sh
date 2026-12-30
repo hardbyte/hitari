@@ -250,7 +250,7 @@ k exec shop-client -- timeout 40 bash -c 'reports=
         reports=${uid:+"{$uid, \"isRefused\": true, \"problem\": {\"cause\": \"tooOld\"}}"}
     done' >/dev/null 2>&1 &
 sleep 3
-refused '1 of 1 instances refused it: this service'"'"'s hitari-core is too old for part of it' hitari set legacy --as ana --logs debug
+refused '1 of 1 instances refused it: this service'"'"'s Hītari library is too old for part of it' hitari set legacy --as ana --logs debug
 k delete telemetryoverrides --all >/dev/null
 
 step "A condition that services can't check is refused"

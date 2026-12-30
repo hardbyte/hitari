@@ -1,0 +1,207 @@
+/// What the control service asks for, and what of it matches.
+namespace hitari
+
+/// Why this service doesn't do all that an override asks for. The control service has the words.
+@derive(Eq, Show, std.Json)
+priv struct Problem {
+    priv cause: Cause,
+    /// Such as a module or a field.
+    @std.Json(omit_empty)
+    priv about: Option<str> = .None,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv enum Cause {
+    /// This library doesn't know what the override asks for.
+    TooOld,
+    /// The service never changes a module that is named.
+    Never,
+}
+
+/// What an override did here since it started.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Report {
+    priv uid: str,
+    priv logs_added: u64,
+    priv logs_removed: u64,
+    priv spans_added: u64,
+    priv spans_removed: u64,
+    /// What was over the limit.
+    priv skipped: u64,
+    /// This service can't follow it, and does nothing.
+    priv is_refused: bool,
+    @std.Json(omit_empty)
+    priv problem: Option<Problem>,
+}
+
+/// An override as the control service tells it.
+priv struct Asked {
+    priv name: str,
+    priv uid: str,
+    /// By the monotonic clock, as those of machines differ.
+    priv end_ns: u64,
+    /// All but when it ends. It says whether it is the same one as before.
+    priv rest: std.json.Value,
+}
+
+/// An override ends then even if the control service says otherwise.
+priv const LONGEST_SECONDS: f64 = 604800.0
+
+/// None for something that isn't an override.
+priv fn read_asked(told: std.json.Value, now_ns: u64) -> Option<Asked> {
+    let .Object { keys, values } = told else { return .None }
+    let name: str = ""
+    let uid: str = ""
+    let ends_in: Option<f64> = .None
+    let rest = std.json.object()
+    for i in 0..keys.len() {
+        if keys[i] == "endsIn" {
+            if values[i] is .Number { value } { ends_in = float(value.text) }
+            continue
+        }
+        if keys[i] == "name" && values[i] is .Str { value } { name = value.clone() }
+        if keys[i] == "uid" && values[i] is .Str { value } { uid = value.clone() }
+        rest.push(keys[i], values[i])
+    }
+    if uid.is_empty() { return .None }
+    let seconds = std.num.clamp(ends_in?, 0.0, LONGEST_SECONDS)
+    let end_ns = now_ns + (seconds * 1_000_000_000.0).to_u64()
+    .Some(Asked { name, uid, end_ns, rest: rest.finish() })
+}
+
+/// What an override changes. A library refuses anything that it doesn't know, which could narrow
+/// the override.
+priv struct Wants {
+    /// None leaves them as they usually are.
+    priv logs: Option<Levels>,
+    priv traces: Option<Levels>,
+    priv when: Condition,
+    /// What to leave alone, by the policy and by the service itself.
+    priv never: Vec<str>,
+}
+
+priv fn read_levels(told: std.json.Value, name: str) -> Option<Levels> fails { Unknown } {
+    if told is .Null { return .None }
+    match try std.json.decode<Vec<LevelOf>>(std.json.encode(told)) {
+        .Ok(list) => .Some(Levels.from_list(move list)),
+        .Err(_) => fail Unknown { about: name.clone() },
+    }
+}
+
+priv fn read_wants(rest: std.json.Value) -> Wants fails { Unknown } {
+    let wants = Wants { logs: .None, traces: .None, when: always(), never: [] }
+    let .Object { keys, values } = rest else { return wants }
+    for i in 0..keys.len() {
+        match keys[i] {
+            "name" | "uid" => (),
+            "logs" => wants.logs = read_levels(values[i], "logs")?,
+            "traces" => wants.traces = read_levels(values[i], "traces")?,
+            "except" => {
+                wants.never = match try std.json.decode<Vec<str>>(std.json.encode(values[i])) {
+                    .Ok(never) => never,
+                    .Err(_) => fail Unknown { about: "except" },
+                }
+            },
+            "when" => if !(values[i] is .Null) { wants.when = condition_from(values[i])? },
+            other => fail Unknown { about: other.clone() },
+        }
+    }
+    wants
+}
+
+priv struct Override {
+    priv asked: Asked,
+    /// Tells it from others in what is kept with a span.
+    priv id: u64,
+    priv wants: Wants,
+    priv is_refused: bool,
+    priv problem: Option<Problem>,
+    priv logs: Counts,
+    priv traces: Counts,
+}
+
+@derive(Copy)
+priv struct Counts { priv added: u64 = 0, priv removed: u64 = 0, priv skipped: u64 = 0 }
+
+/// Log records, or spans. An override has levels for each, and those of one never change the other.
+@derive(Copy, Eq)
+priv enum Signal { Logs, Traces }
+
+/// This tells of each change, which must show also when it lowers the level.
+priv const OWN_TARGET: str = "hitari"
+
+priv fn starts_with_any(target: str, starts: [str]) -> bool {
+    starts.any { start => target.starts_with(start) }
+}
+
+priv fn new_override(move asked: Asked, never: [str]) -> Override {
+    match try read_wants(asked.rest) {
+        .Err(unknown) => Override {
+            asked,
+            id: std.sync.next_unique_id(),
+            wants: Wants { logs: .None, traces: .None, when: always(), never: [] },
+            is_refused: true,
+            problem: .Some(Problem { cause: .TooOld, about: .Some(unknown.about) }),
+            logs: Counts {},
+            traces: Counts {},
+        },
+        .Ok(wants) => {
+            let problem = find_never(wants, never)
+            for one in never { wants.never.push(one.clone()) }
+            Override {
+                asked,
+                id: std.sync.next_unique_id(),
+                is_refused: wants.logs is .None && wants.traces is .None,
+                wants,
+                problem,
+                logs: Counts {},
+                traces: Counts {},
+            }
+        },
+    }
+}
+
+/// Whether it names something that this service never changes.
+priv fn find_never(wants: Wants, never: [str]) -> Option<Problem> {
+    let names = wants.when.names.clone()
+    if wants.logs is .Some(levels) { for one in levels.all { names.push(one.target.clone()) } }
+    if wants.traces is .Some(levels) { for one in levels.all { names.push(one.target.clone()) } }
+    for name in names {
+        if starts_with_any(name, never) { return .Some(Problem { cause: .Never, about: .Some(name.clone()) }) }
+    }
+    .None
+}
+
+/// The level that it asks for in a target, where its condition holds.
+priv fn level_for(o: Override, signal: Signal, target: str) -> Option<Level> {
+    let levels = match signal { .Logs => o.wants.logs, .Traces => o.wants.traces }
+    let .Some(levels) = levels else { return .None }
+    let at = find_level(levels, target)?
+    let is_named = !levels.all[at].target.is_empty() || starts_with_any(target, o.wants.when.names)
+    if starts_with_any(target, o.wants.never) { return .None }
+    if target.starts_with(OWN_TARGET) && !is_named { return .None }
+    .Some(levels.all[at].level)
+}
+
+priv fn counts_of(o: Override, signal: Signal) -> Counts {
+    match signal { .Logs => o.logs, .Traces => o.traces }
+}
+
+priv fn set_counts(mut o: Override, signal: Signal, counts: Counts) {
+    match signal { .Logs => o.logs = counts, .Traces => o.traces = counts }
+}
+
+priv fn report_of(o: Override) -> Report {
+    Report {
+        uid: o.asked.uid.clone(),
+        logs_added: o.logs.added,
+        logs_removed: o.logs.removed,
+        spans_added: o.traces.added,
+        spans_removed: o.traces.removed,
+        skipped: o.logs.skipped + o.traces.skipped,
+        is_refused: o.is_refused,
+        problem: o.problem.clone(),
+    }
+}

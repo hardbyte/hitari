@@ -49,3 +49,20 @@ fn each_mistake_is_found() {
         ]
     );
 }
+
+#[test]
+fn the_library_for_blood_has_the_version_of_the_others() {
+    let read = |path: &str| std::fs::read_to_string(root().join(path)).unwrap();
+    let manifest = read("core/Cargo.toml");
+    let version = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("version = "))
+        .unwrap();
+    for (path, before) in [
+        ("blood/hitari/package.blood", "version: "),
+        ("blood/demo/package.blood", "version: "),
+        ("blood/hitari/follow.blood", "VERSION: str = "),
+    ] {
+        assert!(read(path).contains(&format!("{before}{version}")), "{path}");
+    }
+}

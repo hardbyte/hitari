@@ -3,7 +3,8 @@
     kubectl hitari → TelemetryOverride → control service ⇄ the library in each instance
 
 This page is for writing a library in another language. The ones for Rust and Python share the crate in
-[`core/`](../core), which does all of this.
+[`core/`](../core), which does all of this. The one for [Blood](../blood/README.md) does it by itself, so it is an
+example to follow.
 
 ## Asking
 

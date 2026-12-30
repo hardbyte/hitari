@@ -1,0 +1,244 @@
+/// What a record must be like for an override to be about it.
+///
+/// The control service makes this tree from an expression in CEL, so there is no parser here. It
+/// differs from CEL in two ways. An attribute can have several values. And text and numbers are
+/// compared whichever of them the service recorded, as nobody can tell from outside.
+namespace hitari
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv enum Is { Present, Equal, Less, LessOrEqual, Greater, GreaterOrEqual, StartsWith, EndsWith, Contains }
+
+@derive(Eq, Show)
+priv enum Wanted { Integer(i64), Float(f64), Text(str) }
+
+/// Something to look for in the attributes of a record and of the spans around it.
+@derive(Eq, Show)
+priv struct Test { priv name: str, priv is: Is, priv value: Option<Wanted> }
+
+/// What was found, as a bit for each test of an override.
+priv const MOST_TESTS: u64 = 64
+
+/// A condition, with the nodes in one list. `All`, `Any` and `Not` name others in it.
+@derive(Eq, Show)
+priv enum Node {
+    All(Vec<u64>),
+    Any(Vec<u64>),
+    Not(u64),
+    Present(u64),
+    /// The bits for the comparison, and for whether there is something to compare.
+    Compare(u64, u64),
+    Target(Test),
+}
+
+priv struct Condition {
+    priv tests: Vec<Test>,
+    /// Targets that the condition names.
+    priv names: Vec<str>,
+    priv nodes: Vec<Node>,
+    priv root: u64,
+}
+
+/// A part of an override that this library doesn't know.
+@derive(Eq, Show)
+priv struct Unknown { priv about: str }
+
+/// Without a condition, it always holds.
+priv fn always() -> Condition {
+    Condition { tests: [], names: [], nodes: [.All([])], root: 0 }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct AttributeTold { priv name: str, priv is: Is, priv value: Option<std.json.Value> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct TargetTold { priv is: Is, priv value: str }
+
+priv fn condition_from(told: std.json.Value) -> Condition fails { Unknown } {
+    let condition = always()
+    condition.root = add_node(mut condition, told)?
+    condition
+}
+
+priv fn decode_part<T: std.Json>(told: std.json.Value) -> T fails { Unknown } {
+    match try std.json.decode<T>(std.json.encode(told)) {
+        .Ok(part) => part,
+        .Err(_) => fail Unknown { about: "when" },
+    }
+}
+
+priv fn add_nodes(mut condition: Condition, told: std.json.Value) -> Vec<u64> fails { Unknown } {
+    let .List { items } = told else { fail Unknown { about: "when" } }
+    let nodes: Vec<u64> = []
+    for i in 0..items.len() { nodes.push(add_node(mut condition, items[i])?) }
+    nodes
+}
+
+/// Adds what is told and returns where it is.
+priv fn add_node(mut condition: Condition, told: std.json.Value) -> u64 fails { Unknown } {
+    let .Object { keys, values } = told else { fail Unknown { about: "when" } }
+    if keys.len() != 1 { fail Unknown { about: "when" } }
+    let node: Node = match keys[0] {
+        "all" => .All(add_nodes(mut condition, values[0])?),
+        "any" => .Any(add_nodes(mut condition, values[0])?),
+        "not" => .Not(add_node(mut condition, values[0])?),
+        "attribute" => add_attribute(mut condition, decode_part(values[0])?)?,
+        "target" => {
+            let target: TargetTold = decode_part(values[0])?
+            if (target.is is .Equal | .StartsWith) && !target.value.is_empty() {
+                condition.names.push(target.value.clone())
+            }
+            .Target(Test { name: "", is: target.is, value: .Some(.Text(target.value.clone())) })
+        },
+        _ => fail Unknown { about: "when" },
+    }
+    condition.nodes.push(move node)
+    condition.nodes.len() - 1
+}
+
+priv fn add_attribute(mut condition: Condition, told: AttributeTold) -> Node fails { Unknown } {
+    let present = add_test(mut condition, Test { name: told.name.clone(), is: .Present, value: .None })?
+    if told.is is .Present { return .Present(present) }
+    let value: Wanted = match told.value {
+        .Some(.Str { value }) => .Text(value.clone()),
+        .Some(.Number { value }) => match integer(value.text) {
+            .Some(number) => .Integer(number),
+            .None => {
+                let .Some(number) = float(value.text) else { fail Unknown { about: "when" } }
+                .Float(number)
+            },
+        },
+        _ => fail Unknown { about: "when" },
+    }
+    let compare = add_test(mut condition, Test { name: told.name.clone(), is: told.is, value: .Some(value) })?
+    .Compare(compare, present)
+}
+
+/// The bit of a test. The same test twice has one.
+priv fn add_test(mut condition: Condition, move wanted: Test) -> u64 fails { Unknown } {
+    for i in 0..condition.tests.len() {
+        if condition.tests[i] == wanted { return 1 << i }
+    }
+    let next = condition.tests.len()
+    if next == MOST_TESTS { fail Unknown { about: "when" } }
+    condition.tests.push(move wanted)
+    1 << next
+}
+
+priv fn integer(text: str) -> Option<i64> {
+    let number: Option<i64> = try std.num.parse_i64(text)
+    number
+}
+
+priv fn float(text: str) -> Option<f64> {
+    let number: Option<f64> = try std.num.parse_f64(text)
+    number
+}
+
+/// None when the two can't be compared.
+priv fn compare(found: str, wanted: Wanted) -> Option<Ordering> {
+    match wanted {
+        .Text(text) => .Some(found.cmp(text)),
+        .Integer(number) => match integer(found) {
+            .Some(same_kind) => .Some(same_kind.cmp(number)),
+            .None => compare_float(found, number.to_f64()),
+        },
+        .Float(number) => compare_float(found, number),
+    }
+}
+
+priv fn compare_float(found: str, wanted: f64) -> Option<Ordering> {
+    let number = float(found)?
+    if number < wanted { .Some(.Less) }
+    else if number > wanted { .Some(.Greater) }
+    else if number == wanted { .Some(.Equal) }
+    else { .None }
+}
+
+/// Whether a value of the attribute, written as text, is as wanted.
+priv fn Test.is_met_by(t: Test, found: str) -> bool {
+    let .Some(wanted) = t.value else { return t.is is .Present }
+    match t.is {
+        .Present => true,
+        .Equal => compare(found, wanted) is .Some(.Equal),
+        .Less => compare(found, wanted) is .Some(.Less),
+        .LessOrEqual => compare(found, wanted) is .Some(.Less | .Equal),
+        .Greater => compare(found, wanted) is .Some(.Greater),
+        .GreaterOrEqual => compare(found, wanted) is .Some(.Greater | .Equal),
+        .StartsWith => wanted is .Text(start) && found.starts_with(start),
+        .EndsWith => wanted is .Text(end) && found.ends_with(end),
+        .Contains => wanted is .Text(part) && found.contains(part),
+    }
+}
+
+/// The tests that an attribute meets.
+priv fn met_by(tests: [Test], name: str, value: str) -> u64 {
+    let met: u64 = 0
+    for i in 0..tests.len() {
+        if tests[i].name == name && tests[i].is_met_by(value) { met |= 1 << i }
+    }
+    met
+}
+
+/// The tests that some fields meet.
+priv fn met_by_fields(tests: [Test], fields: [std.log.Field]) -> u64 {
+    let met: u64 = 0
+    if tests.len() == 0 { return met }
+    for field in fields {
+        let name = field.key()
+        // Most fields are not asked for, and need no text.
+        if !(tests.any { one => one.name == name }) { continue }
+        let value: str = match field {
+            .Str(_, value) => value.to_owned(),
+            .Int(_, value) => "$value",
+            .Uint(_, value) => "$value",
+            .Float(_, value) => "$value",
+            .Bool(_, value) => "$value",
+        }
+        met |= met_by(tests, name.to_owned(), value)
+    }
+    met
+}
+
+/// What a condition can turn out as. As in CEL, a comparison with an attribute that isn't there is
+/// neither true nor false. `&&` and `||` go by the other side where that is enough.
+@derive(Copy, Eq, Show)
+priv enum Outcome { Holds, Fails, Unknown }
+
+priv fn Outcome.not(o: Outcome) -> Outcome {
+    match o { .Holds => .Fails, .Fails => .Holds, .Unknown => .Unknown }
+}
+
+priv fn Outcome.and(a: Outcome, b: Outcome) -> Outcome {
+    if a is .Fails || b is .Fails { .Fails }
+    else if a is .Unknown || b is .Unknown { .Unknown }
+    else { .Holds }
+}
+
+priv fn outcome(condition: Condition, at: u64, target: str, met: u64) -> Outcome {
+    match condition.nodes[at] {
+        .All(all) => {
+            let so_far: Outcome = .Holds
+            for i in 0..all.len() { so_far = so_far.and(outcome(condition, all[i], target, met)) }
+            so_far
+        },
+        // Not all of them fail.
+        .Any(any) => {
+            let all_fail: Outcome = .Holds
+            for i in 0..any.len() { all_fail = all_fail.and(outcome(condition, any[i], target, met).not()) }
+            all_fail.not()
+        },
+        .Not(inner) => outcome(condition, inner, target, met).not(),
+        .Present(bit) => if met & bit != 0 { .Holds } else { .Fails },
+        .Compare(bit, present) => {
+            if met & bit != 0 { .Holds } else if met & present != 0 { .Fails } else { .Unknown }
+        },
+        .Target(wanted) => if wanted.is_met_by(target) { .Holds } else { .Fails },
+    }
+}
+
+priv fn condition_holds(condition: Condition, target: str, met: u64) -> bool {
+    outcome(condition, condition.root, target, met) is .Holds
+}

@@ -1,0 +1,108 @@
+namespace hitari
+
+priv fn parsed(text: str) -> Condition fails { std.json.Bad, Unknown } {
+    condition_from(std.json.decode<std.json.Value>(text)?)?
+}
+
+priv fn parsed_told(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.decode<std.json.Value>(text)?
+}
+
+priv fn is_refused(text: str) -> bool fails { std.json.Bad } {
+    let told = std.json.decode<std.json.Value>(text)?
+    let refused = try condition_from(told)
+    refused is .Err(Unknown { about: "when" })
+}
+
+priv const CUSTOMER: str = r#"{"attribute": {"name": "customer.id", "is": "equal", "value": "42"}}"#
+priv const CACHED: str = r#"{"attribute": {"name": "cached", "is": "present"}}"#
+
+test "a comparison with what is not there is not false either" {
+    let (is_there, is_42, is_cached) = (1u64, 2u64, 4u64)
+    let other = parsed("{\"not\": $CUSTOMER}")?
+    assert !condition_holds(other, "shop", 0)
+    assert condition_holds(other, "shop", is_there)
+    assert !condition_holds(other, "shop", is_there | is_42)
+
+    let both = parsed("{\"all\": [$CUSTOMER, {\"not\": $CACHED}]}")?
+    assert condition_holds(both, "shop", is_there | is_42)
+    assert !condition_holds(both, "shop", is_there | is_42 | is_cached)
+    assert !condition_holds(both, "shop", is_there)
+
+    let sql = r#"{"target": {"is": "startsWith", "value": "sql"}}"#
+    let either = parsed("{\"any\": [$CUSTOMER, $CUSTOMER, {\"not\": $CUSTOMER}, $sql]}")?
+    assert either.tests.len() == 2
+    assert either.names == ["sql"]
+    assert condition_holds(either, "sql.query", 0)
+    assert !condition_holds(either, "shop", 0)
+    assert condition_holds(either, "shop", is_there)
+}
+
+priv fn met(is: str, value: str, found: str) -> bool fails { std.json.Bad, Unknown } {
+    let condition = parsed("{\"attribute\": {\"name\": \"a\", \"is\": \"$is\", \"value\": $value}}")?
+    condition_holds(condition, "shop", met_by(condition.tests, "a", found))
+}
+
+test "values are compared as text or as numbers" {
+    assert met("equal", "\"42\"", "42")?
+    assert met("equal", "42", "42")?
+    assert met("equal", "42", "42.0")?
+    assert !met("equal", "\"42\"", "42.0")?
+    // These two are the same as floating point numbers.
+    assert !met("equal", "9007199254740993", "9007199254740992")?
+    assert met("greater", "500", "1000")?
+    assert met("less", "0.5", "0.25")?
+    assert !met("greater", "500", "many")?
+    assert !met("greaterOrEqual", "1", "NaN")?
+    assert met("lessOrEqual", "9223372036854775807", "9223372036854775807")?
+    assert met("contains", "\"time\"", "a timeout")?
+    assert met("endsWith", "\"out\"", "a timeout")?
+    assert met("startsWith", "\"a \"", "a timeout")?
+}
+
+priv fn is_met(condition: Condition, field: std.log.Field) -> bool {
+    condition_holds(condition, "shop", met_by_fields(condition.tests, [field]))
+}
+
+test "fields of any type are compared" {
+    let condition = parsed(r#"{"attribute": {"name": "a", "is": "greater", "value": 1}}"#)?
+    assert is_met(condition, .Int("a", 2))
+    assert is_met(condition, .Uint("a", 2u64))
+    assert is_met(condition, .Float("a", 1.5))
+    assert is_met(condition, .Str("a", "2"))
+    assert !is_met(condition, .Bool("a", true))
+    assert !is_met(condition, .Int("b", 2))
+}
+
+test "what this library doesn't know is refused" {
+    let refused = [
+        r#"{"xor": []}"#,
+        r#"{"attribute": {"name": "a", "is": "matches", "value": "b"}}"#,
+        r#"{"attribute": {"name": "a", "is": "equal", "value": "b", "ignoreCase": true}}"#,
+        r#"{"attribute": {"name": "a", "is": "equal", "value": [1]}}"#,
+        r#"{"all": [{"target": {"is": "equal", "value": "b"}}, 1]}"#,
+        r#"{"all": [], "any": []}"#,
+        r#"[]"#,
+    ]
+    for text in refused { assert is_refused(text)? }
+}
+
+priv fn all_of(count: u64) -> str {
+    let parts: Vec<str> = []
+    for i in 0..count { parts.push("{\"attribute\": {\"name\": \"a$i\", \"is\": \"present\"}}") }
+    "{\"all\": [${std.text.join(parts, ",")}]}"
+}
+
+test "a condition with more tests than fit is refused" {
+    assert parsed(all_of(64))?.tests.len() == 64
+    assert is_refused(all_of(65))?
+}
+
+test "a condition that is nested too deeply is refused, and doesn't end the service" {
+    let text: str = ""
+    for _ in 0..20000 { text.push("{\"not\": ") }
+    text.push(r#"{"target": {"is": "equal", "value": "a"}}"#)
+    for _ in 0..20000 { text.push("}") }
+    let read = try parsed_told(text)
+    assert read is .Err(_)
+}

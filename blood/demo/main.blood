@@ -1,0 +1,52 @@
+/// Answers `GET /reviews/{product}` with a rating, and logs how it got there.
+///
+/// Its usual level is `info`. The address of Hītari's control service is in `HITARI_URL`. Without it,
+/// the level stays as it is.
+namespace reviews
+
+layer Reviews: http.App needs { std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/reviews/{product}", 0)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let product = req.param(0) ?? ""
+        let customer = req.header("x-customer-id") ?? "unknown"
+        let span = std.Log.span_at(.Info, "reviews", .None, "GET /reviews", [.Str("customer.id", customer)])
+        let rating = rate(product)
+        std.Log.log(.Info, "reviews", "Sent the rating", [.Str("product", product)])
+        span.end()
+        http.Response.text(200, "$rating\n")
+    }
+}
+
+priv fn rate(product: str) -> u64 needs { std.Log } {
+    let span = std.Log.span_at(.Debug, "reviews.ratings", .None, "rate")
+    let votes = product.len() + 3
+    let rating = 1 + votes % 5
+    std.Log.log(.Debug, "reviews.ratings", "Counted the votes", [.Uint("votes", votes), .Uint("rating", rating)])
+    span.end()
+    rating
+}
+
+pub fn main() fails { hitari.BadLevels, http.RouteConflict, std.sys.IoError } {
+    let dial = hitari.Dial.new("reviews", "info")?
+    defer dial.close()
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        std.Log.Null,
+        // It must take any level, as the filter decides.
+        log.Stderr(log.Stderr.Config { format: .Json, min_level: .Trace }),
+    } {
+        // Before `follow` starts a thread, which would end the process at a signal otherwise.
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        let listener = http.listen_on(http.ANY_ADDR, 3000)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        hitari.follow(dial) { =>
+            provide { hitari.Filter(dial), Reviews } {
+                http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+            }
+        }
+    }
+}

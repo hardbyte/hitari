@@ -40,7 +40,7 @@ The service wrote them. What comes after it can still drop them:
 | --- | --- |
 | no instance of … asks for levels in this namespace | The name is wrong, or the service doesn't run or isn't set up. It names others that do ask. |
 | this service has no traces that Hītari can change | It has no output with a filter for traces. The same goes for logs. |
-| this service's hitari-core is too old for … | Update the library in the service. |
+| this service's Hītari library is too old for … | Update the library in the service. |
 | this service never changes … | The service's own code protects that module. |
 | … has 5 overrides in force, which is the most allowed | This one waits until another ends. `maxActiveEach` in the policy sets how many. |
 | The resource definitions in the cluster are older than this command | [Upgrade](install.md#upgrade), the definitions first. |

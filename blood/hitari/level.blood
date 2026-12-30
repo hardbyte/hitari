@@ -1,0 +1,116 @@
+/// How much detail to write, for which targets.
+namespace hitari
+
+/// From the least to the most detail.
+@derive(Copy, Eq, Ord, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum Level {
+    /// Nothing at all. No record has this level.
+    Off,
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+/// The level of a record.
+pub fn Level.of(level: std.log.Level) -> Level {
+    match level {
+        .Error => .Error,
+        .Warn => .Warn,
+        .Info => .Info,
+        .Debug => .Debug,
+        .Trace => .Trace,
+    }
+}
+
+/// A greater number is more detail.
+priv fn detail(level: Level) -> u64 {
+    match level {
+        .Off => 0,
+        .Error => 1,
+        .Warn => 2,
+        .Info => 3,
+        .Debug => 4,
+        .Trace => 5,
+    }
+}
+
+/// `text` says no levels.
+@derive(Eq, Show)
+pub struct BadLevels { pub text: str, pub why: str }
+
+/// The level of all targets that start with `target`. It is empty for all of them.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct LevelOf { pub target: str, pub level: Level }
+
+/// Levels for some targets, such as `debug,sql=warn`. The longest name that a target starts with
+/// decides.
+@derive(Eq, Show)
+pub struct Levels {
+    /// The longest name first.
+    priv all: Vec<LevelOf>,
+}
+
+/// The last one counts where a name is there twice, as in `RUST_LOG`.
+pub fn Levels.from_list(move list: Vec<LevelOf>) -> Levels {
+    let all: Vec<LevelOf> = []
+    for one in move list {
+        let kept = [before.clone() for before in all if before.target != one.target]
+        kept.push(move one)
+        all = move kept
+    }
+    all.sort_by { a, b => b.target.len().cmp(a.target.len()) }
+    Levels { all }
+}
+
+priv fn parse_level(name: str) -> Option<Level> {
+    match std.text.ascii_lower_str(name) {
+        "off" => .Some(.Off),
+        "error" => .Some(.Error),
+        "warn" => .Some(.Warn),
+        "info" => .Some(.Info),
+        "debug" => .Some(.Debug),
+        "trace" => .Some(.Trace),
+        _ => .None,
+    }
+}
+
+/// Reads levels in the syntax of `RUST_LOG`, but without its conditions on spans.
+pub fn Levels.parse(text: str) -> Levels fails { BadLevels } {
+    let list: Vec<LevelOf> = []
+    for part in std.text.split(text, ",") {
+        let part = part.trim()
+        if part.is_empty() { continue }
+        let (name, level) = match try part.find("=") {
+            .Ok(at) => (part[..at].trim(), part[at + 1..].trim()),
+            .Err(_) => ("", part.clone()),
+        }
+        let is_name = !part.starts_with("=") && !name.contains("*") && !name.contains(" ")
+        if !is_name { fail BadLevels { text: part, why: "it looks like shop.prices=debug, for all that starts so" } }
+        let .Some(level) = parse_level(level) else {
+            fail BadLevels { text: part, why: "the levels are off, error, warn, info, debug and trace" }
+        }
+        list.push(LevelOf { target: name, level })
+    }
+    if list.is_empty() { fail BadLevels { text: text.clone(), why: "there is no level" } }
+    Levels.from_list(move list)
+}
+
+/// The place of the name that fits `target`.
+priv fn find_level(levels: Levels, target: str) -> Option<u64> {
+    for i in 0..levels.all.len() {
+        if target.starts_with(levels.all[i].target) { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether these let a record through.
+pub fn Levels.lets(levels: Levels, level: Level, target: str) -> bool {
+    match find_level(levels, target) {
+        .Some(i) => detail(level) <= detail(levels.all[i].level),
+        .None => false,
+    }
+}
