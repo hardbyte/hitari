@@ -648,9 +648,11 @@ async fn list(
         (added, removed) => format!("{}/{}", added.unwrap_or(0), removed.unwrap_or(0)),
     };
     let text = |text: &Option<String>| text.clone().unwrap_or_else(|| "-".into());
+    let mut skipped = false;
     for change in overrides.list(&ListParams::default()).await? {
         let status = change.status.clone().unwrap_or_default();
         if is_over(&status) && !ended {
+            skipped = true;
             continue;
         }
         let name = change.name_any();
@@ -675,11 +677,21 @@ async fn list(
         ]);
     }
     if rows.len() == 1 {
-        say!("There are no overrides now.");
+        say!("{}", empty_list(ended, skipped));
         return Ok(());
     }
     table(&rows);
     Ok(())
+}
+
+fn empty_list(ended: bool, skipped: bool) -> &'static str {
+    if ended {
+        "There are no overrides."
+    } else if skipped {
+        "No overrides are in force. Use --ended to see those that are over."
+    } else {
+        "No overrides are in force."
+    }
 }
 
 async fn services(policies: &Api<TelemetryOverridePolicy>, namespaces: bool) -> anyhow::Result<()> {
@@ -734,6 +746,16 @@ fn table<const N: usize>(rows: &[[String; N]]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_list_suggests_ended_only_when_it_would_show_more() {
+        assert_eq!(empty_list(false, false), "No overrides are in force.");
+        assert_eq!(
+            empty_list(false, true),
+            "No overrides are in force. Use --ended to see those that are over."
+        );
+        assert_eq!(empty_list(true, false), "There are no overrides.");
+    }
 
     #[test]
     fn a_command_to_copy_names_its_cluster_after_the_plugin() {
