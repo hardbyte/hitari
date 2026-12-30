@@ -111,7 +111,7 @@ order 42 5
 eventually 1 30 written shop "$debug"
 [ "$pods" = "$(k get pods -l app=shop -o jsonpath='{.items[*].metadata.name}')" ] ||
     fail "the shop was restarted"
-eventually 1 'There are no overrides now.' hitari list
+eventually 1 'No overrides are in force.*' hitari list
 
 step "A Python service, with a span that is usually not made"
 quotes() { # quotes <customer>
@@ -160,7 +160,7 @@ k delete telemetryoverrides --all >/dev/null
 
 step "It says when an override has no effect"
 refused 'only quotes, shop, stock' hitari set shpo --as ana --logs debug --wait 12s
-eventually 1 'There are no overrides now.' hitari list
+eventually 1 'No overrides are in force.*' hitari list
 watch=3s eventually 1 '*It changed nothing yet.*It ends in*' hitari set shop --as ana --logs shop::nothing=debug --for 30s
 watch=15s eventually 1 '*So far it added * log records.*It ends in*' hitari set shop --as ana --logs shop::prices=debug --for 30s &
 waiting=$!
@@ -176,7 +176,7 @@ step "A trial says how much a level adds, and never lowers one"
 refused 'a trial would lose some' hitari set shop --as ana --logs debug,shop::prices=warn --try
 refused 'Nothing shows what is usual for shpo' hitari set shpo --as ana --logs debug --try
 refused 'cannot be used with' hitari set shop --as ana --logs debug --try --for 5m
-eventually 1 'There are no overrides now.' hitari list
+eventually 1 'No overrides are in force.*' hitari list
 hitari set shop --as ana --logs shop::prices=debug --try >/tmp/set.$$ &
 waiting=$!
 while kill -0 $waiting 2>/dev/null; do order 42 2; sleep 1; done
@@ -273,7 +273,7 @@ end=$(sed -n 's/^Made .*: kubectl hitari //p' /tmp/set.$$)
 # shellcheck disable=SC2086
 KUBECONFIG=/tmp/kubeconfig.$$ "$HITARI" $end
 rm /tmp/kubeconfig.$$
-eventually 5 'There are no overrides now.' hitari list
+eventually 5 'No overrides are in force.*' hitari list
 refused 'no-such-cluster' hitari set shop --logs debug --context no-such-cluster
 refused '/no/such/file' hitari set shop --logs debug --kubeconfig /no/such/file
 
@@ -300,7 +300,7 @@ hitari end old --as ana
 refused 'not found' k get telemetryoverride old
 kubectl apply --server-side --force-conflicts -f chart/crds >/dev/null
 sleep 3
-eventually 1 'There are no overrides now.' hitari list
+eventually 1 'No overrides are in force.*' hitari list
 
 step "Limits hold"
 refused 'no more detail than debug' hitari set shop --as ana --logs trace --policy strict
