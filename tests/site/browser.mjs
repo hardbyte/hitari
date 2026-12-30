@@ -33,7 +33,7 @@ await new Promise(ready => server.listen(0, '127.0.0.1', ready));
 const address = `http://127.0.0.1:${server.address().port}/`;
 const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: 'chrome' });
 
-async function visit(name, options, use) {
+async function visit(name, options, use, pause = false) {
   const page = await browser.newPage(options), problems = [];
   page.on('pageerror', error => problems.push(error.message));
   page.on('response', response => response.ok() || problems.push(`${response.status()} ${response.url()}`));
@@ -41,6 +41,11 @@ async function visit(name, options, use) {
     const text = page.locator(part);
     try { await text.filter({ hasText: words }).waitFor({ timeout: 20_000 }); } catch { assert.fail(`${name}: ${part} says "${await text.innerText()}" and not ${words}`); }
   };
+  if (pause) {
+    const start = Date.UTC(2026, 0, 1);
+    await page.clock.install({ time: start });
+    await page.clock.pauseAt(start + 1000);
+  }
   await page.goto(address);
   await page.evaluate(() => document.fonts.ready);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${name}: the page is wider than the window`);
@@ -76,9 +81,56 @@ async function incident(page, says, isStill) {
   await page.click('#away');
   if (!isStill) await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' })); // it goes on out of view
   if (isStill) await page.click('#set');
-  await says('#incident .say', /found it, in [1-9]\d* extra lines.*still ended it on time/);
+  await says('#incident .say', /found it, in [1-9]\d* extra lines?.*still ended it on time/);
   const extra = await page.locator('#tail .extra').allInnerTexts();
   assert(extra.length > 0 && extra.every(line => /42\s+weights/.test(line)), `more than was asked for: ${extra}`);
+}
+
+// Dispatch clicks without waiting for animation frames while the page clock is paused.
+async function outages(page) {
+  // Skip canvas animation while advancing through several incidents.
+  await page.addStyleTag({ content: 'canvas { display: none !important }' });
+  const click = id => page.locator(id).dispatchEvent('click');
+  const term = () => page.locator('#term').innerText();
+  const result = () => page.locator('#incident .say').innerText();
+  const extra = () => page.locator('#tail .extra').allInnerTexts();
+
+  await click('#set');
+  await click('#away');
+  await page.clock.runFor(3000);
+  assert.doesNotMatch(await term(), /in force/);
+  assert.deepEqual(await extra(), []);
+  await page.clock.fastForward(13000);
+  assert.match(await result(), /all three stayed at info/);
+
+  await click('#set');
+  await page.clock.runFor(1000);
+  await click('#away');
+  await page.clock.runFor(15000);
+  assert.match(await term(), /in force on 1 of 3/);
+  assert.doesNotMatch(await term(), /in force on [23] of 3/);
+  const rows = await extra();
+  assert(rows.length && rows.every(line => line.startsWith('4kx2')), 'only the first pod received the override');
+  assert.match(await result(), /only 1 of 3 pods confirmed.*expired on time/);
+  await page.clock.runFor(2500);
+  assert.deepEqual(await extra(), rows);
+
+  // A matching filter is insufficient if the page slept through the entire override.
+  await page.locator('#module').selectOption('weights');
+  await page.locator('#customer').selectOption('42');
+  await click('#set');
+  await page.clock.fastForward(16000);
+  assert.deepEqual(await extra(), []);
+  assert.match(await result(), /no weight calculation for customer 42/);
+
+  await click('#set');
+  await page.clock.runFor(16000);
+  const diagnostic = await page.locator('#tail .diagnosis').innerText();
+  assert((await extra()).includes(diagnostic));
+  const match = diagnostic.match(/scale=3 raw=(\d+) tare=(\d+)/);
+  assert(match, 'expected a diagnostic log');
+  const [, raw, tare] = match;
+  assert((await result()).includes(`scale 3 measured ${raw} g. subtracting the tare of ${tare} g gave ${raw - tare} g.`));
 }
 
 async function keyboard(page, says) {
@@ -99,5 +151,6 @@ try {
     visit('phone', phone, async (page, says) => { await lessons(page, says); await incident(page, says); }),
     visit('reduced motion', { reducedMotion: 'reduce' }, async (page, says) => { await lessons(page, says); await incident(page, says, true); }),
     visit('keyboard', {}, keyboard),
+    visit('outages', {}, outages, true),
   ]);
 } finally { await browser.close(); server.close(); }
