@@ -1,0 +1,30 @@
+namespace hitari
+
+test "levels are read in the syntax of RUST_LOG, and the longest name decides" {
+    let levels = Levels.parse(" info, sql=warn ,sql.pool=trace,noise = off,")?
+    assert levels.lets(.Info, "shop")
+    assert !levels.lets(.Debug, "shop")
+    assert levels.lets(.Info, "")
+    assert !levels.lets(.Info, "sql.query")
+    assert levels.lets(.Trace, "sql.pool.checkout")
+    assert !levels.lets(.Error, "noise")
+}
+
+test "without a level for all targets, only the named ones are written" {
+    let levels = Levels.parse("shop=debug")?
+    assert levels.lets(.Debug, "shop.prices")
+    assert !levels.lets(.Error, "sql")
+}
+
+test "the last level counts where a name is there twice" {
+    assert Levels.parse("info,shop=warn,debug")?.lets(.Debug, "other")
+}
+
+test "a level that can't be read is refused, with what is wrong" {
+    for text in ["shop", "shop=loud", "shop.*=debug", "=debug"] {
+        let read = try Levels.parse("info,$text")
+        assert read is .Err(bad) && bad.text == text
+    }
+    let nothing = try Levels.parse(" , ")
+    assert nothing is .Err(_)
+}

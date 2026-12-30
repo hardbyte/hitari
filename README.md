@@ -17,7 +17,7 @@ Nothing is restarted or redeployed. It is named after the
 
 It works on Kubernetes, for Rust services that use [`tracing`](https://docs.rs/tracing) and Python
 services that use `logging`, [loguru](https://loguru.readthedocs.io) or
-[structlog](https://www.structlog.org). It changes OpenTelemetry's logs and traces as well as standard
+[structlog](https://www.structlog.org). There is also a library for [Blood](blood/README.md). It changes OpenTelemetry's logs and traces as well as standard
 output. This is an early preview.
 
 ## Try it

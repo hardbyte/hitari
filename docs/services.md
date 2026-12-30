@@ -54,6 +54,22 @@ dial.follow("http://hitari-control.hitari-system")
 [`python/README.md`](../python/README.md) says how to do this with loguru, structlog and OpenTelemetry's
 traces, and has the options.
 
+## Blood
+
+The filter is a layer of `std.Log`, after the sinks:
+
+```blood
+let dial = hitari.Dial.new("shop", "info,sql=warn")?
+defer dial.close()
+provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, log.Stderr(log.Stderr.Config { min_level: .Trace }) } {
+    hitari.follow(dial, "http://hitari-control.hitari-system") { =>
+        provide { hitari.Filter(dial) } { serve()? }
+    }
+}
+```
+
+[`blood/README.md`](../blood/README.md) says how to add the package, and what it doesn't have yet.
+
 ## A queue for what overrides add
 
 If the service exports with OpenTelemetry, give what overrides add a queue of its own. Otherwise it can

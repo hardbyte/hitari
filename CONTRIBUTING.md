@@ -2,6 +2,7 @@
 
     cargo test --workspace
     cd python && uv run pytest
+    cd blood && blood check && blood lint && blood test
 
 ## Where things are
 
@@ -9,6 +10,7 @@
 | --- | --- |
 | `core/` | what the libraries share |
 | `tracing/`, `python/` | the libraries for services, in Rust and Python |
+| `blood/` | the library for services in Blood, and its demo. It shares no code with the others. |
 | `opentelemetry/` | what the Rust library needs OpenTelemetry's SDK for |
 | `control/` | the control service, `kubectl hitari` and its page |
 | `chart/` | the Helm chart, with the resource definitions |
@@ -41,6 +43,10 @@ in `target/release` or `$HITARI`:
     docker build -f python/Dockerfile -t hitari-python:test .
     kind load docker-image hitari:test hitari-python:test
     cargo build --release -p hitari-control
+
+`tests/blood.sh` does the same for the library for Blood. It needs `hitari:test` and this image:
+
+    docker build -t hitari-blood:test blood
 
 `tests/chaos.sh` breaks the parts around a busy service for about 6 minutes: it stops containers and the
 Kubernetes API, and drops packets. It needs the same images, and a kind cluster with a worker that nothing

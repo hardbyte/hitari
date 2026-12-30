@@ -1,0 +1,230 @@
+/// Asks the control service for levels, and tells it what was done.
+namespace hitari
+
+/// The control service shows it, and can tell by it what this library knows.
+priv const VERSION: str = "0.3.2"
+
+/// The control service can say otherwise, within bounds.
+priv const ASK_EVERY: u64 = 5
+priv const MOST_OFTEN: u64 = 1
+priv const LEAST_OFTEN: u64 = 60
+/// How long a question takes at most.
+priv const LONGEST_QUESTION_MS: u64 = 2000
+priv const MILLISECOND: u64 = 1_000_000
+priv const FIRST_PAUSE_NS: u64 = 5_000_000_000
+priv const NAMESPACE_FILE: str = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Question {
+    @std.Json(rename: "namespace")
+    priv kubernetes_namespace: str,
+    priv service: str,
+    priv instance: str,
+    priv version: str,
+    /// None when nothing filters by the dial.
+    @std.Json(omit_empty)
+    priv usual_logs: Option<str>,
+    @std.Json(omit_empty)
+    priv usual_traces: Option<str>,
+    /// What is in force here.
+    priv overrides: Vec<Report>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Answer {
+    /// Seconds.
+    priv ask_every: Option<u64> = .None,
+    /// Each is read by itself, so that one from a newer control service doesn't stand in the way of
+    /// others.
+    priv overrides: Vec<std.json.Value>,
+}
+
+priv struct NoAnswer { priv why: str }
+
+/// What asks for one dial.
+priv struct Follower {
+    priv url: str,
+    priv kubernetes_namespace: str,
+    /// Tells the instances of a service apart.
+    priv instance: str,
+    priv asked: Vec<Asked> = [],
+    priv ask_every_ns: u64 = FIRST_PAUSE_NS,
+    priv is_changed: bool = false,
+    /// Whether the last question had no answer.
+    priv is_lost: bool = false,
+}
+
+/// Keeps `dial` as the control service at `url` wants it while `body` runs, and then ends all
+/// overrides.
+///
+/// `url` is such as `http://hitari-control.hitari-system`. Without it, it is the environment
+/// variable `HITARI_URL`. Where that isn't set either, this only runs `body`.
+///
+/// It asks from another thread. So open the signals that the service waits for before this, as
+/// `std.sys.Signals` says.
+///
+/// It tells of each change through `std.Log`, with the target `hitari`. So call it outside of
+/// `Filter`.
+@inline
+pub fn follow<R: ?Discard>(
+    dial: Dial,
+    url: str = "",
+    body: () -> R from { body } fails E,
+) -> R needs {
+    std.Log, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random,
+    std.sys.TlsRoots, std.tasks.Tasks,
+} fails E {
+    let address = if url.is_empty() { std.sys.Env.var("HITARI_URL") ?? "" } else { url.clone() }
+    let follower = new_follower(dial, address)
+    set_closed(dial, false)
+    let caller = std.perf.thread_id()
+    scope {
+        let worker = fork { run_follower(dial, follower, caller) }
+        defer {
+            std.tasks.Task.cancel(move worker)
+        }
+        // This ends what is in force even if the worker is in the middle of a question.
+        defer close_overrides(dial)
+        body()?
+    }
+}
+
+priv fn new_follower(dial: Dial, url: str) -> Follower needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    Follower {
+        url: question_url(url),
+        kubernetes_namespace: find_namespace(dial),
+        instance: std.sys.Env.var("HOSTNAME") ?? random_name(),
+    }
+}
+
+/// Empty if `url` is.
+priv fn question_url(url: str) -> str {
+    if url.is_empty() { return "" }
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    "${url[..end]}/v1/overrides"
+}
+
+priv fn random_name() -> str needs { std.sys.Random } {
+    let id: Option<std.Uuid> = try std.Uuid.v4()
+    match id { .Some(id) => id.text(), .None => "unknown" }
+}
+
+priv fn find_namespace(dial: Dial) -> str needs { std.sys.Env, std.sys.Fs } {
+    if dial.options.kubernetes_namespace is .Some(name) { return name.clone() }
+    if std.sys.Env.var("POD_NAMESPACE") is .Some(name) { return name.trim() }
+    let mounted: Option<str> = try std.sys.Fs.read_text(NAMESPACE_FILE)
+    match mounted { .Some(name) => name.trim(), .None => "default" }
+}
+
+/// Asks until it is cancelled.
+priv fn run_follower(dial: Dial, start: Follower, caller: u64) needs {
+    std.Log, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks,
+} {
+    if start.url.is_empty() { return }
+    // Some layers run a task at once, on the thread that starts it. This would never end there.
+    if std.perf.thread_id() == caller { return }
+    let follower = start.clone()
+    provide {
+        // The control service is close by, and has no certificate.
+        tls.Disabled,
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+    } {
+        loop {
+            follow_once(dial, mut follower)
+            let pause = std.time.nanos(pause_ns(follower, std.sys.Clock.now()))
+            try { std.tasks.sleep(pause)? } catch { std.tasks.Cancelled {} => break }
+        }
+    }
+}
+
+priv fn follow_once(dial: Dial, mut follower: Follower) needs { http.Client, std.Log, std.sys.Clock } {
+    // What is over ends without waiting for an answer.
+    let is_over = apply(dial, mut follower, std.sys.Clock.now())
+    if is_over { tell_change(dial) }
+    match try ask(dial, mut follower) {
+        .Ok(is_changed) => {
+            follower.is_lost = false
+            if is_changed { tell_change(dial) }
+        },
+        .Err(no) => {
+            if !follower.is_lost && !std.tasks.scope_cancelled() {
+                std.Log.log(.Warn, OWN_TARGET, "The control service of Hītari gave no answer", [
+                    .Str("url", follower.url),
+                    .Str("error", no.why),
+                ])
+            }
+            follower.is_lost = true
+        },
+    }
+}
+
+priv fn tell_change(dial: Dial) needs { std.Log } {
+    std.Log.log(.Info, OWN_TARGET, "Changed the level of this service's telemetry", [
+        .Str("overrides", std.text.join(dial.overrides(), ", ")),
+    ])
+}
+
+/// Returns whether the answer changed anything. Without an answer, what was asked for before stays
+/// until its end.
+priv fn ask(dial: Dial, mut follower: Follower) -> bool needs { http.Client, std.sys.Clock } fails { NoAnswer } {
+    let usual: Option<str> = if is_applied(dial) { .Some(dial.usual_text.clone()) } else { .None }
+    let question = Question {
+        kubernetes_namespace: follower.kubernetes_namespace.clone(),
+        service: dial.service.clone(),
+        instance: follower.instance.clone(),
+        version: VERSION,
+        usual_logs: usual.clone(),
+        usual_traces: usual,
+        overrides: reports(dial),
+    }
+    // The time that the answer takes ends an override a little early, and never late.
+    let now_ns = std.sys.Clock.now()
+    let answer = send(follower.url, std.json.encode(question))?
+    let ask_every = std.num.clamp(answer.ask_every ?? ASK_EVERY, MOST_OFTEN, LEAST_OFTEN)
+    follower.ask_every_ns = ask_every * 1000 * MILLISECOND
+    follower.asked = []
+    for told in answer.overrides {
+        if read_asked(told, now_ns) is .Some(asked) { follower.asked.push(asked) }
+    }
+    apply(dial, mut follower, std.sys.Clock.now())
+}
+
+priv fn send(url: str, question: str) -> Answer needs { http.Client } fails { NoAnswer } {
+    let timeout = http.ClientTimeout {
+        connect_ms: LONGEST_QUESTION_MS,
+        headers_ms: LONGEST_QUESTION_MS,
+        total_ms: LONGEST_QUESTION_MS,
+        idle_ms: LONGEST_QUESTION_MS,
+    }
+    let request = http.ClientRequest.post(url).with_json_body(question).with_timeout(timeout)
+    let text = match try send_request(request) {
+        .Ok(text) => text,
+        .Err(error) => fail NoAnswer { why: error.describe() },
+    }
+    match try std.json.decode<Answer>(text) {
+        .Ok(answer) => answer,
+        .Err(_) => fail NoAnswer { why: "it is not from a control service" },
+    }
+}
+
+priv fn send_request(request: http.ClientRequest) -> str needs { http.Client } fails { http.ClientError } {
+    http.Client.execute(request)?.filter_status_ok()?.text()?
+}
+
+priv fn apply(dial: Dial, mut follower: Follower, now_ns: u64) -> bool {
+    follower.asked = follower.asked.filter { one => one.end_ns > now_ns }
+    follower.is_changed = set_overrides(dial, follower.asked)
+    follower.is_changed
+}
+
+/// How long to wait before the next round.
+priv fn pause_ns(follower: Follower, now_ns: u64) -> u64 {
+    // After a change, it soon tells that it was made.
+    let pause = if follower.is_changed { 100 * MILLISECOND } else { follower.ask_every_ns }
+    for one in follower.asked { pause = std.num.min(pause, one.end_ns.saturating_sub(now_ns)) }
+    pause
+}

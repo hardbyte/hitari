@@ -1,0 +1,374 @@
+/// The dial of a service, and the layer that filters its telemetry by it.
+namespace hitari
+
+/// What overrides can add to the logs in a second, beyond the usual. The same goes for the traces.
+pub const EXTRA_PER_SECOND: u64 = 1000
+
+/// How a service differs from the usual. Most need none of it.
+pub struct Dial.Options {
+    /// The one whose overrides are about this service. `None` takes it from
+    /// `POD_NAMESPACE`, or else from the service account that Kubernetes mounts.
+    pub kubernetes_namespace: Option<str> = .None,
+    /// Targets that no override changes, such as one that logs credentials. Each stands for all
+    /// that start with it.
+    pub never: Vec<str> = [],
+    pub extra_per_second: u64 = EXTRA_PER_SECOND,
+}
+
+/// The levels of a service's logs and traces. `Filter` applies them, and `follow` changes them.
+pub struct Dial {
+    priv service: str,
+    priv options: Dial.Options,
+    priv usual: Levels,
+    /// As the service wrote it.
+    priv usual_text: str,
+    priv gauges: std.sync.Shared<Gauges>,
+    /// Nothing may log while this is locked, as the filter would lock it again.
+    priv state: std.sync.Shared<std.sync.Mutex<State>>,
+}
+
+/// For the many records that no override is about, which then need no lock.
+priv struct Gauges {
+    /// How detailed the most detailed level is that an override asks for, plus one. 0 without any.
+    priv most_logs: std.sync.Atomic<u64>,
+    priv most_traces: std.sync.Atomic<u64>,
+    /// How many spans are in `State.spans`.
+    priv kept: std.sync.Atomic<u64>,
+}
+
+priv struct State {
+    priv overrides: Vec<Override> = [],
+    /// Open spans, for the conditions of overrides. Empty while no override has one.
+    priv spans: std.Map<u64, OpenSpan> = std.Map.new(),
+    /// The innermost open span of each job.
+    priv innermost: std.Map<u64, u64> = std.Map.new(),
+    priv logs: Window = Window {},
+    priv traces: Window = Window {},
+    /// Whether a `Filter` applies this.
+    priv is_applied: bool = false,
+    /// Whether `follow` has ended. A question could still get its answer.
+    priv is_closed: bool = false,
+}
+
+/// What was added in the current second.
+@derive(Copy)
+priv struct Window { priv second: u64 = 0, priv used: u64 = 0 }
+
+priv struct OpenSpan {
+    priv job: u64,
+    priv around: Option<u64>,
+    /// The tests that it meets, or a span around it.
+    priv met: Vec<Met>,
+}
+
+/// The tests of an override that are met.
+@derive(Copy)
+priv struct Met { priv id: u64, priv tests: u64 }
+
+/// A record or a span to decide about.
+@derive(Copy)
+priv struct Record {
+    priv signal: Signal,
+    priv level: Level,
+    priv target: view str,
+    priv is_usual: bool,
+}
+
+/// `service` is what an override calls it, best the same as its `service.name`. `usual` is what is
+/// let through at all times, such as `info,sql=warn`.
+pub fn Dial.new(
+    service: str,
+    usual: str,
+    move options: Dial.Options = Dial.Options {},
+) -> Dial fails { BadLevels } {
+    Dial {
+        service: service.clone(),
+        options,
+        usual: Levels.parse(usual)?,
+        usual_text: usual.clone(),
+        gauges: std.sync.Shared.new(Gauges {
+            most_logs: std.sync.Atomic.new<u64>(0),
+            most_traces: std.sync.Atomic.new<u64>(0),
+            kept: std.sync.Atomic.new<u64>(0),
+        }),
+        state: std.sync.Shared.new_mutex<State>(State {}),
+    }
+}
+
+/// Frees the dial. The layers and `follow` that borrow it are over by then.
+pub fn Dial.close(move dial: Dial) {
+    let Dial { gauges, state, .. } = move dial
+    std.sync.Shared.release(move gauges)
+    std.sync.Shared.release_mutex<State>(move state)
+}
+
+priv fn is_applied(dial: Dial) -> bool {
+    std.sync.Shared.with_mutex(dial.state) { mut st => st.is_applied }
+}
+
+/// The names of the overrides in force.
+pub fn Dial.overrides(dial: Dial) -> Vec<str> {
+    std.sync.Shared.with_mutex(dial.state) { mut st => st.overrides.map { one => one.asked.name.clone() } }
+}
+
+priv fn Dial.most(dial: Dial, signal: Signal) -> u64 {
+    std.sync.Shared.with(dial.gauges) { gauges =>
+        match signal {
+            .Logs => gauges.most_logs.load(.Acquire),
+            .Traces => gauges.most_traces.load(.Acquire),
+        }
+    }
+}
+
+priv fn keeps_spans(dial: Dial) -> bool {
+    std.sync.Shared.with(dial.gauges) { gauges => gauges.kept.load(.Acquire) != 0 }
+}
+
+/// Has these in force from now on, and returns whether that changes anything. One that goes on
+/// keeps its counts.
+priv fn set_overrides(dial: Dial, wanted: [Asked]) -> bool {
+    std.sync.Shared.with_mutex(dial.state) { mut st =>
+        let asked = if st.is_closed { [] } else { wanted.to_vec() }
+        let next: Vec<Override> = []
+        let is_changed = asked.len() != st.overrides.len()
+        for i in 0..asked.len() {
+            let same: Option<u64> = .None
+            for j in 0..st.overrides.len() {
+                if st.overrides[j].asked.rest == asked[i].rest { same = .Some(j) }
+            }
+            if same is .Some(j) {
+                let goes_on = st.overrides[j].clone()
+                goes_on.asked.end_ns = asked[i].end_ns
+                next.push(move goes_on)
+                if i != j { is_changed = true }
+            } else {
+                next.push(new_override(asked[i].clone(), dial.options.never))
+                is_changed = true
+            }
+        }
+        st.overrides = move next
+        let most_logs = most_detail(st.overrides, .Logs)
+        let most_traces = most_detail(st.overrides, .Traces)
+        std.sync.Shared.with(dial.gauges) { gauges =>
+            gauges.most_logs.store(most_logs, .Release)
+            gauges.most_traces.store(most_traces, .Release)
+        }
+        is_changed
+    }
+}
+
+priv fn set_closed(dial: Dial, is_closed: bool) {
+    std.sync.Shared.with_mutex(dial.state) { mut st => st.is_closed = is_closed }
+}
+
+/// Goes back to the usual. Nothing changes it until `follow` is called again.
+priv fn close_overrides(dial: Dial) {
+    set_closed(dial, true)
+    let _ = set_overrides(dial, [])
+}
+
+priv fn most_detail(overrides: [Override], signal: Signal) -> u64 {
+    let most: u64 = 0
+    for one in overrides {
+        let levels = match signal { .Logs => one.wants.logs, .Traces => one.wants.traces }
+        let .Some(levels) = levels else { continue }
+        for wanted in levels.all { most = std.num.max(most, detail(wanted.level) + 1) }
+    }
+    most
+}
+
+priv fn reports(dial: Dial) -> Vec<Report> {
+    std.sync.Shared.with_mutex(dial.state) { mut st => st.overrides.map { one => report_of(one) } }
+}
+
+/// Whether an override could want what isn't usual. Its condition isn't looked at.
+priv fn Dial.may_add(dial: Dial, level: Level, target: str) -> bool {
+    let may_log = detail(level) < dial.most(.Logs)
+    let may_trace = detail(level) < dial.most(.Traces)
+    if !may_log && !may_trace { return false }
+    std.sync.Shared.with_mutex(dial.state) { mut st =>
+        st.overrides.any { one =>
+            may_log && (level_for(one, .Logs, target) is .Some(most) && detail(level) <= detail(most))
+                || may_trace && (level_for(one, .Traces, target) is .Some(most) && detail(level) <= detail(most))
+        }
+    }
+}
+
+/// Whether to write a record.
+///
+/// Of the overrides that are about it, the one that asks for the most detail decides. So none takes
+/// away what another one asks for. Without any, it is as usual. What is beyond the usual has a
+/// limit.
+priv fn State.lets(mut st: State, record: Record, met: [Met], now_ns: u64, extra_per_second: u64) -> bool {
+    let holds_back: Option<u64> = .None
+    for i in 0..st.overrides.len() {
+        let .Some(most) = level_for(st.overrides[i], record.signal, record.target) else { continue }
+        let is_wanted = detail(record.level) <= detail(most)
+        // It would change nothing.
+        if !is_wanted && !record.is_usual { continue }
+        // `follow` takes it away then, but it could be late.
+        if now_ns >= st.overrides[i].asked.end_ns { continue }
+        if !condition_holds(st.overrides[i].wants.when, record.target, tests_of(met, st.overrides[i].id)) { continue }
+        if !is_wanted {
+            if holds_back is .None { holds_back = .Some(i) }
+            continue
+        }
+        if record.is_usual { return true }
+        let has_room = st.has_room(record.signal, now_ns, extra_per_second)
+        let counts = counts_of(st.overrides[i], record.signal)
+        if has_room { counts.added += 1 } else { counts.skipped += 1 }
+        set_counts(mut st.overrides[i], record.signal, counts)
+        return has_room
+    }
+    let .Some(i) = holds_back else { return record.is_usual }
+    let counts = counts_of(st.overrides[i], record.signal)
+    counts.removed += 1
+    set_counts(mut st.overrides[i], record.signal, counts)
+    false
+}
+
+priv fn State.has_room(mut st: State, signal: Signal, now_ns: u64, extra_per_second: u64) -> bool {
+    let window = match signal { .Logs => st.logs, .Traces => st.traces }
+    let second = now_ns / 1_000_000_000
+    if window.second != second { window = Window { second, used: 0 } }
+    if window.used >= extra_per_second { return false }
+    window.used += 1
+    match signal { .Logs => st.logs = window, .Traces => st.traces = window }
+    true
+}
+
+priv fn tests_of(met: [Met], id: u64) -> u64 {
+    for one in met { if one.id == id { return one.tests } }
+    0
+}
+
+/// The tests that a record meets, of all overrides with a condition. The fields of the spans around
+/// it count too.
+priv fn State.find_met(
+    st: State,
+    around: Option<std.log.SpanContext>,
+    message: Option<view str>,
+    fields: [std.log.Field],
+) -> Vec<Met> {
+    let met: Vec<Met> = []
+    let span: Option<u64> = match around {
+        .Some(ctx) => .Some(ctx.span_id.as_u64()),
+        .None => st.innermost.lookup(job()),
+    }
+    for one in st.overrides {
+        let tests = one.wants.when.tests
+        if tests.len() == 0 { continue }
+        let bits = met_by_fields(tests, fields)
+        if message is .Some(text) { bits |= met_by(tests, "message", text.to_owned()) }
+        if span is .Some(span) && st.spans.get_view(span) is .Some(open) { bits |= tests_of(open.met, one.id) }
+        if bits != 0 { met.push(Met { id: one.id, tests: bits }) }
+    }
+    met
+}
+
+/// What the spans of a sink are counted by. A thread outside of the pool has no job.
+priv fn job() -> u64 {
+    let job = std.tasks.job_id()
+    if job != 0 { job } else { std.perf.thread_id() }
+}
+
+priv fn State.keep(mut st: State, span: u64, move met: Vec<Met>) {
+    let job = job()
+    st.spans.insert(span, OpenSpan { job, around: st.innermost.lookup(job), met })
+    st.innermost.insert(job, span)
+}
+
+/// Returns whether it was kept.
+priv fn State.forget(mut st: State, span: u64) -> bool {
+    let .Some(open) = st.spans.remove(span) else { return false }
+    if st.innermost.lookup(open.job) == .Some(span) {
+        // The one around it is gone already if they ended in another order than they began.
+        let outer = open.around.filter { outer => st.spans.contains(outer) }
+        match outer {
+            .Some(outer) => st.innermost.insert(open.job, outer),
+            .None => { let _ = st.innermost.remove(open.job) },
+        }
+    }
+    true
+}
+
+/// Gives the usual levels. From then on, `follow` tells the control service that they hold.
+priv fn start_filter(dial: Dial) -> Levels {
+    std.sync.Shared.with_mutex(dial.state) { mut st => st.is_applied = true }
+    dial.usual.clone()
+}
+
+priv fn stop_filter(dial: Dial) {
+    std.sync.Shared.with_mutex(dial.state) { mut st => st.is_applied = false }
+}
+
+/// Filters what reaches the sinks around it. A dial is for one of these.
+///
+/// Events follow the levels for logs, and spans those for traces. The sinks must take any level, as
+/// they would drop what an override adds. So give `log.Stderr` a `min_level` of `.Trace`.
+pub layer Filter(dial: Dial): std.Log needs { std.Log, std.sys.Clock } {
+    let usual: Levels = start_filter(dial)
+    defer stop_filter(dial)
+    @inline
+    fn enabled(level: std.log.Level, target: str) -> bool {
+        let level_here = Level.of(level)
+        (usual.lets(level_here, target) || dial.may_add(level_here, target)) && std.Log.enabled(level, target)
+    }
+    fn emit(
+        level: std.log.Level,
+        target: str,
+        ctx: Option<std.log.SpanContext>,
+        msg: str,
+        fields: [std.log.Field],
+    ) {
+        let record = Record { signal: .Logs, level: Level.of(level), target, is_usual: usual.lets(Level.of(level), target) }
+        let lets = if dial.most(.Logs) == 0 { record.is_usual } else {
+            let now_ns = std.sys.Clock.now()
+            std.sync.Shared.with_mutex(dial.state) { mut st =>
+                let met = st.find_met(ctx, .Some(msg), fields)
+                st.lets(record, met, now_ns, dial.options.extra_per_second)
+            }
+        }
+        if lets { std.Log.emit(level, target, ctx, msg, fields) }
+    }
+    fn begin_span(
+        level: std.log.Level,
+        target: str,
+        parent: Option<std.log.SpanContext>,
+        name: str,
+        fields: [std.log.Field],
+    ) -> Option<std.log.SpanOpen> {
+        let record = Record { signal: .Traces, level: Level.of(level), target, is_usual: usual.lets(Level.of(level), target) }
+        // An override for logs can have a condition on the fields of spans.
+        if dial.most(.Logs) == 0 && dial.most(.Traces) == 0 {
+            if !record.is_usual { return .None }
+            return std.Log.begin_span(level, target, parent, name, fields)
+        }
+        let now_ns = std.sys.Clock.now()
+        let (lets, met, is_kept) = std.sync.Shared.with_mutex(dial.state) { mut st =>
+            let met = st.find_met(parent, .None, fields)
+            let is_kept = st.overrides.any { one => one.wants.when.tests.len() != 0 }
+            (st.lets(record, met, now_ns, dial.options.extra_per_second), met, is_kept)
+        }
+        if !lets { return .None }
+        match std.Log.begin_span(level, target, parent, name, fields) {
+            .None => .None,
+            .Some(open) => {
+                let span = open.ctx.span_id.as_u64()
+                if is_kept {
+                    std.sync.Shared.with(dial.gauges) { gauges => { let _ = gauges.kept.fetch_add(1, .AcqRel) } }
+                    std.sync.Shared.with_mutex(dial.state) { mut st => st.keep(span, met) }
+                }
+                .Some(open)
+            },
+        }
+    }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        if keeps_spans(dial) {
+            let span = open.ctx.span_id.as_u64()
+            let is_kept = std.sync.Shared.with_mutex(dial.state) { mut st => st.forget(span) }
+            if is_kept { std.sync.Shared.with(dial.gauges) { gauges => { let _ = gauges.kept.fetch_sub(1, .AcqRel) } } }
+        }
+        std.Log.end_span(move open, status, fields)
+    }
+}

@@ -1,0 +1,297 @@
+/// What overrides change, from the answer of a control service to what a sink gets.
+namespace hitari
+
+priv fn follower() -> Follower {
+    Follower { url: "http://control/v1/overrides", kubernetes_namespace: "shop", instance: "shop-1" }
+}
+
+/// Has the control service say this from now on, and asks it.
+priv fn answer(dial: Dial, mut follower: Follower, overrides: str) needs {
+    http.Client, http.ClientStubCtrl, std.Log, std.sys.Clock,
+} {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_post("/v1/overrides", 200, "{\"askEvery\": 5, \"overrides\": [$overrides]}")
+    follow_once(dial, mut follower)
+}
+
+/// What this told the control service last.
+priv fn last_question() -> str needs { http.ClientStubCtrl } {
+    let asked = http.ClientStubCtrl.requests()
+    match asked[asked.len() - 1].body {
+        .Text { data } | .Json { data } => data.clone(),
+        _ => "",
+    }
+}
+
+/// The messages and names that a sink got, without those of this library.
+priv fn written(buf: log.Ring.Buffer) -> Vec<str> {
+    [one.msg.clone() for one in buf.drain() if one.target != OWN_TARGET && one.kind != .SpanBegin]
+}
+
+priv fn log_all() needs { std.Log } {
+    std.Log.log(.Info, "shop.prices", "info")
+    std.Log.log(.Debug, "shop.prices", "debug")
+    std.Log.log(.Debug, "sql.query", "sql debug")
+    let span = std.Log.span_at(.Debug, "shop.prices", .None, "debug span")
+    span.end()
+}
+
+test "without an override, the usual levels hold" {
+    let dial = Dial.new("shop", "info,sql=warn")?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(100)
+    defer buf.close()
+    provide { std.Log.Null, std.sys.Clock.Test, log.Ring(buf), Filter(dial) } {
+        log_all()
+        std.Log.log(.Info, "sql.query", "sql info")
+        std.Log.info("no target")
+        std.Log.with_span("request") { => std.Log.debug("detail") }
+        assert !std.Log.enabled(.Debug, "shop.prices")
+        assert std.Log.enabled(.Warn, "sql.query")
+    }
+    assert written(buf) == ["info", "no target", "request"]
+}
+
+test "an override adds logs or traces of what it names, until its end" {
+    let dial = Dial.new("shop", "info")?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(100)
+    defer buf.close()
+    let follower = follower()
+    provide { std.Log.Null, std.sys.Clock.Test, log.Ring(buf), http.Client.Stub(http.ClientStubConfig.empty()), Filter(dial) } {
+        answer(dial, mut follower, r#"{"name": "a", "uid": "1", "endsIn": 60, "logs": [{"target": "shop", "level": "debug"}]}"#)
+        assert dial.overrides() == ["a"]
+        log_all()
+        assert written(buf) == ["info", "debug"]
+
+        answer(dial, mut follower, r#"{"name": "b", "uid": "2", "endsIn": 60, "traces": [{"target": "", "level": "debug"}]}"#)
+        log_all()
+        assert written(buf) == ["info", "debug span"]
+
+        // It ends without an answer too.
+        http.ClientStubCtrl.clear_routes()
+        std.sys.Clock.Test.advance(std.time.seconds(59))
+        follow_once(dial, mut follower)
+        assert dial.overrides() == ["b"]
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        // What follows could be late.
+        log_all()
+        assert written(buf) == ["info"]
+        follow_once(dial, mut follower)
+        assert dial.overrides().is_empty()
+    }
+}
+
+test "an override can also hold back what is usual, and the most detail wins" {
+    let dial = Dial.new("shop", "info")?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(100)
+    defer buf.close()
+    let follower = follower()
+    provide { std.Log.Null, std.sys.Clock.Test, log.Ring(buf), http.Client.Stub(http.ClientStubConfig.empty()), Filter(dial) } {
+        let quiet = r#"{"name": "quiet", "uid": "1", "endsIn": 60, "logs": [{"target": "", "level": "off"}]}"#
+        let prices = r#"{"name": "prices", "uid": "2", "endsIn": 60, "logs": [{"target": "shop.prices", "level": "debug"}]}"#
+        answer(dial, mut follower, "$quiet, $prices")
+        log_all()
+        std.Log.log(.Error, "shop.orders", "orders")
+        assert written(buf) == ["info", "debug"]
+
+        // This tells of a change even if the override is about everything.
+        answer(dial, mut follower, quiet)
+        std.Log.log(.Error, "shop.orders", "orders")
+        let told = buf.drain()
+        assert told.len() == 1
+        assert told[0].target == "hitari"
+    }
+}
+
+test "the control service hears what an override did" {
+    let dial = Dial.new("shop", "info")?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(5000)
+    defer buf.close()
+    let follower = follower()
+    provide { std.Log.Null, std.sys.Clock.Test, log.Ring(buf), http.Client.Stub(http.ClientStubConfig.empty()), Filter(dial) } {
+        let both = r#"{"name": "a", "uid": "1", "endsIn": 60, "logs": [{"target": "shop", "level": "debug"}, {"target": "sql", "level": "off"}], "traces": [{"target": "shop", "level": "debug"}]}"#
+        answer(dial, mut follower, both)
+        assert last_question() == "{\"namespace\":\"shop\",\"service\":\"shop\",\"instance\":\"shop-1\",\"version\":\"$VERSION\",\"usualLogs\":\"info\",\"usualTraces\":\"info\",\"overrides\":[]}"
+        assert pause_ns(follower, 0) == 100_000_000
+        log_all()
+        std.Log.log(.Info, "sql", "held back")
+        // One that goes on keeps its counts.
+        answer(dial, mut follower, both)
+        answer(dial, mut follower, both)
+        assert last_question().ends_with(r#""overrides":[{"uid":"1","logsAdded":1,"logsRemoved":1,"spansAdded":1,"spansRemoved":0,"skipped":0,"isRefused":false}]}"#)
+        assert pause_ns(follower, 0) == 5_000_000_000
+    }
+}
+
+test "an override adds no more than the limit in a second" {
+    let dial = Dial.new("shop", "info", Dial.Options { extra_per_second: 2 })?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(100)
+    defer buf.close()
+    let follower = follower()
+    provide { std.Log.Null, std.sys.Clock.Test, log.Ring(buf), http.Client.Stub(http.ClientStubConfig.empty()), Filter(dial) } {
+        let all = r#"{"name": "a", "uid": "1", "endsIn": 60, "logs": [{"target": "", "level": "trace"}]}"#
+        answer(dial, mut follower, all)
+        for i in 0..5 { std.Log.debug("extra") }
+        std.Log.info("usual")
+        assert written(buf) == ["extra", "extra", "usual"]
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        std.Log.debug("extra")
+        assert written(buf) == ["extra"]
+        answer(dial, mut follower, all)
+        assert last_question().contains(r#""logsAdded":3"#)
+        assert last_question().contains(r#""skipped":3"#)
+    }
+}
+
+priv const FOR_CUSTOMER: str = r#"{"name": "a", "uid": "1", "endsIn": 60, "logs": [{"target": "", "level": "debug"}], "traces": [{"target": "", "level": "debug"}], "when": {"attribute": {"name": "customer.id", "is": "equal", "value": "42"}}}"#
+
+test "a condition looks at the fields of a record and of the spans around it" {
+    let dial = Dial.new("shop", "info")?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(100)
+    defer buf.close()
+    let follower = follower()
+    provide { std.Log.Null, std.sys.Clock.Test, log.Ring(buf), http.Client.Stub(http.ClientStubConfig.empty()), Filter(dial) } {
+        answer(dial, mut follower, FOR_CUSTOMER)
+        std.Log.debug("own field", [.Uint("customer.id", 42u64)])
+        std.Log.debug("another customer", [.Uint("customer.id", 7u64)])
+        std.Log.debug("no field")
+        let mine = std.Log.span("mine", [.Str("customer.id", "42")])
+        std.Log.debug("in mine")
+        std.Log.with_span("inner") { => std.Log.debug("in inner") }
+        std.Log.debug("in mine again")
+        let theirs = std.Log.span_at(.Info, "", .None, "theirs", [.Str("customer.id", "7")])
+        theirs.end()
+        let context = mine.context()
+        mine.end()
+        std.Log.debug("after mine")
+        // The span is over, so nothing is known of it.
+        std.Log.log(.Debug, "", "late", [], context)
+        let added = std.Log.span_at(.Debug, "", .None, "added", [.Int("customer.id", 42)])
+        assert added.is_active()
+        added.end()
+        let other = std.Log.span_at(.Debug, "", .None, "not added", [.Int("customer.id", 7)])
+        assert !other.is_active()
+        other.end()
+    }
+    assert written(buf) == ["own field", "in mine", "in inner", "inner", "in mine again", "theirs", "mine", "added"]
+    std.sync.Shared.with_mutex(dial.state) { mut st =>
+        assert st.spans.is_empty()
+        assert st.innermost.is_empty()
+    }
+}
+
+test "a task sees the fields of a span that it is given" {
+    let dial = Dial.new("shop", "info")?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(100)
+    defer buf.close()
+    let follower = follower()
+    provide {
+        std.Log.Null, std.sys.Clock.Test, log.Ring(buf), http.Client.Stub(http.ClientStubConfig.empty()), Filter(dial),
+        std.tasks.PoolTasks,
+    } {
+        answer(dial, mut follower, FOR_CUSTOMER)
+        let mine = std.Log.span("mine", [.Str("customer.id", "42")])
+        let context = mine.context()
+        scope {
+            let task = fork {
+                std.Log.debug("not known")
+                let inner = std.Log.span_at(.Info, "", context, "inner")
+                std.Log.debug("known")
+                inner.end()
+            }
+            std.tasks.Task.join_ok(move task)
+        }
+        mine.end()
+    }
+    assert written(buf) == ["known", "inner", "mine"]
+}
+
+test "the message is an attribute too, and a condition can name a target" {
+    let dial = Dial.new("shop", "info")?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(100)
+    defer buf.close()
+    let follower = follower()
+    provide { std.Log.Null, std.sys.Clock.Test, log.Ring(buf), http.Client.Stub(http.ClientStubConfig.empty()), Filter(dial) } {
+        answer(dial, mut follower, r#"{"name": "a", "uid": "1", "endsIn": 60, "logs": [{"target": "", "level": "debug"}], "when": {"all": [{"attribute": {"name": "message", "is": "contains", "value": "timeout"}}, {"not": {"target": {"is": "startsWith", "value": "sql"}}}]}}"#)
+        std.Log.log(.Debug, "shop", "a timeout")
+        std.Log.log(.Debug, "shop", "a retry")
+        std.Log.log(.Debug, "sql", "another timeout")
+    }
+    assert written(buf) == ["a timeout"]
+}
+
+test "what the policy or the service leaves alone stays as usual" {
+    let dial = Dial.new("shop", "info", Dial.Options { never: ["shop.auth"] })?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(100)
+    defer buf.close()
+    let follower = follower()
+    provide { std.Log.Null, std.sys.Clock.Test, log.Ring(buf), http.Client.Stub(http.ClientStubConfig.empty()), Filter(dial) } {
+        answer(dial, mut follower, r#"{"name": "a", "uid": "1", "endsIn": 60, "logs": [{"target": "", "level": "debug"}], "except": ["sql"]}"#)
+        log_all()
+        std.Log.log(.Debug, "shop.auth.token", "a secret")
+        assert written(buf) == ["info", "debug"]
+        let named = r#"{"name": "b", "uid": "2", "endsIn": 60, "logs": [{"target": "shop.auth", "level": "debug"}]}"#
+        answer(dial, mut follower, named)
+        answer(dial, mut follower, named)
+        assert last_question().contains(r#""problem":{"cause":"never","about":"shop.auth"}"#)
+    }
+}
+
+test "an override that this library doesn't know is refused, and the others go on" {
+    let dial = Dial.new("shop", "info")?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(100)
+    defer buf.close()
+    let follower = follower()
+    provide { std.Log.Null, std.sys.Clock.Test, log.Ring(buf), http.Client.Stub(http.ClientStubConfig.empty()), Filter(dial) } {
+        let share = r#"{"name": "share", "uid": "1", "endsIn": 60, "logs": [{"target": "", "level": "trace"}], "share": 0.5}"#
+        let level = r#"{"name": "level", "uid": "2", "endsIn": 60, "logs": [{"target": "", "level": "loudest"}]}"#
+        let known = r#"{"name": "known", "uid": "3", "endsIn": 60, "logs": [{"target": "shop", "level": "debug"}]}"#
+        for _ in 0..2 { answer(dial, mut follower, "$share, 7, {\"name\": \"no end\", \"uid\": \"4\"}, $level, $known") }
+        log_all()
+        assert written(buf) == ["info", "debug"]
+        assert dial.overrides() == ["share", "level", "known"]
+        let told = last_question()
+        assert told.contains(r#""isRefused":true,"problem":{"cause":"tooOld","about":"share"}"#)
+        assert told.contains(r#""isRefused":true,"problem":{"cause":"tooOld","about":"logs"}"#)
+    }
+}
+
+test "a dial that filters nothing says that there are no outputs" {
+    let dial = Dial.new("shop", "info")?
+    defer dial.close()
+    let follower = follower()
+    provide { std.Log.Null, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        answer(dial, mut follower, "")
+        assert !last_question().contains("usual")
+    }
+}
+
+test "a control service that is away is told of once" {
+    let dial = Dial.new("shop", "info")?
+    defer dial.close()
+    let buf = log.Ring.Buffer.new(100)
+    defer buf.close()
+    let follower = follower()
+    provide { std.Log.Null, std.sys.Clock.Test, log.Ring(buf), http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/overrides", 503, "down")
+        follow_once(dial, mut follower)
+        follow_once(dial, mut follower)
+        assert buf.drain().len() == 1
+        answer(dial, mut follower, "")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/v1/overrides", 200, "<html>")
+        follow_once(dial, mut follower)
+        let told = buf.drain()
+        assert told.len() == 1
+        assert told[0].level == .Warn
+    }
+}

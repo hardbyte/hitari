@@ -109,7 +109,7 @@ fn say(problem: &Problem, version: &str) -> String {
                 "" => String::new(),
                 version => format!(" {version}"),
             };
-            format!("this service's hitari-core{version} is too old for {about}")
+            format!("this service's Hītari library{version} is too old for {about}")
         }
         Cause::Never => {
             let about = about.unwrap_or("a module that it names");
@@ -404,7 +404,7 @@ mod tests {
             spans_added: 0,
             spans_removed: 4,
             skipped: 1,
-            problem: Some("this service's hitari-core 0.3.0 is too old for part of it".into()),
+            problem: Some("this service's Hītari library 0.3.0 is too old for part of it".into()),
             others: vec![],
         };
         assert_eq!(seen, expected);
