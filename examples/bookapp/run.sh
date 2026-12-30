@@ -115,7 +115,7 @@ check() {
             jq -e '.traces | length > 0' >/dev/null
     }
     forward "$loki:3100" "$tempo:3200"
-    [ "$(hitari list)" = 'There are no overrides now.' ] || fail "end the overrides first"
+    [[ $(hitari list) == 'No overrides are in force.'* ]] || fail "end the overrides first"
 
     since=$(date +%s)
     sleep 15
@@ -132,7 +132,7 @@ check() {
     eventually has_database_span || fail "no span of the database layer in Tempo"
     echo "ok: Tempo has spans of the database layer that are usually off"
 
-    while [ "$(hitari list)" != 'There are no overrides now.' ]; do sleep 1; done
+    while [[ $(hitari list) != 'No overrides are in force.'* ]]; do sleep 1; done
     since=$(date +%s)
     sleep 15
     if has_lines backend || has_lines bookapp; then fail "there is detail after the end"; fi
