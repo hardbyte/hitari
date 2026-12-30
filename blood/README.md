@@ -7,8 +7,8 @@ control service that this needs in the cluster.
     blood pkg add github:hardbyte/hitari --branch main --path blood/hitari \
         --caps Clock,Env,Fs,Net,Process,Random,Scheduler
 
-Blood then prints two `Grant`s to add to your `package.blood`, for the packages that this one needs. It is
-all in Blood, and uses no C. It needs Blood 0.0.28. Blood changes often before its 1.0, so each version of
+Blood first prints some `Grant`s, for the packages that this one needs. Add them to your `package.blood`, and
+run the command again. It is all in Blood, and uses no C. It needs Blood 0.0.28. Blood changes often before its 1.0, so each version of
 this library is for one version of Blood. This is an early preview.
 
 ## Use it
