@@ -353,7 +353,9 @@ for (const b of $$('.copy')) b.addEventListener('click', async () => {
   // run is the level that was set last, and what it did
   let run = null, drawn;
   const now = () => run ? run.over ? END : run.skip ?? performance.now() - run.at : 0;
-  const on = i => !!run && !run.over && now() > YES[i];
+  // An outage stops delivery, but the local expiry clock keeps running.
+  const confirmed = i => (run.stoppedAt ?? now()) > YES[i];
+  const on = i => !!run && !run.over && confirmed(i);
   const about = (module, customer) => (!run.module || run.module === module) && (!run.customer || run.customer === customer);
   const left = () => { const m = run.time * (1 - now() / END); return m > 1 ? Math.ceil(m) + 'm left' : 'a few seconds left'; };
   const command = o => `$ kubectl hitari set quarry --logs ${FLAG[o.module]}${o.level}` + (o.customer ? ` \\\n    --when 'customer.id == "${o.customer}"'` : '') + ` --for ${o.time === 60 ? '1h' : o.time + 'm'}`;
@@ -368,37 +370,63 @@ for (const b of $$('.copy')) b.addEventListener('click', async () => {
   };
   const request = () => {
     const pod = r() * 3 | 0, customer = pick(['41', '42', '43']), scale = customer === '42' ? 3 : 1 + (r() * 2 | 0), raw = 700 + (r() * 90 | 0), tare = scale === 3 ? 816 : 12;
-    const extra = (module, level, text) => { if (on(pod) && about(module, customer) && (level === 'debug' || run.level === 'trace')) { write(pod, level, customer, `${module}: ${text}`); run.added++; } };
+    const extra = (module, level, text) => {
+      if (!on(pod) || !about(module, customer) || (level === 'trace' && run.level !== 'trace')) return false;
+      write(pod, level, customer, `${module}: ${text}`);
+      run.added++;
+      return true;
+    };
     extra('http', 'debug', 'reused a connection'); extra('http', 'trace', 'read 312 bytes');
     extra('weights', 'trace', `scale=${scale} is steady after ${2 + (r() * 4 | 0)} reads`);
-    extra('weights', 'debug', `Calculating weight scale=${scale} raw=${raw} tare=${tare}`);
+    const logged = extra('weights', 'debug', `Calculating weight scale=${scale} raw=${raw} tare=${tare}`);
+    if (logged && customer === '42') run.evidence = { raw, tare, row: tail.lastElementChild };
     write(pod, 'info', customer, `weights: weighed a stone, ${raw - tare} g`);
     extra('prices', 'debug', 'price list 2026-12, from the cache');
   };
 
   const says = () => {
-    const found = about('weights', '42'), few = found && run.module && run.customer, n = `${num(run.added)} extra lines`, end = run.away ? ' the control service was gone, and every pod still ended it on time.' : ' every pod is back at info, and none was restarted.';
-    return (few ? `<em>found it, in ${n}.</em> scale 3 has a tare of 816 g, so each stone on it comes out that much too light.` : found ? `<em>it is in there,</em> somewhere in ${n}. now try it with only customer 42 and quarry::weights.` : run.module === 'prices' ? `${n}, and nothing about weights. try another module.` : `${n}, and those weights are right. try the customer who complained.`) + end;
+    const count = PODS.filter((_, i) => confirmed(i)).length;
+    if (!count) return 'the control service stopped before any pod confirmed. all three stayed at info. try again.';
+    const end = run.stoppedAt == null ? ' every pod is back at info, and none was restarted.'
+      : count === 3 ? ' the control service was gone, and every pod still ended it on time.'
+      : ` only ${count} of 3 pods confirmed before the outage. the override still expired on time.`;
+    const n = run.added === 1 ? '1 extra line' : `${num(run.added)} extra lines`;
+    if (run.evidence) {
+      const { raw, tare } = run.evidence;
+      return (run.module && run.customer
+        ? `<em>found it, in ${n}.</em> scale 3 measured ${raw} g. subtracting the tare of ${tare} g gave ${raw - tare} g.`
+        : `<em>it is in there,</em> somewhere in ${n}. now try it with only customer 42 and quarry::weights.`) + end;
+    }
+    if (about('weights', '42')) return `${n}, but no weight calculation for customer 42 came through. try again.` + end;
+    return (run.module === 'prices' ? `${n}, and nothing about weights. try another module.` : `${n}. try the customer who complained.`) + end;
   };
   let told = '';
   const tell = () => {
     let out = command(run || chosen());
     if (run) {
-      const t = now(), n = YES.filter(y => t > y).length;
+      const n = PODS.filter((_, i) => confirmed(i)).length;
       out += `\nMade ${NAME}. End it early with: kubectl hitari end ${NAME}`;
       for (let i = 1; i <= n; i++) out += `\nActive: in force on ${i} of 3 instances`;
       if (n === 3 && run.added) { run.first ??= [run.added, run.time - 1]; out += `\nSo far it added ${run.first[0]} log record${run.first[0] === 1 ? '' : 's'}.\nIt ends in ${run.first[1]}m 51s.`; }
     }
     if (out !== told) { term.textContent = told = out; term.scrollTop = term.scrollHeight; }
   };
-  const finish = () => { run.over = true; setB.textContent = 'set it again'; away.disabled = true; S.say.innerHTML = says(); tell(); s.wake(); };
+  const finish = () => {
+    run.over = true;
+    setB.textContent = 'set it again';
+    away.disabled = true;
+    if (run.module && run.customer) run.evidence?.row.classList.add('diagnosis');
+    S.say.innerHTML = says();
+    tell(); s.wake();
+  };
   const begin = () => {
+    tail.replaceChildren();
     run = { ...chosen(), at: performance.now(), added: 0, after: 0 }; away.disabled = false; away.textContent = 'stop the control service'; setB.textContent = still ? 'let the time pass' : 'set it again'; S.say.textContent = '';
     if (still) { run.skip = END / 2; for (let i = 0; i < 12; i++) request(); }
     tell(); s.play(1);
   };
   setB.addEventListener('click', () => still && run && !run.over ? finish() : begin());
-  away.addEventListener('click', () => { run.away = true; away.disabled = true; away.textContent = 'control service stopped'; s.wake(); });
+  away.addEventListener('click', () => { run.stoppedAt = now(); tell(); away.disabled = true; away.textContent = 'control service stopped'; s.wake(); });
   for (const e of Object.values(ask)) e.addEventListener('change', () => { if (run?.over) run = null; tell(); });
 
   const customer = d => String(41 + (d.p * 997 | 0) % 3), module = d => (d.v * 991 | 0) % 3 ? 'weights' : 'prices';
@@ -418,10 +446,10 @@ for (const b of $$('.copy')) b.addEventListener('click', async () => {
     },
     labels(text, w, h) {
       const big = w > 760;
-      PODS.forEach((p, i) => { const x = w * (i * 2 + 1) / 6, asked = run && !run.over && !on(i);
+      PODS.forEach((p, i) => { const x = w * (i * 2 + 1) / 6, asked = run && !run.over && run.stoppedAt == null && !on(i);
         text(big ? p : p.slice(-4), x, 16, BONE, 'center', 13);
-        text(asked ? 'asking' : on(i) ? (big ? `confirmed: ${run.level}, ${left()}` : left()) : run?.over ? 'back at info' : 'at info', x, 40, on(i) ? RIVER : MID, 'center', 13); });
-      if (run?.away) text(run.over ? 'the control service is still gone' : 'the control service is gone', w / 2, h - 18, MID, 'center', 13);
+        text(asked ? 'asking' : on(i) ? (big ? `confirmed: ${run.level}, ${left()}` : left()) : run?.over && confirmed(i) ? 'back at info' : 'at info', x, 40, on(i) ? RIVER : MID, 'center', 13); });
+      if (run?.stoppedAt != null) text(run.over ? 'the control service is still gone' : 'the control service is gone', w / 2, h - 18, MID, 'center', 13);
     } });
 
   for (let i = 0; i < 12; i++) request();

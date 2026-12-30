@@ -73,7 +73,7 @@ async fn calculate_weight(customer_id: &amp;str) {
     <div><dt>no deploy rights needed</dt><dd>a role of its own lets someone set levels and nothing else. a policy limits the modules, the level and the time. <a href="https://github.com/hardbyte/hitari/blob/main/docs/permissions.md">permissions ↗</a></dd></div>
     <div><dt>logs and traces apart</dt><dd><b>--logs</b> never changes what is traced, and <b>--traces</b> never changes what is logged. use one, or both.</dd></div>
     <div><dt>quieter too</dt><dd><b>--logs quarry::noisy=warn --for 1h</b> holds one loud module back, and leaves the others as they are.</dd></div>
-    <div><dt>it has a limit</dt><dd>each output of an instance adds at most 1,000 records a second. the status says how many were over that.</dd></div>
+    <div><dt>it has a limit</dt><dd>by default, each output of an instance adds at most 1,000 records a second. the status says how many were over that.</dd></div>
   </dl>
   <div class="note"><p><b>what it can't do:</b> it doesn't know a password or personal data when it sees one, and detailed levels can log both. redact in your pipeline, and leave such modules out in the policy.</p>
   <p class="links"><a href="https://github.com/hardbyte/hitari/blob/main/docs/safety.md">read about safety first ↗</a></p></div>
